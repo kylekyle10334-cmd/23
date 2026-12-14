@@ -55937,8 +55937,8 @@ return function(window)
 		Predict = false, BulletSpeed = 1000,
 		Silent = false, SilentPart = 1, SilentFov = 120, ShowSilentFov = true, Chance = 100,
 		HookRay = true, HookFind = true, HookMouse = true, HookScreen = false, HookRemote = true,
-		LivePart = true, HookCached = true, HookShot = true, HookReach = true,
-		WallOrigin = false, WallShift = 10,
+		LivePart = true, HookCached = true, HookShot = true, HookReach = true, HookBuffer = false,
+		WallOrigin = false, WallShift = 10, WallRise = 30,
 		NoSpread = false, SpreadValues = true, SpreadRandom = true,
 		Trigger = false, TriggerWhen = 1, TriggerKey = false, TriggerHold = false, TriggerDelay = 80, TriggerInterval = 120,
 		TeamCheck = true, WallCheck = true, ForceField = true, Npc = true, MaxDistance = 1000, Priority = 1, Center = 1,
@@ -56071,10 +56071,15 @@ return function(window)
 
 	local BODY = { "UpperTorso", "Torso", "HumanoidRootPart" }
 	local LIMBS = { "Head", "UpperTorso", "Torso", "HumanoidRootPart", "LowerTorso", "LeftUpperArm", "RightUpperArm", "Left Arm", "Right Arm", "LeftUpperLeg", "RightUpperLeg", "Left Leg", "Right Leg" }
+	-- 有些模型裡同名的不是零件（例如叫 HumanoidRootPart 的資料夾），拿來當部位會讓整幀出錯
+	local function partOf(model, name)
+		local part = model:FindFirstChild(name)
+		if part and part:IsA("BasePart") then return part end
+	end
 	local function pickPart(camera, model, mode, center)
 		if mode == 2 then
 			for _, name in ipairs(BODY) do
-				local part = model:FindFirstChild(name)
+				local part = partOf(model, name)
 				if part then return part end
 			end
 		elseif mode == 3 then
@@ -56089,17 +56094,25 @@ return function(window)
 			end
 			return best
 		end
-		return model:FindFirstChild("Head") or model:FindFirstChild("HumanoidRootPart")
+		return partOf(model, "Head") or partOf(model, "HumanoidRootPart")
 	end
 
 	-- 活著就回傳血量；沒有 Humanoid 的角色讀 Health 屬性，讀不到當作 100
+	local PROTECTED = { "Protected", "Invincible", "IsInvincible", "SpawnProtected", "SpawnProtection" }
+	local function guarded(model)
+		if model:FindFirstChildOfClass("ForceField") then return true end
+		for _, key in ipairs(PROTECTED) do
+			if model:GetAttribute(key) == true then return true end
+		end
+		return false
+	end
 	local function alive(model)
 		if not model.Parent or model:GetAttribute("CharacterState") == "Dead" or model:GetAttribute("Alive") == false then return end
 		local humanoid = model:FindFirstChildOfClass("Humanoid")
 		local health = humanoid and humanoid.Health or model:GetAttribute("Health")
 		if type(health) ~= "number" then health = 100 end
 		if health <= 0 then return end
-		if cfg.ForceField and model:FindFirstChildOfClass("ForceField") then return end
+		if cfg.ForceField and guarded(model) then return end
 		return health
 	end
 
@@ -56196,7 +56209,7 @@ return function(window)
 	end
 
 	-- 回傳 true, nil = 原地就打得到；true, 點 = 要從那個點打；false = 找不到
-	local function findOrigin(eye, head, part, model, shift)
+	local function findOrigin(eye, head, part, model, shift, rise)
 		local seen, hit = clear(eye, part, model)
 		-- 頭離鏡頭太遠（觀戰、死亡鏡頭）就不拿頭當起點，改用鏡頭
 		if head and (head - eye).Magnitude > 40 then head = nil end
@@ -56212,6 +56225,16 @@ return function(window)
 		if hit and push > 0 and (hit.Position - base).Magnitude < push then
 			local point = base + forward * push
 			if clear(point, part, model) then return true, point end
+		end
+		-- 往上翻過牆頭，由低到高；每個高度再試往目標方向前移一點（牆比較厚的時候）
+		if rise > 0 then
+			local flat = Vector3.new(forward.X, 0, forward.Z)
+			flat = flat.Magnitude > 0.01 and flat.Unit * shift or Vector3.zero
+			for step = 1, 4 do
+				local point = base + Vector3.new(0, rise * step / 4, 0)
+				if clear(point, part, model) then return true, point end
+				if clear(point + flat, part, model) then return true, point + flat end
+			end
 		end
 		-- 繞著自己找一圈（跟目標方向垂直：左右、上下、斜角），先近後遠
 		local side = forward:Cross(math.abs(forward:Dot(Vector3.yAxis)) > 0.99 and Vector3.xAxis or Vector3.yAxis).Unit
@@ -56230,7 +56253,7 @@ return function(window)
 	-- 掛鉤只裝一次（放在 getgenv 共用），之後都從 hook.state 讀現在的目標；卸載就清掉 state
 	local state = {
 		position = nil, part = nil, origin = nil, look = nil, root = nil, mouse = LP:GetMouse(), camera = nil,
-		ray = true, find = true, hit = true, screen = false, chance = 100,
+		ray = true, find = true, hit = true, screen = false, chance = 100, buffer = false, moves = {},
 	}
 	local env = getgenv()
 	-- 掛鉤一個執行階段只裝一次，所以掛鉤裡的程式有改就要換這個名字，
@@ -56371,8 +56394,15 @@ return function(window)
 		if s.chance < 100 and math.random() * 100 > s.chance then return end
 		if muzzle and offset.Magnitude > length then return offset * 1.01 end
 		local turned = offset.Unit * length
-		if from then
+		-- 畫面射線掛鉤換過的射線，起點已經是新的，不能蓋掉真正的紀錄
+		local moved = from ~= nil and (from - origin).Magnitude > 0.05
+		if moved then
 			s.swap = { old = origin, oldDir = direction / length, new = from, newDir = offset.Unit, at = os.clock() }
+		end
+		-- 緩衝封包在之後的 Heartbeat 才送，要留最近幾筆；沒換起點的也記，免得套到舊的
+		if s.buffer and s.wall and length >= 40 and (moved or not from) then
+			table.insert(s.moves, { old = origin, new = from, at = os.clock() })
+			if #s.moves > 64 then table.remove(s.moves, 1) end
 		end
 		return turned, from
 	end
@@ -56394,13 +56424,69 @@ return function(window)
 		end))
 	end
 
+	-- Arsenal 類：封包自己打包成 buffer，裡面直接寫鏡頭位置，參數比對看不到。
+	-- 找出舊起點的 12 個位元組 (三個 f32)，換成新起點
+	local function patchBuffer(s, data)
+		local moves, now = s.moves, os.clock()
+		if #moves == 0 then return end
+		local text, probe = buffer.tostring(data), buffer.create(12)
+		local function bytes(v)
+			buffer.writef32(probe, 0, v.X)
+			buffer.writef32(probe, 4, v.Y)
+			buffer.writef32(probe, 8, v.Z)
+			return buffer.tostring(probe)
+		end
+		local seen, copy = {}, nil
+		for i = #moves, 1, -1 do -- 新的優先
+			local move = moves[i]
+			if now - move.at > 0.5 then break end
+			local needle = bytes(move.old)
+			if not seen[needle] then
+				seen[needle] = true
+				if move.new then
+					local at = string.find(text, needle, 1, true)
+					if at then
+						copy = copy or buffer.fromstring(text)
+						local replacement = bytes(move.new)
+						repeat
+							buffer.writestring(copy, at - 1, replacement)
+							at = string.find(text, needle, at + 12, true)
+						until not at
+					end
+				end
+			end
+		end
+		return copy
+	end
+
+	-- 遊戲一載入就把 FireServer 存起來的 (Arsenal 的 NetClient)，namecall 看不到，要掛函式
+	local function installBufferHook()
+		if hook.bufferInstalled or not hookfunction then return end
+		hook.bufferInstalled = true
+		local wrap = newcclosure or function(f) return f end
+		local old
+		old = hookfunction(Instance.new("RemoteEvent").FireServer, wrap(function(self, ...)
+			local s = hook.state
+			if s and s.buffer and s.wall and not checkcaller() then
+				local data = ...
+				if typeof(data) == "buffer" then
+					local ok, patched = pcall(hook.patch, s, data)
+					if ok and patched then return old(self, patched, select(2, ...)) end
+				end
+			end
+			return old(self, ...)
+		end))
+	end
+
 	local function installHook()
 		hook.state = state
 		hook.redirect = redirect -- 重跑腳本時換成新版，掛鉤本身只裝一次
 		hook.swapArgs = swapArgs
+		hook.patch = patchBuffer
 		if not canHook then return end
 		installShotHook()
 		if cfg.HookCached then installCastHook() end
+		if cfg.HookBuffer then installBufferHook() end
 		if hook.installed then return end
 		hook.installed = true
 		local wrap = newcclosure or function(f) return f end
@@ -56805,17 +56891,27 @@ return function(window)
 		---- 靜默瞄準
 		local character = LP.Character
 		local root = character and (character:FindFirstChild("Head") or character:FindFirstChild("HumanoidRootPart"))
+		-- 篩選跟自瞄同一套；改起點只在「隔牆不瞄」關掉時作用，開著就絕不鎖牆後的人
+		local wall = cfg.WallOrigin and not cfg.WallCheck
 		local from, accept = nil, nil
-		if cfg.Silent and cfg.WallOrigin then
+		local function originOf(found)
+			local _, point = findOrigin(camera.CFrame.Position, root and root.Position, found.part, found.model, cfg.WallShift, cfg.WallRise)
+			return point
+		end
+		if wall then
 			accept = function(found)
-				local can, point = findOrigin(camera.CFrame.Position, root and root.Position, found.part, found.model, cfg.WallShift)
-				if can then from = point return true end
-				-- 「隔牆不瞄」關掉的話，找不到起點也照樣鎖定
-				return not cfg.WallCheck
+				from = originOf(found)
+				return true
 			end
 		end
-		silentTarget = cfg.Silent and findTarget(camera, cfg.SilentPart, center, cfg.SilentFov, silentTarget, accept) or nil
-		state.wall, state.from = cfg.WallOrigin, silentTarget and from
+		if cfg.Silent and aimTarget then
+			-- 跟自瞄綁在一起：自瞄鎖到誰、哪個部位，靜默就打哪裡
+			silentTarget = aimTarget
+			if wall then from = originOf(aimTarget) end
+		else
+			silentTarget = cfg.Silent and findTarget(camera, cfg.SilentPart, center, cfg.SilentFov, silentTarget, accept) or nil
+		end
+		state.wall, state.from = wall, silentTarget and from
 		state.camera = camera
 		state.origin = camera.CFrame.Position
 		state.look = camera.CFrame.LookVector
@@ -56823,6 +56919,7 @@ return function(window)
 		state.ray, state.find, state.hit, state.screen, state.remote, state.chance = cfg.HookRay, cfg.HookFind, cfg.HookMouse, cfg.HookScreen, cfg.HookRemote, cfg.Chance
 		state.live, state.cached, state.shot = cfg.LivePart, cfg.HookCached, cfg.HookShot
 		state.reach = cfg.HookReach
+		state.buffer = cfg.HookBuffer
 		state.part = silentTarget and silentTarget.part
 		state.position = silentTarget and aimPoint(silentTarget)
 		state.lead = silentTarget and state.position - silentTarget.part.Position
@@ -56942,8 +57039,12 @@ return function(window)
 	toggle(silent, "改命中封包 (Strike Force 式)", "HookShot")
 	toggle(silent, "開槍當下重抓位置 (移動靶)", "LivePart")
 	toggle(silent, "分段子彈拉到目標 (飛行子彈)", "HookReach")
-	toggle(silent, "穿牆：改起點 (KH 式)", "WallOrigin")
+	toggle(silent, "穿牆改起點 (要關隔牆不瞄)", "WallOrigin")
 	slider(silent, "起點最遠偏移 (格)", "WallShift", 2, 40)
+	slider(silent, "起點往上最高 (格)", "WallRise", 0, 100)
+	toggle(silent, "穿牆改緩衝封包 (Arsenal 式)", "HookBuffer", function(on)
+		if on and cfg.Silent and canHook then installHook() end
+	end)
 
 	toggle(spread, "啟用無擴散", "NoSpread", function(on)
 		if not on or not cfg.SpreadRandom then return end
@@ -61520,8 +61621,10 @@ local EN = {
 	["套用到"] = "Apply To",
 	["皮膚目錄"] = "Skin Catalog",
 	["搜尋皮膚"] = "Search Skins",
-	["穿牆：改起點 (KH 式)"] = "Wallbang: move shot origin (KH style)",
+	["穿牆改起點 (要關隔牆不瞄)"] = "Wallbang origin (turn off wall check)",
 	["起點最遠偏移 (格)"] = "Max origin offset (studs)",
+	["起點往上最高 (格)"] = "Max origin height (studs)",
+	["穿牆改緩衝封包 (Arsenal 式)"] = "Wallbang: rewrite buffer packet (Arsenal style)",
 }
 -- 原本就是英文的字，中文模式要翻回來
 local ZH = { ["Menu key"] = "選單按鍵", ["Color"] = "顏色", ["Input"] = "色碼", ["Animation"] = "動畫", ["None"] = "無", ["Rainbow"] = "彩虹", ["Speed"] = "速度", ["Mode"] = "模式", ["Toggle"] = "切換", ["Key: None"] = "按鍵：無", ["Key: ..."] = "按鍵：…", ["Search"] = "搜尋", ["Clear Search"] = "清除搜尋", ["Loading catalog"] = "讀取中", ["No items available"] = "沒有項目", ["This catalog does not have any items yet."] = "這個分類目前沒有東西。", ["No matches"] = "找不到", ["Try a different search."] = "換個關鍵字試試。" }
