@@ -55938,6 +55938,7 @@ return function(window)
 		Silent = false, SilentPart = 1, SilentFov = 120, ShowSilentFov = true, Chance = 100,
 		HookRay = true, HookFind = true, HookMouse = true, HookScreen = false, HookRemote = true,
 		LivePart = true, HookCached = true, HookShot = true, HookReach = true,
+		WallOrigin = false, WallShift = 10,
 		NoSpread = false, SpreadValues = true, SpreadRandom = true,
 		Trigger = false, TriggerWhen = 1, TriggerKey = false, TriggerHold = false, TriggerDelay = 80, TriggerInterval = 120,
 		TeamCheck = true, WallCheck = true, ForceField = true, Npc = true, MaxDistance = 1000, Priority = 1, Center = 1,
@@ -56139,11 +56140,12 @@ return function(window)
 		return { model = model, player = player, part = part, screen = screen, off = off, distance = distance, health = health }
 	end
 
-	local function findTarget(camera, mode, center, radius, keep)
+	local function findTarget(camera, mode, center, radius, keep, accept)
+		accept = accept or function(found) return visible(camera, found.part, found.model) end
 		-- 鎖定中的目標還合格就繼續用（範圍放寬一點，避免邊緣抖動）
 		if keep and cfg.Sticky then
 			local same = evaluate(camera, keep.model, keep.player, mode, center, radius * 1.5)
-			if same and visible(camera, same.part, same.model) then return same end
+			if same and accept(same) then return same end
 		end
 		local list = {}
 		for _, player in ipairs(Players:GetPlayers()) do
@@ -56166,7 +56168,7 @@ return function(window)
 		local key = cfg.Priority == 2 and "distance" or (cfg.Priority == 3 and "health" or "off")
 		table.sort(list, function(a, b) return a[key] < b[key] end)
 		for _, found in ipairs(list) do
-			if visible(camera, found.part, found.model) then return found end
+			if accept(found) then return found end
 		end
 	end
 
@@ -56178,6 +56180,52 @@ return function(window)
 		return position
 	end
 
+	---- 穿牆：改起點（KH 的 Manipulate） ----
+	-- 自己這邊看不到目標時，在附近找一個看得到的點，射線改從那裡出發。
+	-- 只有伺服器相信本機送的起點的遊戲才打得到
+	local function clear(origin, part, model)
+		local ignore = { LP.Character, workspace.CurrentCamera }
+		for _ = 1, 6 do
+			params.FilterDescendantsInstances = ignore
+			local hit = workspace:Raycast(origin, part.Position - origin, params)
+			if not hit or hit.Instance:IsDescendantOf(model) then return true end
+			if hit.Instance.Transparency < 0.5 and hit.Instance.CanCollide then return false, hit end
+			ignore[#ignore + 1] = hit.Instance
+		end
+		return false
+	end
+
+	-- 回傳 true, nil = 原地就打得到；true, 點 = 要從那個點打；false = 找不到
+	local function findOrigin(eye, head, part, model, shift)
+		local seen, hit = clear(eye, part, model)
+		-- 頭離鏡頭太遠（觀戰、死亡鏡頭）就不拿頭當起點，改用鏡頭
+		if head and (head - eye).Magnitude > 40 then head = nil end
+		if seen then return true end
+		if head and (head - eye).Magnitude > 0.5 and clear(head, part, model) then return true, head end
+		local base = head or eye
+		local offset = part.Position - base
+		local distance = offset.Magnitude
+		if distance < 0.01 then return false end
+		local forward = offset / distance
+		-- 牆很薄又很近：直接往前推過牆
+		local push = math.min(shift, distance - part.Size.Magnitude / 2)
+		if hit and push > 0 and (hit.Position - base).Magnitude < push then
+			local point = base + forward * push
+			if clear(point, part, model) then return true, point end
+		end
+		-- 繞著自己找一圈（跟目標方向垂直：左右、上下、斜角），先近後遠
+		local side = forward:Cross(math.abs(forward:Dot(Vector3.yAxis)) > 0.99 and Vector3.xAxis or Vector3.yAxis).Unit
+		local up = side:Cross(forward).Unit
+		for _, reach in ipairs({ shift / 2, shift }) do
+			for i = 0, 7 do
+				local angle = math.pi * 2 * i / 8
+				local point = base + (side * math.cos(angle) + up * math.sin(angle)) * reach
+				if clear(point, part, model) then return true, point end
+			end
+		end
+		return false
+	end
+
 	---- 靜默瞄準 ----
 	-- 掛鉤只裝一次（放在 getgenv 共用），之後都從 hook.state 讀現在的目標；卸載就清掉 state
 	local state = {
@@ -56187,8 +56235,8 @@ return function(window)
 	local env = getgenv()
 	-- 掛鉤一個執行階段只裝一次，所以掛鉤裡的程式有改就要換這個名字，
 	-- 重跑才會換上新的；舊版的 state 清掉，舊掛鉤就只是原樣放行
-	local HOOK_KEY = "PW_AimHook3"
-	for _, old in ipairs({ env.PW_AimHook, env.PW_AimHook2 }) do old.state = nil end
+	local HOOK_KEY = "PW_AimHook6"
+	for _, old in pairs({ env.PW_AimHook, env.PW_AimHook2, env.PW_AimHook3, env.PW_AimHook4, env.PW_AimHook5 }) do old.state = nil end
 	local hook = env[HOOK_KEY]
 	if not hook then hook = {} env[HOOK_KEY] = hook end
 	local canHook = hookmetamethod ~= nil and checkcaller ~= nil and getnamecallmethod ~= nil
@@ -56207,6 +56255,46 @@ return function(window)
 		state.gun = events:FindFirstChild("PrimaryEquipmentFunction")
 	end
 
+	-- 剛剛換過起點的那一槍（0.5 秒內才算）
+	local function fresh(s)
+		local swap = s.wall and s.swap
+		if swap and os.clock() - swap.at < 0.5 then return swap end
+	end
+	-- 在 __namecall 裡面執行。有改到的表會複製一份，不動遊戲自己的表
+	local function swapValue(swap, value, depth)
+		local kind = typeof(value)
+		if kind == "Vector3" then
+			if (value - swap.old).Magnitude < 0.05 then return swap.new end
+			local length = value.Magnitude
+			if length > 0.5 and (value / length - swap.oldDir).Magnitude < 0.001 then return swap.newDir * length end
+		elseif kind == "CFrame" then
+			if (value.Position - swap.old).Magnitude < 0.05 then return CFrame.lookAt(swap.new, swap.new + swap.newDir) end
+		elseif kind == "table" and depth < 3 then
+			local copy
+			for key, item in next, value do
+				local new = swapValue(swap, item, depth + 1)
+				if new ~= item then
+					copy = copy or table.clone(value)
+					copy[key] = new
+				end
+			end
+			return copy or value
+		end
+		return value
+	end
+	local function swapArgs(s, ...)
+		local swap = fresh(s)
+		local args = table.pack(...)
+		local changed = false
+		if swap then
+			for i = 1, args.n do
+				local new = swapValue(swap, args[i], 0)
+				if new ~= args[i] then args[i], changed = new, true end
+			end
+		end
+		return changed, args
+	end
+
 	-- 在 __namecall 裡面執行，不能用「:」。packet = { 命中清單, { {起點, 方向}, ... }, ... }
 	local function fixShot(s, packet)
 		local hits, rays = packet[1], packet[2]
@@ -56219,9 +56307,12 @@ return function(window)
 		for index, h in pairs(struck) do
 			local ray = rays[index]
 			if ray then
+				local swap = fresh(s)
+				local moved = swap ~= nil and (ray[1] - swap.old).Magnitude < 1
+				if moved then ray[1] = swap.new end
 				local wanted, old = (h.Position - ray[1]).Unit, ray[2].Unit
 				-- 差超過 0.5 度才是被轉過的射線
-				if wanted.X * old.X + wanted.Y * old.Y + wanted.Z * old.Z < 0.99996 then
+				if moved or wanted.X * old.X + wanted.Y * old.Y + wanted.Z * old.Z < 0.99996 then
 					ray[2] = wanted * ray[2].Magnitude
 					from, toward = ray[1], wanted
 				end
@@ -56273,11 +56364,17 @@ return function(window)
 		local look = s.look
 		-- 只改大致朝前方的射線，往下、往後的照舊
 		if (direction.X * look.X + direction.Y * look.Y + direction.Z * look.Z) / length < 0.7 then return end
-		local offset = goal(s) - origin
+		-- 分段子彈的位置是遊戲自己算的，換起點沒用，只換完整的長射線
+		local from = s.wall and length >= 40 and s.from or nil
+		local offset = goal(s) - (from or origin)
 		if offset.Magnitude < 0.01 then return end
 		if s.chance < 100 and math.random() * 100 > s.chance then return end
 		if muzzle and offset.Magnitude > length then return offset * 1.01 end
-		return offset.Unit * length
+		local turned = offset.Unit * length
+		if from then
+			s.swap = { old = origin, oldDir = direction / length, new = from, newDir = offset.Unit, at = os.clock() }
+		end
+		return turned, from
 	end
 
 	-- 有些遊戲一載入就把 workspace.Raycast 存起來直接呼叫（例如 Arsenal），
@@ -56290,8 +56387,8 @@ return function(window)
 		old = hookfunction(workspace.Raycast, wrap(function(self, origin, direction, ...)
 			local s = hook.state
 			if s and s.cached and s.position and self == workspace and not checkcaller() then
-				local ok, turned = pcall(hook.redirect, s, origin, direction)
-				if ok and turned then return old(self, origin, turned, ...) end
+				local ok, turned, from = pcall(hook.redirect, s, origin, direction)
+				if ok and turned then return old(self, from or origin, turned, ...) end
 			end
 			return old(self, origin, direction, ...)
 		end))
@@ -56300,6 +56397,7 @@ return function(window)
 	local function installHook()
 		hook.state = state
 		hook.redirect = redirect -- 重跑腳本時換成新版，掛鉤本身只裝一次
+		hook.swapArgs = swapArgs
 		if not canHook then return end
 		installShotHook()
 		if cfg.HookCached then installCastHook() end
@@ -56316,28 +56414,39 @@ return function(window)
 				if self == workspace then
 					if method == "Raycast" and s.ray then
 						local origin, direction, rest = ...
-						local turned = hook.redirect(s, origin, direction)
-						if turned then return oldNamecall(self, origin, turned, rest) end
+						local turned, moved = hook.redirect(s, origin, direction)
+						if turned then return oldNamecall(self, moved or origin, turned, rest) end
 					elseif (method == "Spherecast" or method == "Blockcast") and s.ray then
 						local from, shape, direction, rest = ...
 						local origin = from
 						if typeof(from) == "CFrame" then origin = from.Position end
-						local turned = hook.redirect(s, origin, direction)
-						if turned then return oldNamecall(self, from, shape, turned, rest) end
+						local turned, moved = hook.redirect(s, origin, direction)
+						if turned then
+							if moved then from = typeof(from) == "CFrame" and from + (moved - from.Position) or moved end
+							return oldNamecall(self, from, shape, turned, rest)
+						end
 					elseif FIND[method] and s.find then
 						local ray = ...
 						if typeof(ray) == "Ray" then
-							local turned = hook.redirect(s, ray.Origin, ray.Direction)
-							if turned then return oldNamecall(self, Ray.new(ray.Origin, turned), select(2, ...)) end
+							local turned, moved = hook.redirect(s, ray.Origin, ray.Direction)
+							if turned then return oldNamecall(self, Ray.new(moved or ray.Origin, turned), select(2, ...)) end
 						end
 					end
 				elseif self == s.camera and s.screen and (method == "ScreenPointToRay" or method == "ViewportPointToRay") then
 					local ray = oldNamecall(self, ...)
 					if s.chance >= 100 or math.random() * 100 <= s.chance then
-						return Ray.new(ray.Origin, (goal(s) - ray.Origin).Unit)
+						local origin = s.wall and s.from or ray.Origin
+						return Ray.new(origin, (goal(s) - origin).Unit)
 					end
 					return ray
 				elseif method == "FireServer" and s.remote and s.position and s.origin and s.look then
+					if self ~= s.gun then
+						local ok, changed, args = pcall(hook.swapArgs, s, ...)
+						if ok and changed then
+							if setnamecallmethod then setnamecallmethod("FireServer") end
+							return oldNamecall(self, table.unpack(args, 1, args.n))
+						end
+					end
 					-- BloxStrike 類遊戲：ShootWeapon:FireServer(AimDirection, Seq, ...)
 					-- AimDirection 是單位向量，伺服器用它重建射線；攔截後換成指向目標的方向
 					local aimDir = ...
@@ -56694,9 +56803,19 @@ return function(window)
 		end
 
 		---- 靜默瞄準
-		silentTarget = cfg.Silent and findTarget(camera, cfg.SilentPart, center, cfg.SilentFov, silentTarget) or nil
 		local character = LP.Character
 		local root = character and (character:FindFirstChild("Head") or character:FindFirstChild("HumanoidRootPart"))
+		local from, accept = nil, nil
+		if cfg.Silent and cfg.WallOrigin then
+			accept = function(found)
+				local can, point = findOrigin(camera.CFrame.Position, root and root.Position, found.part, found.model, cfg.WallShift)
+				if can then from = point return true end
+				-- 「隔牆不瞄」關掉的話，找不到起點也照樣鎖定
+				return not cfg.WallCheck
+			end
+		end
+		silentTarget = cfg.Silent and findTarget(camera, cfg.SilentPart, center, cfg.SilentFov, silentTarget, accept) or nil
+		state.wall, state.from = cfg.WallOrigin, silentTarget and from
 		state.camera = camera
 		state.origin = camera.CFrame.Position
 		state.look = camera.CFrame.LookVector
@@ -56823,6 +56942,8 @@ return function(window)
 	toggle(silent, "改命中封包 (Strike Force 式)", "HookShot")
 	toggle(silent, "開槍當下重抓位置 (移動靶)", "LivePart")
 	toggle(silent, "分段子彈拉到目標 (飛行子彈)", "HookReach")
+	toggle(silent, "穿牆：改起點 (KH 式)", "WallOrigin")
+	slider(silent, "起點最遠偏移 (格)", "WallShift", 2, 40)
 
 	toggle(spread, "啟用無擴散", "NoSpread", function(on)
 		if not on or not cfg.SpreadRandom then return end
@@ -61399,6 +61520,8 @@ local EN = {
 	["套用到"] = "Apply To",
 	["皮膚目錄"] = "Skin Catalog",
 	["搜尋皮膚"] = "Search Skins",
+	["穿牆：改起點 (KH 式)"] = "Wallbang: move shot origin (KH style)",
+	["起點最遠偏移 (格)"] = "Max origin offset (studs)",
 }
 -- 原本就是英文的字，中文模式要翻回來
 local ZH = { ["Menu key"] = "選單按鍵", ["Color"] = "顏色", ["Input"] = "色碼", ["Animation"] = "動畫", ["None"] = "無", ["Rainbow"] = "彩虹", ["Speed"] = "速度", ["Mode"] = "模式", ["Toggle"] = "切換", ["Key: None"] = "按鍵：無", ["Key: ..."] = "按鍵：…", ["Search"] = "搜尋", ["Clear Search"] = "清除搜尋", ["Loading catalog"] = "讀取中", ["No items available"] = "沒有項目", ["This catalog does not have any items yet."] = "這個分類目前沒有東西。", ["No matches"] = "找不到", ["Try a different search."] = "換個關鍵字試試。" }
