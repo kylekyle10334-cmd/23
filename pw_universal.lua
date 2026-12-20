@@ -55949,7 +55949,7 @@ return function(window)
 		Predict = false, BulletSpeed = 1000,
 		Silent = false, SilentPart = 1, SilentFov = 120, ShowSilentFov = true, Chance = 100,
 		HookRay = true, HookFind = true, HookMouse = true, HookScreen = false, HookRemote = true,
-		LivePart = true, HookCached = true, HookShot = true, HookReach = true, HookGun = true,
+		LivePart = true, HookCached = true, HookShot = true, HookReach = true, HookGun = true, HookAim = true,
 		WallOrigin = false, WallShift = 10, WallRise = 30,
 		NoSpread = false, SpreadValues = true, SpreadRandom = true,
 		Trigger = false, TriggerWhen = 1, TriggerKey = false, TriggerHold = false, TriggerDelay = 80, TriggerInterval = 120,
@@ -56391,7 +56391,7 @@ return function(window)
 	-- 掛鉤裡面不能用「:」呼叫，會把 namecall 的方法名蓋掉
 	local function near(a, b) return b ~= nil and (a - b).Magnitude < 40 end
 	local function redirect(s, origin, direction)
-		if typeof(origin) ~= "Vector3" or typeof(direction) ~= "Vector3" or not s.look or s.gunHooked then return end
+		if typeof(origin) ~= "Vector3" or typeof(direction) ~= "Vector3" or not s.look or s.gunHooked or s.aimHooked then return end
 		local length = direction.Magnitude
 		-- 飛行子彈 (FastCast 類) 切成一小段一小段射線，長度 = 速度 × 一格時間；只轉方向打不到遠的，
 		-- 從身上射出的那一段要直接拉到目標。10 格以下（近戰、貼身偵測）不算
@@ -56468,6 +56468,50 @@ return function(window)
 			hook.guns[module] = true
 		end
 		state.gunModule = module
+	end
+
+	-- [FPS] Aero 類（Kinetic）：gun:fire() 先跟 self.camera:aimCFrame() 拿朝向，再打射線、回報方向和命中點。
+	-- 只轉射線的話送出去的方向還是原本的，所以在開這一槍的期間讓朝向指向目標（同時不散射）
+	local function aimFire(s, fire, gun, ...)
+		local camera = type(gun) == "table" and gun.camera
+		local part = s.part
+		if not (camera and s.position and part and part.Parent) or (s.chance < 100 and math.random() * 100 > s.chance) then
+			return fire(gun, ...)
+		end
+		local ownAim, ownSpread = rawget(camera, "aimCFrame"), rawget(gun, "spread")
+		local aim, at = camera.aimCFrame, part.Position
+		camera.aimCFrame = function(...) return CFrame.lookAt(aim(...).Position, at) end
+		gun.spread = function() return 0 end
+		local result = table.pack(pcall(fire, gun, ...))
+		camera.aimCFrame, gun.spread = ownAim, ownSpread
+		if not result[1] then error(result[2], 0) end
+		return table.unpack(result, 2, result.n)
+	end
+
+	local aimLookedUp = -10
+	local function installAimHook()
+		hook.aimFire = aimFire -- 重跑腳本時換成新版，掛鉤本身只裝一次
+		if os.clock() - aimLookedUp < 2 then return end
+		aimLookedUp = os.clock()
+		local node = game:GetService("ReplicatedStorage")
+		for _, name in ipairs({ "Kinetic", "Client", "Guns" }) do
+			node = node and node:FindFirstChild(name)
+		end
+		if not (node and node:IsA("ModuleScript")) then return end
+		local ok, module = pcall(require, node)
+		if not (ok and type(module) == "table" and type(rawget(module, "fire")) == "function") then return end
+		hook.guns = hook.guns or setmetatable({}, { __mode = "k" })
+		if not hook.guns[module] then
+			if table.isfrozen(module) then return end
+			local old = module.fire
+			module.fire = function(gun, ...)
+				local s = hook.state
+				if s and s.aimHooked then return hook.aimFire(s, old, gun, ...) end
+				return old(gun, ...)
+			end
+			hook.guns[module] = true
+		end
+		state.aimModule = module
 	end
 
 	-- 有些遊戲一載入就把 workspace.Raycast 存起來直接呼叫（例如 Arsenal），
@@ -56928,6 +56972,8 @@ return function(window)
 		state.reach = cfg.HookReach
 		if cfg.Silent and cfg.HookGun and not state.gunModule then installGunHook() end
 		state.gunHooked = cfg.HookGun and state.gunModule ~= nil
+		if cfg.Silent and cfg.HookAim and not state.aimModule then installAimHook() end
+		state.aimHooked = cfg.HookAim and state.aimModule ~= nil
 		state.part = silentTarget and silentTarget.part
 		state.position = silentTarget and aimPoint(silentTarget)
 		state.lead = silentTarget and state.position - silentTarget.part.Position
@@ -57046,6 +57092,7 @@ return function(window)
 	end)
 	toggle(silent, "改命中封包 (Strike Force 式)", "HookShot")
 	toggle(silent, "改開槍函式 (Flick 式)", "HookGun")
+	toggle(silent, "改開槍鏡頭方向 (Aero 式)", "HookAim")
 	toggle(silent, "開槍當下重抓位置 (移動靶)", "LivePart")
 	toggle(silent, "分段子彈拉到目標 (飛行子彈)", "HookReach")
 	toggle(silent, "穿牆改起點 (要關隔牆不瞄)", "WallOrigin")
@@ -58089,10 +58136,49 @@ return function(window)
 		label.Text = caseText(content)
 	end
 
+	-- 身體的範圍（用 root 的座標系）。不能直接用 model:GetBoundingBox()：隱形的判定球
+	-- （Blade Ball 的 17 格格擋球）和飄到遠處的特效零件會把框撐得超大
+	local BODY_PARTS = {}
+	for _, name in ipairs({ "Head", "Torso", "UpperTorso", "LowerTorso", "HumanoidRootPart", "Left Arm", "Right Arm", "Left Leg", "Right Leg",
+		"LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperArm", "RightLowerArm", "RightHand",
+		"LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot" }) do BODY_PARTS[name] = true end
+
+	local function bodyBox(model, root)
+		local base = root.CFrame
+		local loX, loY, loZ, hiX, hiY, hiZ = math.huge, math.huge, math.huge, -math.huge, -math.huge, -math.huge
+		local count = 0
+		local function add(part)
+			local x, y, z, a, b, c, d, e, f, g, h, i = base:ToObjectSpace(part.CFrame):GetComponents()
+			local size = part.Size / 2
+			local ex = math.abs(a) * size.X + math.abs(b) * size.Y + math.abs(c) * size.Z
+			local ey = math.abs(d) * size.X + math.abs(e) * size.Y + math.abs(f) * size.Z
+			local ez = math.abs(g) * size.X + math.abs(h) * size.Y + math.abs(i) * size.Z
+			loX, loY, loZ = math.min(loX, x - ex), math.min(loY, y - ey), math.min(loZ, z - ez)
+			hiX, hiY, hiZ = math.max(hiX, x + ex), math.max(hiY, y + ey), math.max(hiZ, z + ez)
+			count += 1
+		end
+		local function near(part)
+			return part.Transparency < 1 and part.Size.Magnitude < 14 and (part.Position - root.Position).Magnitude < 8
+		end
+		-- 一般角色：身體零件直接掛在模型底下（隱形人也照量）
+		for _, part in ipairs(model:GetChildren()) do
+			if part:IsA("BasePart") and (BODY_PARTS[part.Name] or near(part)) then add(part) end
+		end
+		-- 自訂骨架：零件包在更裡面
+		if count < 2 then
+			for _, part in ipairs(model:GetDescendants()) do
+				if part:IsA("BasePart") and near(part) then add(part) end
+			end
+		end
+		if count == 0 then add(root) end
+		local center = Vector3.new(loX + hiX, loY + hiY, loZ + hiZ) / 2
+		return base * CFrame.new(center), Vector3.new(hiX - loX, hiY - loY, hiZ - loZ)
+	end
+
 	-- 回傳角色在畫面上的框（左, 上, 右, 下）
 	local function bounds(camera, model, root, humanoid)
 		if cfg.Fit == 1 then
-			local cf, size = model:GetBoundingBox()
+			local cf, size = bodyBox(model, root)
 			local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
 			local half = size / 2
 			for x = -1, 1, 2 do
@@ -58952,7 +59038,12 @@ return function(window)
 		[136801880565837] = { joint = true, registry = "Shared.Items.Registry", rarity = "Shared.Config.RarityConfig",
 			folders = { { path = "Shared.ItemModels.Guns", weapon = "槍" }, { path = "Shared.ItemModels.Knives", weapon = "刀" } } },
 	}
-	local profile = GAMES[game.PlaceId]
+	-- 大廳和各模式是不同 PlaceId 的遊戲用 GameId 認
+	local UNIVERSES = {
+		-- MVSD：客戶端沒有全部模型，看到別人拿什麼就收什麼 (harvest)
+		[4348829796] = { harvest = true, save = "mvsd" },
+	}
+	local profile = GAMES[game.PlaceId] or UNIVERSES[game.GameId]
 	-- 沒抓過皮膚的遊戲不出這個分頁
 	if not profile then return function() end end
 
@@ -59064,11 +59155,252 @@ return function(window)
 		end
 	end
 
+	---- 從別人手上收皮膚 (harvest) ----
+	-- 每個玩家手上和背包的工具都帶著完整外觀：看過一把就記下網格、貼圖編號存檔，下次直接重建
+	local HttpService = game:GetService("HttpService")
+	local KINDS = { "刀", "槍" }
+	local MAPS = { "ColorMap", "NormalMap", "MetalnessMap", "RoughnessMap" }
+	-- 這些附著點遊戲拿來算打擊和槍口，皮膚複製品上的要拿掉免得多算
+	local GAMEPLAY = { HitboxAttachment = true, ThrowAttachment = true, Muzzle = true }
+	local library = {} -- library["刀/名字"] = { kind, name, offset, sounds, item }
+	local stored = {} -- 寫進檔案的資料
+	local libraryFile = profile.harvest and ("pw_skins_" .. profile.save .. ".json")
+	local libraryVersion = 0
+	local rarityOf = {}
+	local function plain(name) return (name:lower():gsub("[%s_]", "")) end
+	if profile.harvest then
+		pcall(function()
+			local folder = game:GetService("ReplicatedStorage").Collection
+			local colors, order = require(folder.RarityColorMap), require(folder.RaritySort)
+			for _, item in ipairs(require(folder.ItemDatabase).getDatabase()) do
+				rarityOf[plain(item.DisplayName)] = { rank = order.GetIndex(item.Rarity), color = colors[item.Rarity] }
+			end
+		end)
+	end
+	local function kindOf(tool)
+		local animation = tool:GetAttribute("ActivatedAnimation")
+		if type(animation) ~= "string" then return end
+		if animation:find("Stab") then return "刀" end
+		if animation:find("Shoot") then return "槍" end
+	end
+	-- 選過的皮膚用名字記住，清單重排後索引跟著換
+	local function reindex(change)
+		local names = {}
+		for weapon, index in pairs(chosen) do
+			local entry = catalog[weapon] and catalog[weapon][index - 1]
+			names[weapon] = entry and entry.name
+		end
+		change()
+		for weapon, name in pairs(names) do
+			for index, entry in ipairs(catalog[weapon] or {}) do
+				if entry.name == name then chosen[weapon] = index + 1 break end
+			end
+		end
+	end
+	local function listSkin(record)
+		local rarity = rarityOf[plain(record.name)]
+		local list = catalog[record.kind]
+		list[#list + 1] = { name = record.name, item = record.item, offset = record.offset, sounds = record.sounds,
+			rank = rarity and rarity.rank, color = rarity and rarity.color }
+		table.sort(list, function(a, b)
+			if (a.rank or 0) ~= (b.rank or 0) then return (a.rank or 0) > (b.rank or 0) end
+			return a.name < b.name
+		end)
+	end
+	local function addFound(record)
+		library[record.kind .. "/" .. record.name] = record
+		if not catalog[record.kind] then return end
+		reindex(function() listSkin(record) end)
+		libraryVersion += 1
+	end
+
+	-- 零件相對握把的位置：有接合點就照接合點算（收在背包裡的工具，零件座標可能是舊的）
+	local function relative(tool, handle, part)
+		for _, joint in ipairs(tool:GetDescendants()) do
+			if joint:IsA("JointInstance") and joint.Part0 and joint.Part1 then
+				if joint.Part0 == handle and joint.Part1 == part then return joint.C0 * joint.C1:Inverse() end
+				if joint.Part1 == handle and joint.Part0 == part then return joint.C1 * joint.C0:Inverse() end
+			end
+		end
+		return handle.CFrame:ToObjectSpace(part.CFrame)
+	end
+	local function strip(source)
+		local ok, part = pcall(source.Clone, source)
+		if not (ok and part) then return end
+		for _, child in ipairs(part:GetDescendants()) do
+			if child:IsA("BasePart") or child:IsA("JointInstance") or child:IsA("WeldConstraint")
+				or child:IsA("LuaSourceContainer") or child:IsA("Sound") or GAMEPLAY[child.Name] then
+				child:Destroy()
+			end
+		end
+		part.Anchored, part.CanCollide, part.CanQuery, part.CanTouch = true, false, false, false
+		return part
+	end
+	local function describe(part, offset)
+		local data = { cf = { offset:GetComponents() }, size = { part.Size.X, part.Size.Y, part.Size.Z },
+			color = { part.Color.R, part.Color.G, part.Color.B }, material = part.Material.Name,
+			transparency = part.Transparency, reflectance = part.Reflectance }
+		if part:IsA("MeshPart") then
+			data.mesh, data.texture = part.MeshId, part.TextureID
+		elseif part:IsA("Part") then
+			data.shape = part.Shape.Name
+		end
+		local surface = part:FindFirstChildOfClass("SurfaceAppearance")
+		if surface then
+			data.surface = { AlphaMode = surface.AlphaMode.Name }
+			for _, key in ipairs(MAPS) do pcall(function() data.surface[key] = surface[key] end) end
+		end
+		local mesh = part:FindFirstChildOfClass("SpecialMesh")
+		if mesh then
+			data.special = { type = mesh.MeshType.Name, mesh = mesh.MeshId, texture = mesh.TextureId,
+				scale = { mesh.Scale.X, mesh.Scale.Y, mesh.Scale.Z }, offset = { mesh.Offset.X, mesh.Offset.Y, mesh.Offset.Z } }
+		end
+		for _, child in ipairs(part:GetChildren()) do
+			if child:IsA("Decal") then
+				data.decals = data.decals or {}
+				data.decals[#data.decals + 1] = { face = child.Face.Name, texture = child.Texture, transparency = child.Transparency }
+			end
+		end
+		return data
+	end
+	local function build(data)
+		local part
+		if data.mesh and data.mesh ~= "" then
+			local ok, made = pcall(function()
+				return game:GetService("AssetService"):CreateMeshPartAsync(Content.fromUri(data.mesh))
+			end)
+			if not ok then return end
+			part = made
+			part.TextureID = data.texture or ""
+		else
+			part = Instance.new("Part")
+			pcall(function() part.Shape = Enum.PartType[data.shape] end)
+		end
+		part.Size = Vector3.new(unpack(data.size))
+		part.Color = Color3.new(unpack(data.color))
+		pcall(function() part.Material = Enum.Material[data.material] end)
+		part.Transparency, part.Reflectance = data.transparency, data.reflectance
+		if data.surface then
+			local surface = Instance.new("SurfaceAppearance")
+			pcall(function() surface.AlphaMode = Enum.AlphaMode[data.surface.AlphaMode] end)
+			for _, key in ipairs(MAPS) do pcall(function() surface[key] = data.surface[key] end) end
+			surface.Parent = part
+		end
+		if data.special then
+			local mesh = Instance.new("SpecialMesh")
+			pcall(function() mesh.MeshType = Enum.MeshType[data.special.type] end)
+			mesh.MeshId, mesh.TextureId = data.special.mesh, data.special.texture
+			mesh.Scale, mesh.Offset = Vector3.new(unpack(data.special.scale)), Vector3.new(unpack(data.special.offset))
+			mesh.Parent = part
+		end
+		for _, info in ipairs(data.decals or {}) do
+			local decal = Instance.new("Decal")
+			decal.Face, decal.Texture, decal.Transparency = Enum.NormalId[info.face], info.texture, info.transparency
+			decal.Parent = part
+		end
+		part.Anchored, part.CanCollide, part.CanQuery, part.CanTouch = true, false, false, false
+		return part
+	end
+	-- 把其他零件照相對位置掛到握把複製品底下
+	local function assemble(main, extras)
+		for _, extra in ipairs(extras) do
+			extra.part.CFrame = main.CFrame * extra.offset
+			extra.part.Parent = main
+		end
+		return main
+	end
+
+	local function capture(tool)
+		local kind = kindOf(tool)
+		local handle = kind and tool:FindFirstChild("RightHandle")
+		if not (handle and handle:IsA("BasePart")) or handle.Transparency >= 1 then return end
+		-- 自己套了皮的那把不能收
+		if library[kind .. "/" .. tool.Name] or tool:FindFirstChild("PW_Skin", true) then return end
+		local offset = tool:GetAttribute("Offset") or CFrame.new()
+		local data = { kind = kind, name = tool.Name, offset = { offset:GetComponents() }, sounds = {},
+			parts = { describe(handle, CFrame.new()) } }
+		local extras = {}
+		for _, d in ipairs(tool:GetDescendants()) do
+			if d:IsA("Sound") then
+				data.sounds[d.Name] = d.SoundId
+			elseif d:IsA("BasePart") and d ~= handle and d.Transparency < 1 then
+				local where = relative(tool, handle, d)
+				if where.Position.Magnitude > 12 then return end -- 座標還沒對齊，下次再收
+				local copy = strip(d)
+				if copy then
+					extras[#extras + 1] = { part = copy, offset = where }
+					data.parts[#data.parts + 1] = describe(d, where)
+				end
+			end
+		end
+		local main = strip(handle)
+		if not main then return end
+		stored[kind .. "/" .. tool.Name] = data
+		addFound({ kind = kind, name = tool.Name, offset = offset, sounds = data.sounds, item = assemble(main, extras) })
+		return true
+	end
+	local complained = {}
+	local function complain(what, err)
+		if complained[what] then return end
+		complained[what] = true
+		warn("[PW] " .. what .. "：" .. tostring(err))
+	end
+	local function harvest()
+		local holders = {}
+		for _, player in ipairs(Players:GetPlayers()) do
+			holders[#holders + 1] = player.Character
+			holders[#holders + 1] = player:FindFirstChildOfClass("Backpack")
+		end
+		local hidden = game:GetService("ReplicatedStorage"):FindFirstChild("HiddenCharacters")
+		for _, model in ipairs(hidden and hidden:GetChildren() or {}) do holders[#holders + 1] = model end
+		local added = false
+		for _, holder in pairs(holders) do
+			for _, tool in ipairs(holder:GetChildren()) do
+				if tool:IsA("Tool") then
+					local ok, got = pcall(capture, tool)
+					if not ok then complain("收皮膚失敗", got) elseif got then added = true end
+				end
+			end
+		end
+		if added then
+			local ok, err = pcall(function() writefile(libraryFile, HttpService:JSONEncode(stored)) end)
+			if not ok then complain("皮膚存檔失敗", err) end
+		end
+	end
+	local function restoreLibrary()
+		local ok, data = pcall(function() return HttpService:JSONDecode(readfile(libraryFile)) end)
+		if not (ok and type(data) == "table") then return end
+		for key, saved in pairs(data) do
+			stored[key] = saved
+			if not library[key] then
+				pcall(function()
+					local main = build(saved.parts[1])
+					if not main then return end
+					local extras = {}
+					for index = 2, #saved.parts do
+						local part = build(saved.parts[index])
+						if part then extras[#extras + 1] = { part = part, offset = CFrame.new(unpack(saved.parts[index].cf)) } end
+					end
+					addFound({ kind = saved.kind, name = saved.name, offset = CFrame.new(unpack(saved.offset)),
+						sounds = saved.sounds or {}, item = assemble(main, extras) })
+				end)
+			end
+		end
+	end
+
 	local function scan()
 		table.clear(catalog) table.clear(weapons) table.clear(patterns) table.clear(patternNames)
 		table.clear(byMesh) table.clear(base)
 		patternNames[1] = "無"
 		if not profile then return end
+		if profile.harvest then
+			for _, kind in ipairs(KINDS) do
+				catalog[kind] = {}
+				weapons[#weapons + 1] = kind
+			end
+			for _, record in pairs(library) do listSkin(record) end
+			return
+		end
 		for _, source in ipairs(profile.folders) do
 			local folder = locate(source.path)
 			for _, child in ipairs(folder and folder:GetChildren() or {}) do
@@ -59149,6 +59481,16 @@ return function(window)
 	-- 回傳 { [武器模型] = 武器名 }
 	local function held()
 		local found = {}
+		if profile.harvest then
+			local function look(holder)
+				for _, tool in ipairs(holder and holder:GetChildren() or {}) do
+					if tool:IsA("Tool") and tool:FindFirstChild("RightHandle") then found[tool] = kindOf(tool) end
+				end
+			end
+			look(LP.Character)
+			look(LP:FindFirstChildOfClass("Backpack"))
+			return found
+		end
 		if profile.joint then
 			local tags = game:GetService("CollectionService")
 			for _, holder in ipairs({ LP.Character, LP:FindFirstChildOfClass("Backpack") }) do
@@ -59611,6 +59953,72 @@ return function(window)
 		if entry then jointApply(record, target, entry.item) end
 	end
 
+	---- 收來的皮膚套用 ----
+	-- 新模型焊在原本握把底下、原本的藏起來：丟出去的刀是複製握把，也會是新皮膚
+	local function hideUnder(record, target)
+		for _, item in ipairs(target:GetDescendants()) do
+			if item.Name ~= "PW_Skin" and not item:FindFirstAncestor("PW_Skin") then
+				if (item:IsA("BasePart") or item:IsA("Decal")) and item.Transparency < 1 then
+					if record.hidden[item] == nil then record.hidden[item] = item.Transparency end
+					item.Transparency = 1
+				elseif (item:IsA("ParticleEmitter") or item:IsA("Beam") or item:IsA("Trail") or item:IsA("Light")) and item.Enabled then
+					record.hidden[item] = true
+					item.Enabled = false
+				end
+			end
+		end
+	end
+	local function harvestApply(target, weapon)
+		local entry = catalog[weapon] and catalog[weapon][(chosen[weapon] or defaultIndex) - 1]
+		if entry and target.Name == entry.name then entry = nil end
+		local handle = target:FindFirstChild("RightHandle")
+		if not (handle and handle:IsA("BasePart")) then return end
+		local key = weapon .. "|" .. (entry and entry.name or "-")
+		local record = applied[target]
+		if record and record.key == key then
+			if not entry then return end
+			if record.extras[1] and record.extras[1].Parent == handle then
+				hideUnder(record, target)
+				return
+			end
+		end
+		revert(target)
+		record = { key = key, skin = entry and entry.name, parts = {}, extras = {} }
+		applied[target] = record
+		if not entry then return end
+		local skin = entry.item:Clone()
+		skin.Name = "PW_Skin"
+		-- 每把的握持位置不同：換算到原本握把上
+		local mine = target:GetAttribute("Offset") or CFrame.new()
+		local root = mine * entry.offset:Inverse()
+		local pieces = skin:GetDescendants()
+		pieces[#pieces + 1] = skin
+		local offsets = {}
+		for _, part in ipairs(pieces) do
+			if part:IsA("BasePart") then offsets[part] = root * skin.CFrame:ToObjectSpace(part.CFrame) end
+		end
+		for part, offset in pairs(offsets) do
+			part.Anchored, part.CanCollide, part.CanQuery, part.CanTouch, part.Massless = false, false, false, false, true
+			part.CFrame = handle.CFrame * offset
+			local weld = Instance.new("Weld")
+			weld.Part0, weld.Part1, weld.C0 = handle, part, offset
+			weld.Parent = part
+		end
+		record.hidden, record.restore = {}, {}
+		hideUnder(record, target)
+		skin.Parent = handle
+		record.extras[1] = skin
+		-- 槍聲、刀聲也換成那把的（遊戲播的就是工具裡這幾個聲音）
+		for _, sound in ipairs(target:GetDescendants()) do
+			local id = sound:IsA("Sound") and entry.sounds[sound.Name]
+			if id and id ~= "" and sound.SoundId ~= id then
+				local old = sound.SoundId
+				sound.SoundId = id
+				table.insert(record.restore, function() sound.SoundId = old end)
+			end
+		end
+	end
+
 	defaultIndex = 2 -- 還沒挑過的武器：舊介面套第一個皮膚，KH 介面維持原本
 
 	---- 原生裝備（跟 KH 一樣：讓遊戲自己以為你裝了那個皮膚） ----
@@ -59652,7 +60060,7 @@ return function(window)
 		native[weapon] = nil
 	end
 	local function applyNative()
-		if profile.joint then return end
+		if profile.joint or profile.harvest then return end
 		for _, weapon in ipairs(weapons) do
 			local entry = cfg.On and catalog[weapon][(chosen[weapon] or defaultIndex) - 1]
 			if not entry then
@@ -59794,7 +60202,8 @@ return function(window)
 			if not found[target] then revert(target) end
 		end
 		for target, weapon in pairs(found) do
-			local ok, err = pcall(profile.joint and applyJoint or apply, target, weapon)
+			local run = profile.harvest and harvestApply or profile.joint and applyJoint or apply
+			local ok, err = pcall(run, target, weapon)
 			if not ok then warn("[PW] 改皮失敗：" .. tostring(err)) end
 		end
 	end
@@ -59817,6 +60226,17 @@ return function(window)
 			task.wait(0.2)
 		end
 	end)
+
+	if profile.harvest then
+		task.spawn(function()
+			restoreLibrary()
+			while alive do
+				local ok, err = pcall(harvest)
+				if not ok then complain("收皮膚失敗", err) end
+				task.wait(3)
+			end
+		end)
+	end
 
 	---- 皮膚圖庫（立體縮圖） ----
 	-- 放在選單的 ScreenGui 裡：跟著選單一起開關、翻譯、解鎖滑鼠
@@ -60070,7 +60490,7 @@ return function(window)
 		-- KH 選單：排法和元件都照 KH 的改皮頁（上面「套用到」，下面圖示格子的皮膚目錄）
 		local HttpService = game:GetService("HttpService")
 		local NONE = "原本"
-		local saveFile = "MyUI/skins_" .. game.PlaceId .. ".json"
+		local saveFile = "MyUI/skins_" .. (profile.save or game.PlaceId) .. ".json"
 		local picked = {} -- [武器] = 皮膚名，每個遊戲各記一份
 		pcall(function()
 			local data = HttpService:JSONDecode(readfile(saveFile))
@@ -60168,7 +60588,14 @@ return function(window)
 		end})
 
 		local shownScan = scanCount
+		local shownLibrary, shownAt = libraryVersion, 0
 		syncLater = function()
+			-- 收到新皮膚：清單重畫（最快兩秒一次，免得一直跳）
+			if shownLibrary ~= libraryVersion and os.clock() - shownAt > 2 then
+				shownLibrary, shownAt = libraryVersion, os.clock()
+				applyPicked()
+				showCards()
+			end
 			if shownScan == scanCount then return end
 			shownScan = scanCount
 			applyPicked()
@@ -60285,15 +60712,33 @@ return function(window)
 	local VIM = game:GetService("VirtualInputManager")
 	local LP = Players.LocalPlayer
 
-	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 400, Range = 12, Ping = true, Spike = true, Retry = 600, Clash = true }
+	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 400, Range = 12, Ping = true, Spike = true, Retry = 600, Clash = true, StopTyping = true, Predict = true }
 	local connections = {}
 	local fired = setmetatable({}, { __mode = "k" }) -- [球] = 這一波按下去的時間
 	local turned = setmetatable({}, { __mode = "k" }) -- [球] = 上次轉向我的時間
 	local mine = setmetatable({}, { __mode = "k" }) -- [球] = 上一次看的時候是不是衝我來
 	local watched = setmetatable({}, { __mode = "k" })
-	local clashUntil, nextSpam = 0, 0
+	local parried = setmetatable({}, { __mode = "k" }) -- [球] = 這一輪彈開的時間
+	local clash = setmetatable({}, { __mode = "k" }) -- [球] = 對拼中，這一輪開始連按的時間
+	local nextSpam = 0
 	-- 提前太多按下去，格擋的判定時間過了球才到；延遲突然飆高時也不超過這個
 	local MAX_LEAD = 0.65
+
+	---- 畫面上球停住 ----
+	-- 球的位置是伺服器送來的，網路一抖更新晚到，球會停在原地，之後一次跳過來
+	-- 停住的這段時間球在伺服器上還是照飛，回傳停了幾秒讓下面往前推算
+	local seen = setmetatable({}, { __mode = "k" }) -- [球] = 最後一次有動的位置和時間
+	local function frozenFor(ball, speed, now)
+		local last = seen[ball]
+		if not last or speed <= 15 or (ball.Position - last.pos).Magnitude > 0.01 then
+			seen[ball] = { pos = ball.Position, t = now }
+			return 0
+		end
+		local still = now - last.t
+		-- 50 毫秒內是正常的更新間隔；停超過 1 秒多半是技能把球定住，不是網路
+		if still <= 0.05 or still > 1 then return 0 end
+		return math.min(still, 0.6)
+	end
 
 	---- 延遲忽高忽低 ----
 	-- GetNetworkPing 很平滑，突然飆高看不出來；Stats 的往返延遲 (Data Ping) 跳得快
@@ -60350,8 +60795,23 @@ return function(window)
 	-- VirtualInputManager 只送進這個遊戲視窗，多開掛在背景也不會按到別的程式
 	local function press()
 		local key = cfg.Key
+		-- 鍵本來就按著（你自己按住，或放開沒送到）時再按一次遊戲收不到，先放開
+		if UIS:IsKeyDown(key) then VIM:SendKeyEvent(false, key, false, game) end
 		VIM:SendKeyEvent(true, key, false, game)
 		task.delay(0.03, function() VIM:SendKeyEvent(false, key, false, game) end)
+	end
+
+	-- 打字中按鍵會被當成打字。球快到時先跳出輸入框，要隔一下下遊戲才收得到按鍵
+	local releasedAt = 0
+	local function leaveTyping()
+		local box = UIS:GetFocusedTextBox()
+		if box and cfg.StopTyping then
+			box:ReleaseFocus(false)
+			releasedAt = os.clock()
+		end
+	end
+	local function canPress()
+		return not UIS:GetFocusedTextBox() and os.clock() - releasedAt >= 0.1
 	end
 
 	local think -- 定義在 check 後面
@@ -60365,17 +60825,20 @@ return function(window)
 				if not watched[ball] then
 					watched[ball] = true
 					connections[#connections + 1] = ball:GetAttributeChangedSignal("target"):Connect(function()
+						parried[ball] = nil
 						task.defer(think)
 					end)
 				end
+				local mover = ball:FindFirstChild("zoomies")
+				local velocity = mover and mover:IsA("LinearVelocity") and mover.VectorVelocity
+					or ball.AssemblyLinearVelocity
+				-- 不是衝我來的球也要一直記，換目標時才知道它已經停了多久
+				local frozen = frozenFor(ball, velocity.Magnitude, now)
 				if ball:GetAttribute("target") ~= LP.Name then
-					fired[ball], mine[ball] = nil, false
+					fired[ball], mine[ball], parried[ball], clash[ball] = nil, false, nil, nil
 				elseif not needAlive or character.Parent == workspace:FindFirstChild("Alive") then
 					local offset = root.Position - ball.Position
 					local distance = offset.Magnitude
-					local mover = ball:FindFirstChild("zoomies")
-					local velocity = mover and mover:IsA("LinearVelocity") and mover.VectorVelocity
-						or ball.AssemblyLinearVelocity
 					-- 算相對速度：自己往球衝的話，碰到的時間會提早
 					local relative = velocity - root.AssemblyLinearVelocity
 					local speed = relative.Magnitude
@@ -60383,16 +60846,32 @@ return function(window)
 					if not mine[ball] then
 						mine[ball] = true
 						-- 球在兩個人之間快速來回就是對拼
-						if turned[ball] and now - turned[ball] < 0.8 and distance < 35 then clashUntil = now + 0.35 end
+						clash[ball] = turned[ball] and now - turned[ball] < 0.8 and distance < 35 and now or nil
 						turned[ball] = now
 					end
 					local extra = (cfg.Ping and LP:GetNetworkPing() or 0) + (cfg.Spike and spike or 0)
 					local lead = math.min(cfg.Lead / 1000 + extra, MAX_LEAD)
 					-- 彎曲球：大部分速度不是朝我來的話先不按，等它轉過來
-					local due = distance <= cfg.Range
-						or (closing > 1 and closing >= speed * 0.5 and distance / closing <= lead)
-					if due and (not fired[ball] or now - fired[ball] >= cfg.Retry / 1000) then
-						fired[ball] = now
+					-- 球停住時改用推算的距離
+					local reach = distance
+					if cfg.Predict and frozen > 0 and distance > 0.1 then
+						reach = math.max(distance - math.max(velocity:Dot(offset.Unit), 0) * frozen, 0)
+					end
+					local function within(seconds)
+						return reach <= cfg.Range
+							or (closing > 1 and closing >= speed * 0.5 and reach / closing <= seconds)
+					end
+					-- 提早 0.25 秒跳出輸入框，到該按的時候才來得及
+					if within(lead + 0.25) then leaveTyping() end
+					-- 這一輪已經彈開就不要再按：球的目標比通知晚一點才換，
+					-- 多按的那下打不到球會進冷卻，球馬上彈回來就擋不住
+					-- 0.7 秒後解除，免得目標一直沒換時卡住
+					if (parried[ball] and now - parried[ball] < 0.7) or not canPress() then
+						continue
+					end
+					local spam = cfg.Clash and clash[ball] and now - clash[ball] < 0.35 and now >= nextSpam
+					if spam or (within(lead) and (not fired[ball] or now - fired[ball] >= cfg.Retry / 1000)) then
+						fired[ball], nextSpam = now, now + 0.05
 						press()
 					end
 				end
@@ -60404,21 +60883,29 @@ return function(window)
 		if cfg.DashNoCooldown then clearDash() end
 		-- 關著自動格擋時也照收，一打開就知道平常的延遲
 		samplePing()
-		-- 正在打字就不按，不然會打進聊天框
-		if not cfg.On or UIS:GetFocusedTextBox() then return end
+		-- 沒開「打字時也格擋」的話，打字中一律不按
+		if not cfg.On or (UIS:GetFocusedTextBox() and not cfg.StopTyping) then return end
 		local character = LP.Character
 		local root = character and character:FindFirstChild("HumanoidRootPart")
 		if not root then return end
 		local now = os.clock()
 		check("Balls", true, character, root, now)
 		check("TrainingBalls", false, character, root, now)
-		if cfg.Clash and now < clashUntil and now >= nextSpam and character.Parent == workspace:FindFirstChild("Alive") then
-			nextSpam = now + 0.05
-			press()
-		end
 	end
 
 	connections[#connections + 1] = RunService.PreSimulation:Connect(function() think() end)
+
+	-- 只聽遊戲的「彈開了」通知，什麼都不送
+	task.spawn(function()
+		local remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
+		local success = remotes and remotes:WaitForChild("ParrySuccess", 10)
+		if not success then return end
+		connections[#connections + 1] = success.OnClientEvent:Connect(function()
+			for ball in pairs(fired) do
+				if ball:GetAttribute("target") == LP.Name then parried[ball] = os.clock() end
+			end
+		end)
+	end)
 
 	---- 介面 ----
 	local ICON = "rbxassetid://8547310764"
@@ -60456,7 +60943,7 @@ return function(window)
 		end
 	end
 
-	local parry = page:CreateSection({Name = "自動格擋", Size = 281, Side = "Left"})
+	local parry = page:CreateSection({Name = "自動格擋", Size = 337, Side = "Left"})
 	parry:CreateToggle({Name = "啟用自動格擋", State = cfg.On, Callback = function(v) cfg.On = v end})
 	parry:CreateKeybind({Name = "遊戲的格擋鍵", State = { "KeyCode", "F" }, Mode = "Toggle", Callback = function(value)
 		if value and value[1] == "KeyCode" then cfg.Key = Enum.KeyCode[value[2]] end
@@ -60468,8 +60955,10 @@ return function(window)
 	slider("貼身距離 (格)", "Range", 0, 40, 1)
 	parry:CreateToggle({Name = "加上網路延遲", State = cfg.Ping, Callback = function(v) cfg.Ping = v end})
 	parry:CreateToggle({Name = "延遲飆高時再提早", State = cfg.Spike, Callback = function(v) cfg.Spike = v end})
+	parry:CreateToggle({Name = "球停住時推算位置", State = cfg.Predict, Callback = function(v) cfg.Predict = v end})
 	slider("沒彈開多久後再按 (毫秒)", "Retry", 100, 1500, 50)
 	parry:CreateToggle({Name = "對拼時連按", State = cfg.Clash, Callback = function(v) cfg.Clash = v end})
+	parry:CreateToggle({Name = "打字時也格擋 (會跳出輸入框)", State = cfg.StopTyping, Callback = function(v) cfg.StopTyping = v end})
 
 	local skill = page:CreateSection({Name = "技能", Size = 80, Side = "Right"})
 	skill:CreateToggle({Name = "衝刺無冷卻", State = cfg.DashNoCooldown, Callback = function(v) cfg.DashNoCooldown = v end})
@@ -62182,6 +62671,7 @@ local EN = {
 	["分段子彈拉到目標 (飛行子彈)"] = "Stretch Bullet Segment (projectiles)",
 	["傳送後自動載入"] = "Auto Load After Teleport",
 	["改暫存射線 (Arsenal 式)"] = "Redirect Cached Raycast (Arsenal style)",
+	["改開槍鏡頭方向 (Aero 式)"] = "Rewrite gun aim direction (Aero type)",
 	["改開槍函式 (Flick 式)"] = "Rewrite gun fire call (Flick type)",
 	["改命中封包 (Strike Force 式)"] = "Rewrite Hit Packet (Strike Force style)",
 	["開槍當下重抓位置 (移動靶)"] = "Live Position at Fire (moving targets)",
@@ -62257,6 +62747,10 @@ local EN = {
 	["貼身距離 (格)"] = "Point-blank range (studs)",
 	["加上網路延遲"] = "Add network ping",
 	["沒彈開多久後再按 (毫秒)"] = "Press again after (ms)",
+	["打字時也格擋 (會跳出輸入框)"] = "Parry while typing (leaves the text box)",
+	["球停住時推算位置"] = "Predict a frozen ball",
+	["收皮膚失敗"] = "Skin capture failed",
+	["皮膚存檔失敗"] = "Skin save failed",
 	["對拼時連按"] = "Spam during clashes",
 	["延遲飆高時再提早"] = "Press earlier on lag spikes",
 }
