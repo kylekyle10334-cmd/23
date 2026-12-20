@@ -60712,7 +60712,11 @@ return function(window)
 	local VIM = game:GetService("VirtualInputManager")
 	local LP = Players.LocalPlayer
 
-	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 400, Range = 12, Ping = true, Spike = true, Retry = 600, Clash = true, StopTyping = true, Predict = true }
+	-- 選單只留 提前時間 和 貼身距離；其他選項改成內建，值用使用者實戰覺得穩的那組 (2026-12-20)
+	-- Ping/Spike/Predict/Anticipate 內建關閉 (程式還在，只是不開)
+	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 390, Range = 18, Ping = false, Spike = false, Retry = 100, Clash = true, StopTyping = false, Predict = false, Anticipate = false, Rearm = true, RearmRange = 30 }
+	local aliveName = "Alive"
+	local pre = setmetatable({}, { __mode = "k" }) -- [球] = 這一趟已經預先按過的時間
 	local connections = {}
 	local fired = setmetatable({}, { __mode = "k" }) -- [球] = 這一波按下去的時間
 	local turned = setmetatable({}, { __mode = "k" }) -- [球] = 上次轉向我的時間
@@ -60721,6 +60725,7 @@ return function(window)
 	local parried = setmetatable({}, { __mode = "k" }) -- [球] = 這一輪彈開的時間
 	local clash = setmetatable({}, { __mode = "k" }) -- [球] = 對拼中，這一輪開始連按的時間
 	local nextSpam = 0
+	local lastSuccess = -10 -- 上一次彈開成功的時間：兩顆球一起來時，彈開後馬上要補按第二顆
 	-- 提前太多按下去，格擋的判定時間過了球才到；延遲突然飆高時也不超過這個
 	local MAX_LEAD = 0.65
 
@@ -60814,6 +60819,41 @@ return function(window)
 		return not UIS:GetFocusedTextBox() and os.clock() - releasedAt >= 0.1
 	end
 
+	-- 對手實際彈球的位置：對手把球彈回我這裡的那一刻，球在哪裡就記在哪裡
+	-- 實測 2026-12-20：人機身體站在 319 格外，但球每次都在同一個點轉頭 (X 範圍只有 50 格)，
+	-- 用身體位置算預判會以為回程還很遠而不預按，球 0.2 到 0.33 秒就到，按不及
+	local reflects = {} -- [對手名字] = { {pos, time}, ... } 最近 4 次
+	local function learnReflect(who, position, now)
+		local list = reflects[who] or {}
+		reflects[who] = list
+		list[#list + 1] = { position, now }
+		if #list > 4 then table.remove(list, 1) end
+	end
+	-- 最近 3 次彈球點都落在差不多的位置 (散開不到 60 格)，而且跟身體位置差很遠 (超過 80 格)，才改用它
+	local function reflectPoint(who, body, now)
+		local list = reflects[who]
+		if not list or #list < 3 then return nil end
+		local sum, count = Vector3.zero, 0
+		for i = #list - 2, #list do
+			if now - list[i][2] > 20 then return nil end
+			sum += list[i][1]
+			count += 1
+		end
+		local center = sum / count
+		for i = #list - 2, #list do
+			if (list[i][1] - center).Magnitude > 60 then return nil end
+		end
+		if (center - body).Magnitude <= 80 then return nil end
+		return center
+	end
+
+	-- 球現在追的人 (玩家或人機) 的身體
+	local function rootOf(name)
+		local alive = workspace:FindFirstChild(aliveName)
+		local model = alive and alive:FindFirstChild(name)
+		return model and model:FindFirstChild("HumanoidRootPart")
+	end
+
 	local think -- 定義在 check 後面
 	local function check(folderName, needAlive, character, root, now)
 		local folder = workspace:FindFirstChild(folderName)
@@ -60836,6 +60876,42 @@ return function(window)
 				local frozen = frozenFor(ball, velocity.Magnitude, now)
 				if ball:GetAttribute("target") ~= LP.Name then
 					fired[ball], mine[ball], parried[ball], clash[ball] = nil, false, nil, nil
+					-- 預判返彈：我剛打出去的球，追的人離球很近，它馬上會彈回來，
+					-- 球回來的時間比「通知我換目標 + 我的按鍵送到伺服器」還短 (實測 0.07 到 0.3 秒回來，
+					-- 等通知再按會輸)。球一飛出去就先把格擋打開，格擋能撐 0.5 秒以上，球回來時剛好接住
+					if not cfg.Anticipate or ball:GetAttribute("from") ~= LP.Name then
+						pre[ball] = nil
+					elseif canPress()
+						and (not needAlive or character.Parent == workspace:FindFirstChild(aliveName)) then
+						local trg = rootOf(tostring(ball:GetAttribute("target")))
+						local flight = velocity.Magnitude
+						if trg then
+							-- 對手的彈球點已經學到的話用它，不然用身體位置
+							local spot = reflectPoint(tostring(ball:GetAttribute("target")), trg.Position, now) or trg.Position
+							local d1 = (spot - ball.Position).Magnitude -- 球到對手彈球的地方
+							local d2 = (spot - root.Position).Magnitude -- 彈球的地方到我
+							-- 近身混戰：球離對手 24 格內，對手不等球飛過去，球一換目標就彈回來
+							-- (實測 2026-12-20 死前紀錄：球離人機 7 到 11 格，換目標到彈回只隔 0.03 秒，球速才 20 到 55)
+							-- 這時用距離判斷，不能用飛行時間算；持續每 0.05 秒按，球一回來格擋已經開著
+							if d1 <= 24 then
+								if not pre[ball] or now - pre[ball] >= 0.05 then
+									pre[ball] = now
+									press()
+								end
+							end
+							-- 球飛過去、對手反應 0.08 秒、再飛回來 (回程用同樣速度，只會算得比實際慢一點點)
+							local back = flight > 20 and (d1 + d2) / flight + 0.08 or math.huge
+							-- 不限制對手離球多遠，只看「球回到我身上還剩多久」：剩 0.45 秒時按，
+							-- 正好是球到對手的那一刻。實測人機平均站在離我 97 格，球 0.25 到 0.4 秒就回來，
+							-- 以前只在對手離球 60 格內才預按，真實對戰裡幾乎沒觸發過
+							-- 按下去後格擋至少撐 0.5 秒 (剩 0.4 到 0.65 秒按的 72 趟成功 71 趟)，所以 0.45 秒接得住
+							-- 門檻 0.55 秒：球到之前 0.5 到 0.65 秒按的 52 趟成功 51 趟，再早會超出格擋能撐的時間
+							if not pre[ball] and d1 <= 250 and back <= 0.55 then
+								pre[ball] = now
+								press()
+							end
+						end
+					end
 				elseif not needAlive or character.Parent == workspace:FindFirstChild("Alive") then
 					local offset = root.Position - ball.Position
 					local distance = offset.Magnitude
@@ -60845,6 +60921,11 @@ return function(window)
 					local closing = distance > 0.1 and relative:Dot(offset.Unit) or 0
 					if not mine[ball] then
 						mine[ball] = true
+						-- 預先按過了：當成這一趟的第一次按，之後要等重按間隔才再按
+						if pre[ball] then fired[ball], pre[ball] = pre[ball], nil end
+						-- 對手剛把球彈回來：記下球現在的位置當作它的彈球點
+						local from = ball:GetAttribute("from")
+						if from and from ~= LP.Name then learnReflect(tostring(from), ball.Position, now) end
 						-- 球在兩個人之間快速來回就是對拼
 						clash[ball] = turned[ball] and now - turned[ball] < 0.8 and distance < 35 and now or nil
 						turned[ball] = now
@@ -60857,9 +60938,17 @@ return function(window)
 					if cfg.Predict and frozen > 0 and distance > 0.1 then
 						reach = math.max(distance - math.max(velocity:Dot(offset.Unit), 0) * frozen, 0)
 					end
+					-- 實測 2026-12-20 (打 Impossible 人機的紀錄)：
+					-- 1. 球剛換目標的那一幀讀到的是上一段的速度 (中位數 562，0.2 秒後才是 150)，方向也是舊的，
+					--    這時算出來的「幾秒到」完全不準，按下去通常太早，格擋撐不到球到，落空後被鎖 1.3 秒
+					-- 2. 對手的曲線球先甩出去，約 0.3 秒後才轉直衝我，所以要等球轉到朝向我 (差不到約 25 度) 才算
+					-- 球一換目標先等 0.05 秒；貼身距離內的球不等
+					-- (一開始訂 0.15 秒 + 角度 25 度，用紀錄逐趟模擬發現太晚：遠球 149 趟裡 27 趟按得比網路往返還晚，
+					--  舊規則 11 趟、現在這組 13 趟；另一份曲線球紀錄 152 趟裡太早的從 10 趟降到 3 趟)
+					local settled = not turned[ball] or now - turned[ball] >= 0.05
 					local function within(seconds)
 						return reach <= cfg.Range
-							or (closing > 1 and closing >= speed * 0.5 and reach / closing <= seconds)
+							or (settled and closing > 1 and closing >= speed * 0.5 and reach / closing <= seconds)
 					end
 					-- 提早 0.25 秒跳出輸入框，到該按的時候才來得及
 					if within(lead + 0.25) then leaveTyping() end
@@ -60870,6 +60959,11 @@ return function(window)
 						continue
 					end
 					local spam = cfg.Clash and clash[ball] and now - clash[ball] < 0.35 and now >= nextSpam
+					-- 剛彈開一顆、這顆還在衝過來且快到了：冷卻一結束就要按進去，每 0.05 秒按一次直到收到成功
+					-- (實測 2026-12-20：兩顆球差 0.03 秒到，彈開後 0.13 秒另一顆就打到人)
+					if not spam and now - lastSuccess < 0.6 and now >= nextSpam and closing > 1 and within(0.35) then
+						spam = true
+					end
 					if spam or (within(lead) and (not fired[ball] or now - fired[ball] >= cfg.Retry / 1000)) then
 						fired[ball], nextSpam = now, now + 0.05
 						press()
@@ -60900,9 +60994,56 @@ return function(window)
 		local remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
 		local success = remotes and remotes:WaitForChild("ParrySuccess", 10)
 		if not success then return end
+		-- 一次彈開只會打回一顆球。同時有兩顆球衝我來時 (實測 2026-12-20 就是這樣死的)，
+		-- 以前把每一顆都標成「已彈開」並封鎖 0.7 秒，第二顆 0.18 秒後打到人也不按
+		-- 現在只標真的被彈開的：離我最近的那顆，加上已經在遠離的；還在衝過來的重新開放
 		connections[#connections + 1] = success.OnClientEvent:Connect(function()
+			local character = LP.Character
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			local now = os.clock()
+			lastSuccess = now
+			local nearest, nearestDistance
+			local list = {}
 			for ball in pairs(fired) do
-				if ball:GetAttribute("target") == LP.Name then parried[ball] = os.clock() end
+				if ball.Parent and ball:GetAttribute("target") == LP.Name then
+					local distance, closing = math.huge, 0
+					if root then
+						local offset = root.Position - ball.Position
+						distance = offset.Magnitude
+						if distance > 0.1 then
+							local mover = ball:FindFirstChild("zoomies")
+							local velocity = mover and mover:IsA("LinearVelocity") and mover.VectorVelocity
+								or ball.AssemblyLinearVelocity
+							closing = (velocity - root.AssemblyLinearVelocity):Dot(offset.Unit)
+						end
+					end
+					list[#list + 1] = { ball = ball, closing = closing }
+					if not nearestDistance or distance < nearestDistance then nearest, nearestDistance = ball, distance end
+				end
+			end
+			-- 貼身來回：球在我 30 格內被彈開，對手 0.12 秒 (中位數) 就會彈回來，
+				-- 等球換回來才按，成功通知要 0.05 秒才到、往返 0.09 秒，球速 400 以上時 0.04 秒就打到人。
+				-- 實測 2026-12-20：7 次死亡有 6 次是貼身來回連彈 2 到 8 輪後的某一輪。
+				-- 所以成功後馬上再按一次先把格擋開著 (成功才會解開遊戲自己的按鍵鎖，所以隔 0.02 秒)，
+				-- 沒送出去的話 0.06、0.10 秒再試；已經送出去的話後面幾下被遊戲丟掉，沒有影響
+				if cfg.Rearm and nearest and nearestDistance <= cfg.RearmRange then
+					-- 實測 2026-12-20 第二輪：貼身慢球 (球速 23 到 77、離我 2 到 12 格) 對手 0.04 到 0.06 秒就彈回來，
+					-- 整輪只有 0.13 秒，補按晚 20 毫秒就差一點。遊戲自己的成功處理多半比這裡先跑 (鎖已解開)，
+					-- 所以第一下馬上按 (沒解開的話被丟掉，沒有影響)，後面再補幾下
+					if cfg.On and canPress() then press() end
+					for _, delay in ipairs({ 0.015, 0.03, 0.05, 0.08 }) do
+						task.delay(delay, function()
+							if cfg.On and canPress() then press() end
+						end)
+					end
+				end
+				for _, item in ipairs(list) do
+				if item.ball == nearest or item.closing <= 0 then
+					parried[item.ball] = now
+				else
+					-- 還在衝過來的另一顆：不用等重按間隔，下一幀就可以再按
+					fired[item.ball] = nil
+				end
 			end
 		end)
 	end)
@@ -60943,7 +61084,7 @@ return function(window)
 		end
 	end
 
-	local parry = page:CreateSection({Name = "自動格擋", Size = 337, Side = "Left"})
+	local parry = page:CreateSection({Name = "自動格擋", Size = 150, Side = "Left"})
 	parry:CreateToggle({Name = "啟用自動格擋", State = cfg.On, Callback = function(v) cfg.On = v end})
 	parry:CreateKeybind({Name = "遊戲的格擋鍵", State = { "KeyCode", "F" }, Mode = "Toggle", Callback = function(value)
 		if value and value[1] == "KeyCode" then cfg.Key = Enum.KeyCode[value[2]] end
@@ -60953,12 +61094,7 @@ return function(window)
 	end
 	slider("提前時間 (毫秒)", "Lead", 100, 650, 10)
 	slider("貼身距離 (格)", "Range", 0, 40, 1)
-	parry:CreateToggle({Name = "加上網路延遲", State = cfg.Ping, Callback = function(v) cfg.Ping = v end})
-	parry:CreateToggle({Name = "延遲飆高時再提早", State = cfg.Spike, Callback = function(v) cfg.Spike = v end})
-	parry:CreateToggle({Name = "球停住時推算位置", State = cfg.Predict, Callback = function(v) cfg.Predict = v end})
-	slider("沒彈開多久後再按 (毫秒)", "Retry", 100, 1500, 50)
-	parry:CreateToggle({Name = "對拼時連按", State = cfg.Clash, Callback = function(v) cfg.Clash = v end})
-	parry:CreateToggle({Name = "打字時也格擋 (會跳出輸入框)", State = cfg.StopTyping, Callback = function(v) cfg.StopTyping = v end})
+	-- 其他選項 (網路延遲、延遲飆高、球停住、重按間隔、對拼連按、預判返彈、打字時格擋) 已改成內建，不放在選單
 
 	local skill = page:CreateSection({Name = "技能", Size = 80, Side = "Right"})
 	skill:CreateToggle({Name = "衝刺無冷卻", State = cfg.DashNoCooldown, Callback = function(v) cfg.DashNoCooldown = v end})
@@ -62752,6 +62888,7 @@ local EN = {
 	["收皮膚失敗"] = "Skin capture failed",
 	["皮膚存檔失敗"] = "Skin save failed",
 	["對拼時連按"] = "Spam during clashes",
+	["預判近距離返彈"] = "Pre-parry point-blank returns",
 	["延遲飆高時再提早"] = "Press earlier on lag spikes",
 }
 -- 原本就是英文的字，中文模式要翻回來
