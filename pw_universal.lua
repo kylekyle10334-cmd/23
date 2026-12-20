@@ -55926,10 +55926,10 @@ local unloadMusic = music(window)
 local PW_GAME = (function()
 -- 依遊戲增減分頁。用 GameId 認，同一個遊戲的大廳、教學、各地圖都算
 -- hide 裡的名字：aim 戰鬥、movement 移動、character 角色、esp 透視、hud HUD、skins 改皮
--- add 裡的是只有那個遊戲才多出來的分頁：bladeball 格擋
+-- add 裡的是只有那個遊戲才多出來的分頁：bladeball 格擋、bladeskin 改皮 (Blade Ball 版)
 -- 改皮分頁不用寫在這裡：skins.lua 的 GAMES 表裡有的遊戲才會出現
 return {
-	[4777817887] = { name = "Blade Ball", hide = { aim = true }, add = { bladeball = true } }, -- 丟球格擋，槍械自瞄用不到
+	[4777817887] = { name = "Blade Ball", hide = { aim = true }, add = { bladeball = true, bladeskin = true } }, -- 丟球格擋，槍械自瞄用不到
 }
 end)()[game.GameId]
 if PW_GAME then print("[PW] 偵測到遊戲：" .. PW_GAME.name) end
@@ -60050,17 +60050,46 @@ local unload_skins = (PW_GAME and PW_GAME.hide.skins) and function() end or port
 -- bladeball 分頁
 local port_bladeball = (function()
 -- 格擋分頁：只在 games.lua 指定的遊戲出現 (Blade Ball)
--- 只幫忙按遊戲自己的格擋鍵，封包和回報都由遊戲自己送，這裡不碰
+-- 自動格擋只幫忙按遊戲自己的格擋鍵，封包和回報都由遊戲自己送，這裡不碰
+-- 格擋冷卻由伺服器算，客戶端清掉也沒用 (實測過)，所以只做衝刺無冷卻
 return function(window)
 	local Players = game:GetService("Players")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
 	local RunService = game:GetService("RunService")
 	local UIS = game:GetService("UserInputService")
 	local VIM = game:GetService("VirtualInputManager")
 	local LP = Players.LocalPlayer
 
-	local cfg = { On = false, Key = Enum.KeyCode.F, Lead = 400, Range = 12, Ping = true, Retry = 600 }
+	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 400, Range = 12, Ping = true, Retry = 600, Clash = true }
 	local connections = {}
 	local fired = setmetatable({}, { __mode = "k" }) -- [球] = 這一波按下去的時間
+	local turned = setmetatable({}, { __mode = "k" }) -- [球] = 上次轉向我的時間
+	local mine = setmetatable({}, { __mode = "k" }) -- [球] = 上一次看的時候是不是衝我來
+	local watched = setmetatable({}, { __mode = "k" })
+	local clashUntil, nextSpam = 0, 0
+	-- 提前太多按下去，格擋的判定時間過了球才到；延遲突然飆高時也不超過這個
+	local MAX_LEAD = 0.65
+
+	-- 衝刺的冷卻整個在客戶端：技能腳本裡一個開關，加上畫面上的紅色遮罩
+	-- 清的方法是找它接 EndCD 的那個函式 (上值 v5, v6, Utils)，把 v6 放掉
+	local nextDash = 0
+	local function clearDash()
+		if os.clock() < nextDash then return end
+		nextDash = os.clock() + 0.1
+		if not (getconnections and debug.getupvalues and debug.setupvalue) then return end
+		pcall(function()
+			for _, connection in ipairs(getconnections(ReplicatedStorage.Remotes.EndCD.OnClientEvent)) do
+				local f = connection.Function
+				if f and tostring(debug.info(f, "s")):find("Abilities%.Dash$") then
+					local up = debug.getupvalues(f)
+					if type(up[1]) == "boolean" and type(up[2]) == "boolean" then
+						debug.setupvalue(f, 2, false)
+						LP.PlayerGui.Hotbar.Ability.Red.Visible = false
+					end
+				end
+			end
+		end)
+	end
 
 	-- VirtualInputManager 只送進這個遊戲視窗，多開掛在背景也不會按到別的程式
 	local function press()
@@ -60069,23 +60098,42 @@ return function(window)
 		task.delay(0.03, function() VIM:SendKeyEvent(false, key, false, game) end)
 	end
 
+	local think -- 定義在 check 後面
 	local function check(folderName, needAlive, character, root, now)
 		local folder = workspace:FindFirstChild(folderName)
 		if not folder then return end
 		for _, ball in ipairs(folder:GetChildren()) do
 			-- 另一顆 realBall = false 的是畫面用的，不能拿來算
 			if ball:IsA("BasePart") and ball:GetAttribute("realBall") then
+				-- 換目標的當下馬上再算一次，不用等下一幀
+				if not watched[ball] then
+					watched[ball] = true
+					connections[#connections + 1] = ball:GetAttributeChangedSignal("target"):Connect(function()
+						task.defer(think)
+					end)
+				end
 				if ball:GetAttribute("target") ~= LP.Name then
-					fired[ball] = nil
+					fired[ball], mine[ball] = nil, false
 				elseif not needAlive or character.Parent == workspace:FindFirstChild("Alive") then
 					local offset = root.Position - ball.Position
 					local distance = offset.Magnitude
 					local mover = ball:FindFirstChild("zoomies")
 					local velocity = mover and mover:IsA("LinearVelocity") and mover.VectorVelocity
 						or ball.AssemblyLinearVelocity
-					local closing = distance > 0.1 and velocity:Dot(offset.Unit) or 0
-					local lead = cfg.Lead / 1000 + (cfg.Ping and LP:GetNetworkPing() or 0)
-					local due = distance <= cfg.Range or (closing > 1 and distance / closing <= lead)
+					-- 算相對速度：自己往球衝的話，碰到的時間會提早
+					local relative = velocity - root.AssemblyLinearVelocity
+					local speed = relative.Magnitude
+					local closing = distance > 0.1 and relative:Dot(offset.Unit) or 0
+					if not mine[ball] then
+						mine[ball] = true
+						-- 球在兩個人之間快速來回就是對拼
+						if turned[ball] and now - turned[ball] < 0.8 and distance < 35 then clashUntil = now + 0.35 end
+						turned[ball] = now
+					end
+					local lead = math.min(cfg.Lead / 1000 + (cfg.Ping and LP:GetNetworkPing() or 0), MAX_LEAD)
+					-- 彎曲球：大部分速度不是朝我來的話先不按，等它轉過來
+					local due = distance <= cfg.Range
+						or (closing > 1 and closing >= speed * 0.5 and distance / closing <= lead)
 					if due and (not fired[ball] or now - fired[ball] >= cfg.Retry / 1000) then
 						fired[ball] = now
 						press()
@@ -60095,7 +60143,8 @@ return function(window)
 		end
 	end
 
-	connections[#connections + 1] = RunService.PreSimulation:Connect(function()
+	function think()
+		if cfg.DashNoCooldown then clearDash() end
 		-- 正在打字就不按，不然會打進聊天框
 		if not cfg.On or UIS:GetFocusedTextBox() then return end
 		local character = LP.Character
@@ -60104,7 +60153,13 @@ return function(window)
 		local now = os.clock()
 		check("Balls", true, character, root, now)
 		check("TrainingBalls", false, character, root, now)
-	end)
+		if cfg.Clash and now < clashUntil and now >= nextSpam and character.Parent == workspace:FindFirstChild("Alive") then
+			nextSpam = now + 0.05
+			press()
+		end
+	end
+
+	connections[#connections + 1] = RunService.PreSimulation:Connect(function() think() end)
 
 	---- 介面 ----
 	local ICON = "rbxassetid://8547310764"
@@ -60150,18 +60205,246 @@ return function(window)
 	local function slider(name, key, min, max, step)
 		parry:CreateSlider({Name = name, Min = min, Max = max, State = cfg[key], Decimals = step, Callback = function(v) cfg[key] = v end})
 	end
-	slider("提前時間 (毫秒)", "Lead", 100, 900, 10)
+	slider("提前時間 (毫秒)", "Lead", 100, 650, 10)
 	slider("貼身距離 (格)", "Range", 0, 40, 1)
 	parry:CreateToggle({Name = "加上網路延遲", State = cfg.Ping, Callback = function(v) cfg.Ping = v end})
-	slider("沒彈開多久後再按 (毫秒)", "Retry", 200, 1500, 50)
+	slider("沒彈開多久後再按 (毫秒)", "Retry", 100, 1500, 50)
+	parry:CreateToggle({Name = "對拼時連按", State = cfg.Clash, Callback = function(v) cfg.Clash = v end})
+
+	local skill = page:CreateSection({Name = "技能", Size = 80, Side = "Right"})
+	skill:CreateToggle({Name = "衝刺無冷卻", State = cfg.DashNoCooldown, Callback = function(v) cfg.DashNoCooldown = v end})
 
 	return function()
-		cfg.On = false
+		cfg.On, cfg.DashNoCooldown = false, false
 		for _, c in ipairs(connections) do c:Disconnect() end
 	end
 end
 end)()
 local unload_bladeball = (PW_GAME and PW_GAME.add and PW_GAME.add.bladeball) and port_bladeball(window) or function() end
+
+-- bladeskin 分頁
+local port_bladeskin = (function()
+-- Blade Ball 改皮分頁：用遊戲自己的裝劍函式在本機換劍，只有自己看得到
+return function(window)
+	local Players = game:GetService("Players")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local HttpService = game:GetService("HttpService")
+	local LP = Players.LocalPlayer
+
+	local NONE, ALL = "原本", "全部"
+	local SAVE = "MyUI/skins_bladeball.json"
+	local LIMIT = 120 -- 劍有兩千多把，一次只排這麼多張卡片，其他的用搜尋找
+	-- 遊戲的格擋程式會看手上的劍名：拿 COAL 不能格擋、Alpha Mode 會隨機失效，所以不給選
+	local BLOCKED = { COAL = true, ["Alpha Mode"] = true }
+
+	local cfg = { On = false }
+	local alive, picked, original, applied = true, nil, nil, nil
+	local rarity, query = ALL, ""
+	pcall(function()
+		local data = HttpService:JSONDecode(readfile(SAVE))
+		if type(data) == "table" and type(data.sword) == "string" then picked = data.sword end
+	end)
+
+	local api
+	local swords, rarities = {}, { ALL }
+	local function load()
+		local ok, result = pcall(function()
+			return require(ReplicatedStorage.Shared.ReplicatedInstances.Swords)
+		end)
+		if not ok then return false end
+		api = result
+		local seen = {}
+		table.clear(swords)
+		for name, info in pairs(api:GetCollection()) do
+			if not BLOCKED[name] then
+				local kind = tostring(info.Rarity)
+				if not seen[kind] then seen[kind] = true rarities[#rarities + 1] = kind end
+				local title = type(info.DisplayName) == "string" and info.DisplayName or name
+				swords[#swords + 1] = { name = name, title = title, rarity = kind, icon = info.Icon,
+					key = (name .. " " .. title):lower() }
+			end
+		end
+		table.sort(swords, function(a, b) return a.title:lower() < b.title:lower() end)
+		return #swords > 0
+	end
+	local loaded = load()
+
+	local function matches()
+		local list = {}
+		for _, sword in ipairs(swords) do
+			if (rarity == ALL or sword.rarity == rarity) and (query == "" or sword.key:find(query, 1, true)) then
+				list[#list + 1] = sword
+				if #list >= LIMIT then break end
+			end
+		end
+		return list
+	end
+	local function pick(name)
+		picked = name
+		pcall(function() writefile(SAVE, HttpService:JSONEncode({ sword = name })) end)
+	end
+
+	---- 套用 ----
+	local busy, nextTry = false, 0
+	local function equip(character, name)
+		busy = true
+		task.spawn(function()
+			local ok, err = pcall(api.ForceEquipSwordTo, api, character, name)
+			if not ok then warn("[PW] 換劍失敗：" .. tostring(err)) end
+			busy, nextTry = false, os.clock() + 1
+		end)
+	end
+	local function step()
+		local character = LP.Character
+		if busy or os.clock() < nextTry or not (api and character and character:FindFirstChild("Torso")) then return end
+		local current = character:GetAttribute("CurrentlyEquippedSword")
+		if cfg.On and picked then
+			-- 重生或進場時遊戲會裝回原本的劍，不一樣就再換一次
+			if current ~= picked or LP:GetAttribute("CurrentlyEquippedSword") ~= picked
+				or #character:QueryDescendants(">Model[$_equippedSword]") == 0 then
+				if current and current ~= applied then original = current end
+				applied = picked
+				equip(character, picked)
+			end
+		elseif applied and original then
+			applied = nil
+			equip(character, original)
+		end
+	end
+	task.spawn(function()
+		while alive do
+			local ok, err = pcall(step)
+			if not ok then warn("[PW] 改皮更新失敗：" .. tostring(err)) nextTry = os.clock() + 5 end
+			task.wait(0.3)
+		end
+	end)
+
+	---- 格擋揮砍特效 ----
+	-- 伺服器照它認得的劍廣播特效，本機換劍它不知道。
+	-- 所以停掉遊戲特效腳本的接收，換成自己接：是我自己的那一下就改成皮膚的特效，再交回原本的函式
+	local restoreFx
+	pcall(function()
+		if not getconnections then return end
+		local remote = ReplicatedStorage.Remotes.ParrySuccessAll
+		for _, connection in ipairs(getconnections(remote.OnClientEvent)) do
+			local original = connection.Function
+			if original and tostring(debug.info(original, "s")):find("ClientFX") then
+				local mine = remote.OnClientEvent:Connect(function(slash, part, sword, player, ...)
+					if player == LP and cfg.On and applied and api then
+						local ok, info = pcall(api.GetSword, api, applied)
+						if ok and info then slash, sword = info.SlashName or "SlashEffect", applied end
+					end
+					original(slash, part, sword, player, ...)
+				end)
+				-- 停不掉原本的就不要留自己的，不然每個特效會放兩次
+				if not pcall(function() connection:Disable() end) then
+					mine:Disconnect()
+					return
+				end
+				restoreFx = function()
+					mine:Disconnect()
+					pcall(function() connection:Enable() end)
+				end
+				return
+			end
+		end
+	end)
+
+	local function unload()
+		alive = false
+		if restoreFx then restoreFx() restoreFx = nil end
+		if applied and original and LP.Character then
+			applied = nil
+			equip(LP.Character, original)
+		end
+	end
+
+	---- 介面 ----
+	local page = window:CreatePage({Icon = "rbxassetid://128162112866809", Columns = 1})
+	local enableToggle
+	local function enable(v) cfg.On = v nextTry = 0 end
+
+	if page.KH then
+		local target = page:CreateSection({Name = "套用到", Key = "改皮", Side = "Left"})
+		local catalog = page:CreateSection({Name = "皮膚目錄", Side = "Left"})
+		local search = catalog.KH:AddTextBox({ Label = "搜尋皮膚" })
+		local cards = catalog.KH:AddSkinChanger({ HeightMode = "Fill", State = "Loading" })
+		local function show()
+			local items = { { Name = NONE, Image = "rbxassetid://17562770037", Selected = not picked } }
+			local listed = false
+			for _, sword in ipairs(matches()) do
+				listed = listed or sword.name == picked
+				items[#items + 1] = { Name = sword.name, Title = sword.title, Image = sword.icon, Selected = picked == sword.name }
+			end
+			cards:SetItems(items, true)
+			if not picked then cards:Set(NONE, true) elseif listed then cards:Set(picked, true) end
+			cards:SetState(loaded and "Ready" or "Empty")
+		end
+		enableToggle = target:CreateToggle({Name = "啟用改皮", State = cfg.On, Callback = enable})
+		target:CreateDropdown({Name = "稀有度", State = 1, Options = rarities, NoSave = true, Callback = function(v)
+			rarity = rarities[v] or ALL
+			show()
+		end})
+		local ticket = 0
+		search:OnChanged(function(text)
+			ticket += 1
+			local mine = ticket
+			task.delay(0.3, function()
+				if mine ~= ticket or not alive then return end
+				query = tostring(text or ""):lower()
+				show()
+			end)
+		end)
+		cards:OnChanged(function(name)
+			pick(name ~= NONE and name or nil)
+			nextTry = 0
+			if picked and not cfg.On then enableToggle:Set(true) end
+		end)
+		show()
+		return unload
+	end
+
+	---- 原版選單的介面 ----
+	local main = page:CreateSection({Name = "改皮", Size = 251, Side = "Left"})
+	local listed, picker, refreshing = {}, nil, false
+	local function options()
+		listed = matches()
+		local names, index = { NONE }, 1
+		for i, sword in ipairs(listed) do
+			names[i + 1] = sword.title
+			if sword.name == picked then index = i + 1 end
+		end
+		return names, index
+	end
+	local function show()
+		if not picker then return end
+		local names, index = options()
+		refreshing = true
+		picker.Options = names
+		picker:Set(index)
+		refreshing = false
+	end
+	enableToggle = main:CreateToggle({Name = "啟用改皮", State = cfg.On, Callback = enable})
+	main:CreateDropdown({Name = "稀有度", State = 1, Options = rarities, NoSave = true, Callback = function(v)
+		rarity = rarities[v] or ALL
+		show()
+	end})
+	main:CreateTextbox({Name = "搜尋皮膚", State = "", NoSave = true, Callback = function(text)
+		query = tostring(text or ""):lower()
+		show()
+	end})
+	local names, index = options()
+	picker = main:CreateDropdown({Name = "劍", State = index, Options = names, NoSave = true, Callback = function(v)
+		if refreshing then return end
+		local sword = listed[v - 1]
+		pick(sword and sword.name or nil)
+		nextTry = 0
+		if picked and not cfg.On then enableToggle:Set(true) end
+	end})
+	return unload
+end
+end)()
+local unload_bladeskin = (PW_GAME and PW_GAME.add and PW_GAME.add.bladeskin) and port_bladeskin(window) or function() end
 
 -- 設定分頁（放在最後一格，要在其他控制項都建好之後）
 local settings = (function()
@@ -61699,14 +61982,19 @@ local EN = {
 	["穿牆改起點 (要關隔牆不瞄)"] = "Wallbang origin (turn off wall check)",
 	["起點最遠偏移 (格)"] = "Max origin offset (studs)",
 	["起點往上最高 (格)"] = "Max origin height (studs)",
+	["稀有度"] = "Rarity",
+	["劍"] = "Sword",
 	["格擋"] = "Parry",
 	["自動格擋"] = "Auto Parry",
 	["啟用自動格擋"] = "Enable Auto Parry",
+	["技能"] = "Abilities",
+	["衝刺無冷卻"] = "No dash cooldown",
 	["遊戲的格擋鍵"] = "Game block key",
 	["提前時間 (毫秒)"] = "Lead time (ms)",
 	["貼身距離 (格)"] = "Point-blank range (studs)",
 	["加上網路延遲"] = "Add network ping",
 	["沒彈開多久後再按 (毫秒)"] = "Press again after (ms)",
+	["對拼時連按"] = "Spam during clashes",
 }
 -- 原本就是英文的字，中文模式要翻回來
 local ZH = { ["Menu key"] = "選單按鍵", ["Color"] = "顏色", ["Input"] = "色碼", ["Animation"] = "動畫", ["None"] = "無", ["Rainbow"] = "彩虹", ["Speed"] = "速度", ["Mode"] = "模式", ["Toggle"] = "切換", ["Key: None"] = "按鍵：無", ["Key: ..."] = "按鍵：…", ["Search"] = "搜尋", ["Clear Search"] = "清除搜尋", ["Loading catalog"] = "讀取中", ["No items available"] = "沒有項目", ["This catalog does not have any items yet."] = "這個分類目前沒有東西。", ["No matches"] = "找不到", ["Try a different search."] = "換個關鍵字試試。" }
@@ -61833,6 +62121,7 @@ _G.UI_DEMO_UNLOAD = function()
 	unload_hud()
 	unload_skins()
 	unload_bladeball()
+	unload_bladeskin()
 	do
 		local env = getgenv and getgenv() or _G
 		if env.PW_TP_CONN then env.PW_TP_CONN:Disconnect() env.PW_TP_CONN = nil end
