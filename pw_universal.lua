@@ -61271,15 +61271,16 @@ return function(window)
 	RunService_:BindToRenderStep(keepStep, Enum.RenderPriority.Last.Value, function() pcall(keepAway) end)
 
 	---- 沒人就換伺服器 ----
-	-- 「沒人」= 伺服器裡除了你沒有別的玩家，也沒有人機 (訓練伺服器永遠有人機，所以不會在那裡亂換)。
+	-- 「沒人」= 伺服器裡除了你沒有別的玩家 (剩下的都在 AFK 也算沒人)，也沒有人機 (訓練伺服器永遠有人機，所以不會在那裡亂換)。
 	-- 連續 EmptySeconds 秒都沒人才換；找人數最多的公開伺服器 (不含這個、不是滿的)，找不到就用一般傳送。
 	-- 換伺服器之後腳本會靠分頁自動重新載入 (games.lua / 傳送後自動載入)
 	local TeleportService = game:GetService("TeleportService")
 	local HttpService = game:GetService("HttpService")
 	local emptyFor, hopping, lastHopAt = 0, false, -1000
 	local function anyoneElse()
+		-- 掛機 (AFK) 的人不算：進了 AFK 模式的玩家會有 AFKTime 屬性 (實測 2026-12-20，沒掛機的沒有)
 		for _, other in ipairs(Players:GetPlayers()) do
-			if other ~= LP then return true end
+			if other ~= LP and other:GetAttribute("AFKTime") == nil then return true end
 		end
 		local alive = workspace:FindFirstChild(aliveName)
 		if alive then
