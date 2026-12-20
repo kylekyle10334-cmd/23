@@ -55922,6 +55922,18 @@ end
 end)()
 local unloadMusic = music(window)
 
+-- 依遊戲決定分頁
+local PW_GAME = (function()
+-- 依遊戲增減分頁。用 GameId 認，同一個遊戲的大廳、教學、各地圖都算
+-- hide 裡的名字：aim 戰鬥、movement 移動、character 角色、esp 透視、hud HUD、skins 改皮
+-- add 裡的是只有那個遊戲才多出來的分頁：bladeball 格擋
+-- 改皮分頁不用寫在這裡：skins.lua 的 GAMES 表裡有的遊戲才會出現
+return {
+	[4777817887] = { name = "Blade Ball", hide = { aim = true }, add = { bladeball = true } }, -- 丟球格擋，槍械自瞄用不到
+}
+end)()[game.GameId]
+if PW_GAME then print("[PW] 偵測到遊戲：" .. PW_GAME.name) end
+
 -- aim 分頁
 local port_aim = (function()
 -- 瞄準分頁：自瞄（轉鏡頭或移滑鼠）和靜默瞄準（鏡頭不動，只改遊戲問到的射線 / 滑鼠位置）
@@ -55937,7 +55949,7 @@ return function(window)
 		Predict = false, BulletSpeed = 1000,
 		Silent = false, SilentPart = 1, SilentFov = 120, ShowSilentFov = true, Chance = 100,
 		HookRay = true, HookFind = true, HookMouse = true, HookScreen = false, HookRemote = true,
-		LivePart = true, HookCached = true, HookShot = true, HookReach = true, HookBuffer = false,
+		LivePart = true, HookCached = true, HookShot = true, HookReach = true,
 		WallOrigin = false, WallShift = 10, WallRise = 30,
 		NoSpread = false, SpreadValues = true, SpreadRandom = true,
 		Trigger = false, TriggerWhen = 1, TriggerKey = false, TriggerHold = false, TriggerDelay = 80, TriggerInterval = 120,
@@ -56253,7 +56265,7 @@ return function(window)
 	-- 掛鉤只裝一次（放在 getgenv 共用），之後都從 hook.state 讀現在的目標；卸載就清掉 state
 	local state = {
 		position = nil, part = nil, origin = nil, look = nil, root = nil, mouse = LP:GetMouse(), camera = nil,
-		ray = true, find = true, hit = true, screen = false, chance = 100, buffer = false, moves = {},
+		ray = true, find = true, hit = true, screen = false, chance = 100,
 	}
 	local env = getgenv()
 	-- 掛鉤一個執行階段只裝一次，所以掛鉤裡的程式有改就要換這個名字，
@@ -56399,11 +56411,6 @@ return function(window)
 		if moved then
 			s.swap = { old = origin, oldDir = direction / length, new = from, newDir = offset.Unit, at = os.clock() }
 		end
-		-- 緩衝封包在之後的 Heartbeat 才送，要留最近幾筆；沒換起點的也記，免得套到舊的
-		if s.buffer and s.wall and length >= 40 and (moved or not from) then
-			table.insert(s.moves, { old = origin, new = from, at = os.clock() })
-			if #s.moves > 64 then table.remove(s.moves, 1) end
-		end
 		return turned, from
 	end
 
@@ -56424,69 +56431,13 @@ return function(window)
 		end))
 	end
 
-	-- Arsenal 類：封包自己打包成 buffer，裡面直接寫鏡頭位置，參數比對看不到。
-	-- 找出舊起點的 12 個位元組 (三個 f32)，換成新起點
-	local function patchBuffer(s, data)
-		local moves, now = s.moves, os.clock()
-		if #moves == 0 then return end
-		local text, probe = buffer.tostring(data), buffer.create(12)
-		local function bytes(v)
-			buffer.writef32(probe, 0, v.X)
-			buffer.writef32(probe, 4, v.Y)
-			buffer.writef32(probe, 8, v.Z)
-			return buffer.tostring(probe)
-		end
-		local seen, copy = {}, nil
-		for i = #moves, 1, -1 do -- 新的優先
-			local move = moves[i]
-			if now - move.at > 0.5 then break end
-			local needle = bytes(move.old)
-			if not seen[needle] then
-				seen[needle] = true
-				if move.new then
-					local at = string.find(text, needle, 1, true)
-					if at then
-						copy = copy or buffer.fromstring(text)
-						local replacement = bytes(move.new)
-						repeat
-							buffer.writestring(copy, at - 1, replacement)
-							at = string.find(text, needle, at + 12, true)
-						until not at
-					end
-				end
-			end
-		end
-		return copy
-	end
-
-	-- 遊戲一載入就把 FireServer 存起來的 (Arsenal 的 NetClient)，namecall 看不到，要掛函式
-	local function installBufferHook()
-		if hook.bufferInstalled or not hookfunction then return end
-		hook.bufferInstalled = true
-		local wrap = newcclosure or function(f) return f end
-		local old
-		old = hookfunction(Instance.new("RemoteEvent").FireServer, wrap(function(self, ...)
-			local s = hook.state
-			if s and s.buffer and s.wall and not checkcaller() then
-				local data = ...
-				if typeof(data) == "buffer" then
-					local ok, patched = pcall(hook.patch, s, data)
-					if ok and patched then return old(self, patched, select(2, ...)) end
-				end
-			end
-			return old(self, ...)
-		end))
-	end
-
 	local function installHook()
 		hook.state = state
 		hook.redirect = redirect -- 重跑腳本時換成新版，掛鉤本身只裝一次
 		hook.swapArgs = swapArgs
-		hook.patch = patchBuffer
 		if not canHook then return end
 		installShotHook()
 		if cfg.HookCached then installCastHook() end
-		if cfg.HookBuffer then installBufferHook() end
 		if hook.installed then return end
 		hook.installed = true
 		local wrap = newcclosure or function(f) return f end
@@ -56919,7 +56870,6 @@ return function(window)
 		state.ray, state.find, state.hit, state.screen, state.remote, state.chance = cfg.HookRay, cfg.HookFind, cfg.HookMouse, cfg.HookScreen, cfg.HookRemote, cfg.Chance
 		state.live, state.cached, state.shot = cfg.LivePart, cfg.HookCached, cfg.HookShot
 		state.reach = cfg.HookReach
-		state.buffer = cfg.HookBuffer
 		state.part = silentTarget and silentTarget.part
 		state.position = silentTarget and aimPoint(silentTarget)
 		state.lead = silentTarget and state.position - silentTarget.part.Position
@@ -57042,9 +56992,6 @@ return function(window)
 	toggle(silent, "穿牆改起點 (要關隔牆不瞄)", "WallOrigin")
 	slider(silent, "起點最遠偏移 (格)", "WallShift", 2, 40)
 	slider(silent, "起點往上最高 (格)", "WallRise", 0, 100)
-	toggle(silent, "穿牆改緩衝封包 (Arsenal 式)", "HookBuffer", function(on)
-		if on and cfg.Silent and canHook then installHook() end
-	end)
 
 	toggle(spread, "啟用無擴散", "NoSpread", function(on)
 		if not on or not cfg.SpreadRandom then return end
@@ -57092,7 +57039,7 @@ return function(window)
 	end
 end
 end)()
-local unload_aim = port_aim(window)
+local unload_aim = (PW_GAME and PW_GAME.hide.aim) and function() end or port_aim(window)
 
 -- movement 分頁
 local port_movement = (function()
@@ -57481,7 +57428,7 @@ return function(window)
 	end
 end
 end)()
-local unload_movement = port_movement(window)
+local unload_movement = (PW_GAME and PW_GAME.hide.movement) and function() end or port_movement(window)
 
 -- character 分頁
 local port_character = (function()
@@ -57896,7 +57843,7 @@ return function(window)
 	end
 end
 end)()
-local unload_character = port_character(window)
+local unload_character = (PW_GAME and PW_GAME.hide.character) and function() end or port_character(window)
 
 -- esp 分頁
 local port_esp = (function()
@@ -58324,7 +58271,7 @@ return function(window)
 	end
 end
 end)()
-local unload_esp = port_esp(window)
+local unload_esp = (PW_GAME and PW_GAME.hide.esp) and function() end or port_esp(window)
 
 -- hud 分頁
 local port_hud = (function()
@@ -58922,7 +58869,7 @@ return function(window)
 	end
 end
 end)()
-local unload_hud = port_hud(window)
+local unload_hud = (PW_GAME and PW_GAME.hide.hud) and function() end or port_hud(window)
 
 -- skins 分頁
 local port_skins = (function()
@@ -58944,6 +58891,8 @@ return function(window)
 		[120851538706364] = { folders = { { path = "Knives", weapon = "Knife" }, { path = "Revolvers", weapon = "Revolver" } } }, -- Murder Duels
 	}
 	local profile = GAMES[game.PlaceId]
+	-- 沒抓過皮膚的遊戲不出這個分頁
+	if not profile then return function() end end
 
 	---- 皮膚清單 ----
 	-- catalog[武器名] = { { name, item }, ... }；patterns = 可以貼在任何武器上的 SurfaceAppearance
@@ -60096,7 +60045,123 @@ return function(window)
 	end
 end
 end)()
-local unload_skins = port_skins(window)
+local unload_skins = (PW_GAME and PW_GAME.hide.skins) and function() end or port_skins(window)
+
+-- bladeball 分頁
+local port_bladeball = (function()
+-- 格擋分頁：只在 games.lua 指定的遊戲出現 (Blade Ball)
+-- 只幫忙按遊戲自己的格擋鍵，封包和回報都由遊戲自己送，這裡不碰
+return function(window)
+	local Players = game:GetService("Players")
+	local RunService = game:GetService("RunService")
+	local UIS = game:GetService("UserInputService")
+	local VIM = game:GetService("VirtualInputManager")
+	local LP = Players.LocalPlayer
+
+	local cfg = { On = false, Key = Enum.KeyCode.F, Lead = 400, Range = 12, Ping = true, Retry = 600 }
+	local connections = {}
+	local fired = setmetatable({}, { __mode = "k" }) -- [球] = 這一波按下去的時間
+
+	-- VirtualInputManager 只送進這個遊戲視窗，多開掛在背景也不會按到別的程式
+	local function press()
+		local key = cfg.Key
+		VIM:SendKeyEvent(true, key, false, game)
+		task.delay(0.03, function() VIM:SendKeyEvent(false, key, false, game) end)
+	end
+
+	local function check(folderName, needAlive, character, root, now)
+		local folder = workspace:FindFirstChild(folderName)
+		if not folder then return end
+		for _, ball in ipairs(folder:GetChildren()) do
+			-- 另一顆 realBall = false 的是畫面用的，不能拿來算
+			if ball:IsA("BasePart") and ball:GetAttribute("realBall") then
+				if ball:GetAttribute("target") ~= LP.Name then
+					fired[ball] = nil
+				elseif not needAlive or character.Parent == workspace:FindFirstChild("Alive") then
+					local offset = root.Position - ball.Position
+					local distance = offset.Magnitude
+					local mover = ball:FindFirstChild("zoomies")
+					local velocity = mover and mover:IsA("LinearVelocity") and mover.VectorVelocity
+						or ball.AssemblyLinearVelocity
+					local closing = distance > 0.1 and velocity:Dot(offset.Unit) or 0
+					local lead = cfg.Lead / 1000 + (cfg.Ping and LP:GetNetworkPing() or 0)
+					local due = distance <= cfg.Range or (closing > 1 and distance / closing <= lead)
+					if due and (not fired[ball] or now - fired[ball] >= cfg.Retry / 1000) then
+						fired[ball] = now
+						press()
+					end
+				end
+			end
+		end
+	end
+
+	connections[#connections + 1] = RunService.PreSimulation:Connect(function()
+		-- 正在打字就不按，不然會打進聊天框
+		if not cfg.On or UIS:GetFocusedTextBox() then return end
+		local character = LP.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if not root then return end
+		local now = os.clock()
+		check("Balls", true, character, root, now)
+		check("TrainingBalls", false, character, root, now)
+	end)
+
+	---- 介面 ----
+	local ICON = "rbxassetid://8547310764"
+	local page = window:CreatePage({Icon = ICON, Label = "格擋"})
+	-- 分頁圖示自己畫一顆球 (外圈加圓點)，顏色跟著選取狀態走
+	for _, icon in ipairs(window.Icons and window.Icons() or window.ScreenGui:GetDescendants()) do
+		if icon:IsA("ImageLabel") and icon.Image == ICON then
+			icon.Image = ""
+			local size = (icon.Size.X.Offset > 0 and icon.Size.X.Offset < 36) and icon.Size.X.Offset or 36
+			local function circle(diameter)
+				local f = Instance.new("Frame")
+				f.AnchorPoint = Vector2.new(0.5, 0.5)
+				f.Position = UDim2.fromScale(0.5, 0.5)
+				f.Size = UDim2.fromOffset(diameter, diameter)
+				f.BorderSizePixel = 0
+				f.ZIndex = icon.ZIndex
+				local corner = Instance.new("UICorner")
+				corner.CornerRadius = UDim.new(1, 0)
+				corner.Parent = f
+				f.Parent = icon
+				return f
+			end
+			local ring = circle(math.floor(size * 0.75))
+			ring.BackgroundTransparency = 1
+			local stroke = Instance.new("UIStroke")
+			stroke.Thickness = 2
+			stroke.Parent = ring
+			local dot = circle(math.floor(size * 0.28))
+			local function paint()
+				stroke.Color = icon.ImageColor3
+				dot.BackgroundColor3 = icon.ImageColor3
+			end
+			paint()
+			connections[#connections + 1] = icon:GetPropertyChangedSignal("ImageColor3"):Connect(paint)
+		end
+	end
+
+	local parry = page:CreateSection({Name = "自動格擋", Size = 251, Side = "Left"})
+	parry:CreateToggle({Name = "啟用自動格擋", State = cfg.On, Callback = function(v) cfg.On = v end})
+	parry:CreateKeybind({Name = "遊戲的格擋鍵", State = { "KeyCode", "F" }, Mode = "Toggle", Callback = function(value)
+		if value and value[1] == "KeyCode" then cfg.Key = Enum.KeyCode[value[2]] end
+	end})
+	local function slider(name, key, min, max, step)
+		parry:CreateSlider({Name = name, Min = min, Max = max, State = cfg[key], Decimals = step, Callback = function(v) cfg[key] = v end})
+	end
+	slider("提前時間 (毫秒)", "Lead", 100, 900, 10)
+	slider("貼身距離 (格)", "Range", 0, 40, 1)
+	parry:CreateToggle({Name = "加上網路延遲", State = cfg.Ping, Callback = function(v) cfg.Ping = v end})
+	slider("沒彈開多久後再按 (毫秒)", "Retry", 200, 1500, 50)
+
+	return function()
+		cfg.On = false
+		for _, c in ipairs(connections) do c:Disconnect() end
+	end
+end
+end)()
+local unload_bladeball = (PW_GAME and PW_GAME.add and PW_GAME.add.bladeball) and port_bladeball(window) or function() end
 
 -- 設定分頁（放在最後一格，要在其他控制項都建好之後）
 local settings = (function()
@@ -60402,6 +60467,16 @@ return function(window, library, createKeyList, createWatermark, createTextTools
 	end
 	local function write(name)
 		local json = serialize()
+		pcall(function()
+			local previous = memory[name]
+			if hasFiles then previous = readfile(path(name)) end
+			local before = HttpService:JSONDecode(previous).values
+			local data = HttpService:JSONDecode(json)
+			for key, value in pairs(before) do
+				if data.values[key] == nil and not library.Registry[key] then data.values[key] = value end
+			end
+			json = HttpService:JSONEncode(data)
+		end)
 		if hasFiles then return (pcall(writefile, path(name), json)) end
 		memory[name] = json
 		return true
@@ -61624,7 +61699,14 @@ local EN = {
 	["穿牆改起點 (要關隔牆不瞄)"] = "Wallbang origin (turn off wall check)",
 	["起點最遠偏移 (格)"] = "Max origin offset (studs)",
 	["起點往上最高 (格)"] = "Max origin height (studs)",
-	["穿牆改緩衝封包 (Arsenal 式)"] = "Wallbang: rewrite buffer packet (Arsenal style)",
+	["格擋"] = "Parry",
+	["自動格擋"] = "Auto Parry",
+	["啟用自動格擋"] = "Enable Auto Parry",
+	["遊戲的格擋鍵"] = "Game block key",
+	["提前時間 (毫秒)"] = "Lead time (ms)",
+	["貼身距離 (格)"] = "Point-blank range (studs)",
+	["加上網路延遲"] = "Add network ping",
+	["沒彈開多久後再按 (毫秒)"] = "Press again after (ms)",
 }
 -- 原本就是英文的字，中文模式要翻回來
 local ZH = { ["Menu key"] = "選單按鍵", ["Color"] = "顏色", ["Input"] = "色碼", ["Animation"] = "動畫", ["None"] = "無", ["Rainbow"] = "彩虹", ["Speed"] = "速度", ["Mode"] = "模式", ["Toggle"] = "切換", ["Key: None"] = "按鍵：無", ["Key: ..."] = "按鍵：…", ["Search"] = "搜尋", ["Clear Search"] = "清除搜尋", ["Loading catalog"] = "讀取中", ["No items available"] = "沒有項目", ["This catalog does not have any items yet."] = "這個分類目前沒有東西。", ["No matches"] = "找不到", ["Try a different search."] = "換個關鍵字試試。" }
@@ -61750,6 +61832,7 @@ _G.UI_DEMO_UNLOAD = function()
 	unload_esp()
 	unload_hud()
 	unload_skins()
+	unload_bladeball()
 	do
 		local env = getgenv and getgenv() or _G
 		if env.PW_TP_CONN then env.PW_TP_CONN:Disconnect() env.PW_TP_CONN = nil end
