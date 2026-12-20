@@ -60060,7 +60060,7 @@ return function(window)
 	local VIM = game:GetService("VirtualInputManager")
 	local LP = Players.LocalPlayer
 
-	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 400, Range = 12, Ping = true, Retry = 600, Clash = true }
+	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 400, Range = 12, Ping = true, Spike = true, Retry = 600, Clash = true }
 	local connections = {}
 	local fired = setmetatable({}, { __mode = "k" }) -- [球] = 這一波按下去的時間
 	local turned = setmetatable({}, { __mode = "k" }) -- [球] = 上次轉向我的時間
@@ -60069,6 +60069,37 @@ return function(window)
 	local clashUntil, nextSpam = 0, 0
 	-- 提前太多按下去，格擋的判定時間過了球才到；延遲突然飆高時也不超過這個
 	local MAX_LEAD = 0.65
+
+	---- 延遲忽高忽低 ----
+	-- GetNetworkPing 很平滑，突然飆高看不出來；Stats 的往返延遲 (Data Ping) 跳得快
+	-- 平常的提前量不變，只把「最近 1 秒比平常 (20 秒中位數) 高出的部分」加上去
+	-- jitter-begin
+	local function spikeOf(samples, now)
+		local all, recent = {}, 0
+		for _, sample in ipairs(samples) do
+			all[#all + 1] = sample[2]
+			if now - sample[1] <= 1 then recent = math.max(recent, sample[2]) end
+		end
+		-- 資料太少時算不出「平常」是多少
+		if #all < 20 then return 0 end
+		table.sort(all)
+		-- 30 毫秒以內是正常抖動不理它，最多多提早 200 毫秒
+		return math.clamp(recent - all[math.ceil(#all / 2)] - 0.03, 0, 0.2)
+	end
+	-- jitter-end
+	local samples, spike, nextSample = {}, 0, 0
+	local function samplePing()
+		local now = os.clock()
+		if now < nextSample then return end
+		nextSample = now + 0.1
+		local ok, value = pcall(function()
+			return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+		end)
+		if not ok then return end
+		samples[#samples + 1] = { now, value / 1000 }
+		while samples[1] and now - samples[1][1] > 20 do table.remove(samples, 1) end
+		spike = spikeOf(samples, now)
+	end
 
 	-- 衝刺的冷卻整個在客戶端：技能腳本裡一個開關，加上畫面上的紅色遮罩
 	-- 清的方法是找它接 EndCD 的那個函式 (上值 v5, v6, Utils)，把 v6 放掉
@@ -60130,7 +60161,8 @@ return function(window)
 						if turned[ball] and now - turned[ball] < 0.8 and distance < 35 then clashUntil = now + 0.35 end
 						turned[ball] = now
 					end
-					local lead = math.min(cfg.Lead / 1000 + (cfg.Ping and LP:GetNetworkPing() or 0), MAX_LEAD)
+					local extra = (cfg.Ping and LP:GetNetworkPing() or 0) + (cfg.Spike and spike or 0)
+					local lead = math.min(cfg.Lead / 1000 + extra, MAX_LEAD)
 					-- 彎曲球：大部分速度不是朝我來的話先不按，等它轉過來
 					local due = distance <= cfg.Range
 						or (closing > 1 and closing >= speed * 0.5 and distance / closing <= lead)
@@ -60145,6 +60177,8 @@ return function(window)
 
 	function think()
 		if cfg.DashNoCooldown then clearDash() end
+		-- 關著自動格擋時也照收，一打開就知道平常的延遲
+		samplePing()
 		-- 正在打字就不按，不然會打進聊天框
 		if not cfg.On or UIS:GetFocusedTextBox() then return end
 		local character = LP.Character
@@ -60197,7 +60231,7 @@ return function(window)
 		end
 	end
 
-	local parry = page:CreateSection({Name = "自動格擋", Size = 251, Side = "Left"})
+	local parry = page:CreateSection({Name = "自動格擋", Size = 281, Side = "Left"})
 	parry:CreateToggle({Name = "啟用自動格擋", State = cfg.On, Callback = function(v) cfg.On = v end})
 	parry:CreateKeybind({Name = "遊戲的格擋鍵", State = { "KeyCode", "F" }, Mode = "Toggle", Callback = function(value)
 		if value and value[1] == "KeyCode" then cfg.Key = Enum.KeyCode[value[2]] end
@@ -60208,6 +60242,7 @@ return function(window)
 	slider("提前時間 (毫秒)", "Lead", 100, 650, 10)
 	slider("貼身距離 (格)", "Range", 0, 40, 1)
 	parry:CreateToggle({Name = "加上網路延遲", State = cfg.Ping, Callback = function(v) cfg.Ping = v end})
+	parry:CreateToggle({Name = "延遲飆高時再提早", State = cfg.Spike, Callback = function(v) cfg.Spike = v end})
 	slider("沒彈開多久後再按 (毫秒)", "Retry", 100, 1500, 50)
 	parry:CreateToggle({Name = "對拼時連按", State = cfg.Clash, Callback = function(v) cfg.Clash = v end})
 
@@ -61995,6 +62030,7 @@ local EN = {
 	["加上網路延遲"] = "Add network ping",
 	["沒彈開多久後再按 (毫秒)"] = "Press again after (ms)",
 	["對拼時連按"] = "Spam during clashes",
+	["延遲飆高時再提早"] = "Press earlier on lag spikes",
 }
 -- 原本就是英文的字，中文模式要翻回來
 local ZH = { ["Menu key"] = "選單按鍵", ["Color"] = "顏色", ["Input"] = "色碼", ["Animation"] = "動畫", ["None"] = "無", ["Rainbow"] = "彩虹", ["Speed"] = "速度", ["Mode"] = "模式", ["Toggle"] = "切換", ["Key: None"] = "按鍵：無", ["Key: ..."] = "按鍵：…", ["Search"] = "搜尋", ["Clear Search"] = "清除搜尋", ["Loading catalog"] = "讀取中", ["No items available"] = "沒有項目", ["This catalog does not have any items yet."] = "這個分類目前沒有東西。", ["No matches"] = "找不到", ["Try a different search."] = "換個關鍵字試試。" }
