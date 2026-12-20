@@ -1,5 +1,9 @@
 local function PW_MAIN()
-if _G.UI_DEMO_UNLOAD then pcall(_G.UI_DEMO_UNLOAD) end
+if _G.UI_DEMO_UNLOAD then pcall(_G.UI_DEMO_UNLOAD) _G.UI_DEMO_UNLOAD = nil end
+-- 同時跑兩次 (傳送後自動載入 + 手動執行) 時，第一份還沒建完就沒有『上一份』可清，會開出兩個選單。
+-- 每次啟動領一個號碼，建完時發現號碼已經不是最新的就自己收掉；是最新的就先收掉已經建完的舊份
+local PW_RUN = { token = ((getgenv and getgenv() or _G).PW_RUN_TOKEN or 0) + 1 }
+do (getgenv and getgenv() or _G).PW_RUN_TOKEN = PW_RUN.token end
 -- [[ // Libraries // ]]
 local library = {
 	Renders = {},
@@ -61391,6 +61395,155 @@ return function(window)
 		end
 	end
 
+	---- 記錄對戰 (預設關閉，只觀察、不送任何東西) ----
+	-- 把每一趟球、每次按鍵、成功通知、死亡、遊戲按鍵鎖的變化記下來，每 30 秒存成 workspace 裡的 bb_seg_<場次>_<序號>.json，
+	-- 換伺服器、被踢、閃退之後前面的段都還在。拿來查「為什麼沒打」，平常不用開
+	local recorder = { M = nil }
+	function recorder.stop()
+		local M = recorder.M
+		if not M then return end
+		recorder.M = nil
+		pcall(M.flush)
+		M.alive = false
+		for _, c in ipairs(M.conns) do c:Disconnect() end
+	end
+	function recorder.start()
+		if recorder.M then return end
+		local HttpService = game:GetService("HttpService")
+		local M = { trips = {}, events = {}, conns = {}, t0 = os.clock(), alive = true }
+		recorder.M = M
+		M.sid = tostring(os.time()) .. "_" .. tostring(game.PlaceId)
+		M.wall0 = os.time()
+		M.chunk, M.savedEvents, M.savedTrips = 0, 0, 0
+		local cur = {}
+		local function T() return os.clock() - M.t0 end
+		local function note(kind) M.events[#M.events + 1] = { t = T(), k = kind } end
+		local function finish(ball, why)
+			local tr = cur[ball]
+			if not tr then return end
+			cur[ball] = nil
+			tr.why, tr.dur = why, T() - tr.t
+			M.trips[#M.trips + 1] = tr
+		end
+		local function stateOf(c)
+			local a = {}
+			for _, k in ipairs({ "Stunned", "DoNotParry", "ChargingAdrenaline", "Parrying" }) do
+				local v = c and c:GetAttribute(k)
+				if v ~= nil and v ~= false then a[#a + 1] = k .. "=" .. tostring(v) end
+			end
+			return table.concat(a, ",")
+		end
+		M.conns[#M.conns + 1] = UIS.InputBegan:Connect(function(i, gp)
+			if i.KeyCode == Enum.KeyCode.F then
+				for _, tr in pairs(cur) do tr.presses[#tr.presses + 1] = T() - tr.t end
+				note("F" .. (gp and " gp" or "") .. (UIS:GetFocusedTextBox() and " box" or "") .. " [" .. stateOf(LP.Character) .. "]")
+			end
+		end)
+		task.spawn(function()
+			local remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
+			local s = remotes and remotes:WaitForChild("ParrySuccess", 10)
+			if not s or not M.alive then return end
+			M.conns[#M.conns + 1] = s.OnClientEvent:Connect(function()
+				for _, tr in pairs(cur) do tr.success = tr.success or (T() - tr.t) end
+				note("success")
+			end)
+		end)
+		local function hookChar(c)
+			local h = c:WaitForChild("Humanoid", 5)
+			if not M.alive then return end
+			if h then M.conns[#M.conns + 1] = h.HealthChanged:Connect(function(hp) if hp <= 0 then note("death") for _, tr in pairs(cur) do tr.death = true end end end) end
+			M.conns[#M.conns + 1] = c:GetAttributeChangedSignal("Parrying"):Connect(function() note("Parrying=" .. tostring(c:GetAttribute("Parrying"))) end)
+		end
+		if LP.Character then task.spawn(hookChar, LP.Character) end
+		M.conns[#M.conns + 1] = LP.CharacterAdded:Connect(function(c) note("respawn") task.delay(0.5, hookChar, c) end)
+		-- 遊戲的按鍵鎖 (SwordsController 裡三個布林上游值)，找得到才記
+		local lockFn
+		task.spawn(function()
+			pcall(function()
+				for _, f in ipairs(getgc(false)) do
+					if type(f) == "function" and tostring(debug.info(f, "s")):find("SwordsController") then
+						local u = debug.getupvalues(f)
+						local n, nb = 0, 0
+						for _, v in pairs(u) do n += 1 if type(v) == "boolean" then nb += 1 end end
+						if n == 3 and nb == 3 then lockFn = f break end
+					end
+				end
+			end)
+		end)
+		local lastLock
+		M.conns[#M.conns + 1] = RunService.Heartbeat:Connect(function()
+			if lockFn then
+				local u = debug.getupvalues(lockFn)
+				local s = string.format("lock v31=%s v32=%s v33=%s", tostring(u[1]), tostring(u[2]), tostring(u[3]))
+				if s ~= lastLock then lastLock = s note(s) end
+			end
+			local c = LP.Character
+			local root = c and c:FindFirstChild("HumanoidRootPart")
+			if not root then return end
+			local seen = {}
+			for _, name in ipairs({ "Balls", "TrainingBalls" }) do
+				local folder = workspace:FindFirstChild(name)
+				if folder then
+					for _, ball in ipairs(folder:GetChildren()) do
+						if ball:IsA("BasePart") and ball:GetAttribute("realBall") then
+							seen[ball] = true
+							local isMine = ball:GetAttribute("target") == LP.Name
+							local tr = cur[ball]
+							if isMine and not tr then
+								tr = { t = T(), presses = {}, rows = {}, minD = math.huge, from = tostring(ball:GetAttribute("from")) }
+								cur[ball] = tr
+							elseif not isMine and tr then
+								finish(ball, "retarget")
+								tr = nil
+							end
+							if tr then
+								local mover = ball:FindFirstChild("zoomies")
+								local v = mover and mover:IsA("LinearVelocity") and mover.VectorVelocity or ball.AssemblyLinearVelocity
+								local off = root.Position - ball.Position
+								local d = off.Magnitude
+								local rel = v - root.AssemblyLinearVelocity
+								local closing = d > 0.1 and rel:Dot(off.Unit) or 0
+								local ang = (v.Magnitude > 1 and d > 0.1) and math.deg(math.acos(math.clamp(v.Unit:Dot(off.Unit), -1, 1))) or -1
+								if d < tr.minD then tr.minD = d tr.minT = T() - tr.t tr.minSpeed = rel.Magnitude end
+								tr.rows[#tr.rows + 1] = { math.floor((T() - tr.t) * 1000) / 1000, math.floor(d * 10) / 10, math.floor(rel.Magnitude), math.floor(closing), math.floor(ang) }
+								if #tr.rows > 400 then table.remove(tr.rows, 1) end
+							end
+						end
+					end
+				end
+			end
+			for ball, tr in pairs(cur) do if not seen[ball] or not ball.Parent then finish(ball, "gone") end end
+		end)
+		local function trimTrip(tr)
+			local keepRows = tr.death or not tr.success
+			return { t = tr.t, dur = tr.dur, why = tr.why, from = tr.from, presses = tr.presses, success = tr.success, death = tr.death,
+				minD = tr.minD, minT = tr.minT, minSpeed = tr.minSpeed, rows = keepRows and tr.rows or nil }
+		end
+		function M.flush()
+			local ev, trs = {}, {}
+			for i = M.savedEvents + 1, #M.events do ev[#ev + 1] = M.events[i] end
+			for i = M.savedTrips + 1, #M.trips do trs[#trs + 1] = trimTrip(M.trips[i]) end
+			if #ev == 0 and #trs == 0 then return end
+			M.chunk += 1
+			local ok = pcall(writefile, string.format("bb_seg_%s_%04d.json", M.sid, M.chunk), HttpService:JSONEncode({
+				sid = M.sid, chunk = M.chunk, place = game.PlaceId, job = game.JobId, wall0 = M.wall0, t0 = M.t0,
+				players = #Players:GetPlayers(), clock = os.clock(), events = ev, trips = trs }))
+			if ok then
+				M.savedEvents, M.savedTrips = #M.events, #M.trips
+				-- 存過的舊資料從記憶體丟掉，開很久也不會越長越大
+				if #M.trips > 800 and M.savedTrips >= 400 then for _ = 1, 400 do table.remove(M.trips, 1) end M.savedTrips -= 400 end
+				if #M.events > 6000 and M.savedEvents >= 3000 then for _ = 1, 3000 do table.remove(M.events, 1) end M.savedEvents -= 3000 end
+			end
+		end
+		task.spawn(function()
+			while M.alive do
+				task.wait(30)
+				if M.alive then M.flush() end
+			end
+		end)
+		M.conns[#M.conns + 1] = LP.OnTeleport:Connect(function() pcall(M.flush) end)
+	end
+
 	local parry = page:CreateSection({Name = "自動格擋", Size = 150, Side = "Left"})
 	parry:CreateToggle({Name = "啟用自動格擋", State = cfg.On, Callback = function(v) cfg.On = v end})
 	parry:CreateKeybind({Name = "遊戲的格擋鍵", State = { "KeyCode", "F" }, Mode = "Toggle", Callback = function(value)
@@ -61406,6 +61559,8 @@ return function(window)
 	local server = page:CreateSection({Name = "伺服器", Size = 110, Side = "Left"})
 	server:CreateToggle({Name = "沒人就換伺服器", State = cfg.EmptyHop, Callback = function(v) cfg.EmptyHop = v; emptyFor = 0 end})
 	server:CreateSlider({Name = "沒人幾秒後換", Min = 5, Max = 120, State = cfg.EmptySeconds, Decimals = 1, Callback = function(v) cfg.EmptySeconds = v end})
+	local rec = page:CreateSection({Name = "紀錄", Size = 70, Side = "Left"})
+	rec:CreateToggle({Name = "記錄對戰", State = false, Callback = function(v) if v then recorder.start() else recorder.stop() end end})
 	local skill = page:CreateSection({Name = "技能", Size = 150, Side = "Right"})
 	skill:CreateToggle({Name = "衝刺無冷卻", State = cfg.DashNoCooldown, Callback = function(v) cfg.DashNoCooldown = v end})
 	local move = page:CreateSection({Name = "走位", Size = 190, Side = "Right"})
@@ -61418,6 +61573,7 @@ return function(window)
 
 	return function()
 		cfg.On, cfg.DashNoCooldown, cfg.Keep, cfg.Approach, cfg.Curve, cfg.EmptyHop = false, false, false, false, false, false
+		recorder.stop()
 		pcall(function() RunService:UnbindFromRenderStep(curveStep) end)
 		pcall(function() RunService_:UnbindFromRenderStep(keepStep) end)
 		for _, c in ipairs(connections) do c:Disconnect() end
@@ -63253,6 +63409,8 @@ local EN = {
 	["對拼時連按"] = "Spam during clashes",
 	["預判近距離返彈"] = "Pre-parry point-blank returns",
 	["延遲飆高時再提早"] = "Press earlier on lag spikes",
+	["紀錄"] = "Recording",
+	["記錄對戰"] = "Record matches (saves bb_seg files)",
 }
 -- 原本就是英文的字，中文模式要翻回來
 local ZH = { ["Menu key"] = "選單按鍵", ["Color"] = "顏色", ["Input"] = "色碼", ["Animation"] = "動畫", ["None"] = "無", ["Rainbow"] = "彩虹", ["Speed"] = "速度", ["Mode"] = "模式", ["Toggle"] = "切換", ["Key: None"] = "按鍵：無", ["Key: ..."] = "按鍵：…", ["Search"] = "搜尋", ["Clear Search"] = "清除搜尋", ["Loading catalog"] = "讀取中", ["No items available"] = "沒有項目", ["This catalog does not have any items yet."] = "這個分類目前沒有東西。", ["No matches"] = "找不到", ["Try a different search."] = "換個關鍵字試試。" }
@@ -63364,7 +63522,7 @@ end)()
 local unloadSettings = settings(window, library, keyList, watermark, textTools)
 
 -- 重複執行時先清掉上一份
-_G.UI_DEMO_UNLOAD = function()
+local function PW_UNLOAD_SELF()
 	setSync(false)
 	setFade(false)
 	setAura(false)
@@ -63390,6 +63548,12 @@ _G.UI_DEMO_UNLOAD = function()
 	for _, c in pairs(library.Connections) do c:Disconnect() end
 	window.ScreenGui:Destroy()
 end
+if (getgenv and getgenv() or _G).PW_RUN_TOKEN ~= PW_RUN.token then
+	pcall(PW_UNLOAD_SELF)
+	return
+end
+if _G.UI_DEMO_UNLOAD then pcall(_G.UI_DEMO_UNLOAD) end
+_G.UI_DEMO_UNLOAD = PW_UNLOAD_SELF
 
 print("[UI demo] loaded")
 
