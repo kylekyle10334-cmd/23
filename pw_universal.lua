@@ -61017,7 +61017,12 @@ return function(window)
 					-- 換目標超過 0.05 秒後速度準了，球要真的在靠近、而且 seconds 秒內會到才按 (實測 2026-12-20：
 					-- 對手把慢球 (速度 20) 停在離我 12 格處飄了 1.2 秒，以前每 0.1 秒按一次，第一下就按空被鎖，
 					-- 球突然加速到 543 時早已被鎖死，死了)
+					-- 快球不等：球速 900 以上、剛換目標 (還沒等滿 0.05 秒)、照目前速度 0.12 秒內就到的話，
+					-- 等 0.05 秒穩定再算就來不及 (實測 2026-12-20 死亡：球速 1666，換目標後 0.07 秒才按，
+					-- 按下去的封包比球晚到；前面成功的幾趟都是 0 到 0.03 秒內按的)
+					local rushing = not settled and speed >= 900 and reach / speed <= 0.12
 					local function within(seconds)
+						if rushing then return true end
 						if reach <= cfg.Range then
 							if not settled then return true end
 							return closing > 1 and reach / closing <= seconds
