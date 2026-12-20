@@ -60714,7 +60714,7 @@ return function(window)
 
 	-- 選單只留 提前時間 和 貼身距離；其他選項改成內建，值用使用者實戰覺得穩的那組 (2026-12-20)
 	-- Ping/Spike/Predict/Anticipate 內建關閉 (程式還在，只是不開)
-	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 390, Range = 18, Ping = true, Spike = false, Retry = 100, Clash = true, StopTyping = false, Predict = false, Anticipate = false, Rearm = true, RearmRange = 80, Keep = false, KeepRange = 25, Approach = false, ApproachRange = 12, Curve = false, CurveAngle = 45, EmptyHop = false, EmptySeconds = 20 }
+	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 390, Range = 18, Ping = true, Spike = false, Retry = 100, Clash = true, StopTyping = false, Predict = false, Anticipate = false, Rearm = true, RearmRange = 150, Keep = false, KeepRange = 25, Approach = false, ApproachRange = 12, Curve = false, CurveAngle = 45, EmptyHop = false, EmptySeconds = 20 }
 	local aliveName = "Alive"
 	local pre = setmetatable({}, { __mode = "k" }) -- [球] = 這一趟已經預先按過的時間
 	local connections = {}
@@ -61153,6 +61153,7 @@ return function(window)
 				-- 第一、二下被丟掉、第三四下太晚，死了。所以只有對手確實連彈 (最近回球的中位數 < 0.45 秒) 才補按
 				-- 實測 2026-12-20 (ParrySuccess 當下量 32 次)：球的目標還是我，但畫面上的球離我 42 到 60 格 (畫面比伺服器慢)，
 				-- 以前 30 格的限制整個擋掉補按 (一連串 15 次連彈一次都沒補按)，所以放寬到 80 格，主要靠「返球間隔」判斷
+					-- (同日又實測：連彈中球在畫面上離我 84 格就被彈開，80 格還是擋掉補按，下一趟 0.08 秒就打到人，所以再放寬到 150 格)
 				local quick = quickRally(now)
 				-- (2026-12-20 曾加過「對手身體要在 25 格內才補按」，實測錯的：人機身體在 126 到 198 格外，
 				--  球卻在離我 20 到 37 格的地方被它打回來，那個條件把補按整個擋掉，連彈時死了。已拿掉，只看返球間隔)
