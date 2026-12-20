@@ -55949,7 +55949,7 @@ return function(window)
 		Predict = false, BulletSpeed = 1000,
 		Silent = false, SilentPart = 1, SilentFov = 120, ShowSilentFov = true, Chance = 100,
 		HookRay = true, HookFind = true, HookMouse = true, HookScreen = false, HookRemote = true,
-		LivePart = true, HookCached = true, HookShot = true, HookReach = true,
+		LivePart = true, HookCached = true, HookShot = true, HookReach = true, HookGun = true,
 		WallOrigin = false, WallShift = 10, WallRise = 30,
 		NoSpread = false, SpreadValues = true, SpreadRandom = true,
 		Trigger = false, TriggerWhen = 1, TriggerKey = false, TriggerHold = false, TriggerDelay = 80, TriggerInterval = 120,
@@ -56015,7 +56015,8 @@ return function(window)
 			-- 屍體、布娃娃不算
 			local holder = model.Parent and model.Parent.Name:lower() or ""
 			if holder:find("bodies") or holder:find("corpse") or holder:find("ragdoll") or holder:find("dead") then return end
-			if model.Name == "DeadBody" or model.Name == "Corpse" or model.Name == "Ragdoll" then return end
+			local own_name = model.Name:lower()
+			if own_name == "deadbody" or own_name == "corpse" or own_name == "ragdoll" then return end
 			npcs[#npcs + 1] = model
 		end
 		for _, item in ipairs(workspace:GetDescendants()) do
@@ -56031,7 +56032,9 @@ return function(window)
 	-- 隊伍：Player.Team、Team 屬性 / 數值物件，或 ReplicatedStorage 裡放機器人資料的資料夾
 	local TEAM_KEYS = { "Team", "TeamID", "TeamId", "team" }
 	-- 這些值代表沒分隊（個人戰），不能拿來當成同隊
-	local NO_TEAM = { [""] = true, none = true, ffa = true, neutral = true }
+	-- play / lobby 這種是「在場上還是在大廳」，不是陣營（例如 [FPS] Flick 全部人都在 Play）
+	local NO_TEAM = { [""] = true, none = true, ffa = true, neutral = true, play = true, playing = true, ingame = true, match = true }
+	local OUT_TEAM = { lobby = true, spectator = true, spectators = true }
 	local function usable(value)
 		if value == nil or type(value) == "boolean" then return false end
 		return type(value) ~= "string" or not NO_TEAM[value:lower()]
@@ -56074,7 +56077,7 @@ return function(window)
 		end
 	end
 	local function teamOf(player, model)
-		if player and player.Team and not player.Neutral then return player.Team.Name end
+		if player and player.Team and not player.Neutral and usable(player.Team.Name) then return player.Team.Name end
 		local value = teamAttribute(player)
 		if value == nil then value = teamAttribute(model) end
 		if value == nil and model then value = teamAttribute(record(model.Name)) end
@@ -56149,6 +56152,7 @@ return function(window)
 	local function evaluate(camera, model, player, mode, center, radius)
 		local health = alive(model)
 		if not health then return end
+		if player and player.Team and OUT_TEAM[player.Team.Name:lower()] and player.Team ~= LP.Team then return end
 		if cfg.TeamCheck then
 			local mine = teamOf(LP, LP.Character)
 			if mine ~= nil and teamOf(player, model) == mine then return end
@@ -56387,7 +56391,7 @@ return function(window)
 	-- 掛鉤裡面不能用「:」呼叫，會把 namecall 的方法名蓋掉
 	local function near(a, b) return b ~= nil and (a - b).Magnitude < 40 end
 	local function redirect(s, origin, direction)
-		if typeof(origin) ~= "Vector3" or typeof(direction) ~= "Vector3" or not s.look then return end
+		if typeof(origin) ~= "Vector3" or typeof(direction) ~= "Vector3" or not s.look or s.gunHooked then return end
 		local length = direction.Magnitude
 		-- 飛行子彈 (FastCast 類) 切成一小段一小段射線，長度 = 速度 × 一格時間；只轉方向打不到遠的，
 		-- 從身上射出的那一段要直接拉到目標。10 格以下（近戰、貼身偵測）不算
@@ -56412,6 +56416,58 @@ return function(window)
 			s.swap = { old = origin, oldDir = direction / length, new = from, newDir = offset.Unit, at = os.clock() }
 		end
 		return turned, from
+	end
+
+	-- [FPS] Flick 類：開槍時呼叫子彈模組的 Fire({ CameraCFrame, Direction, Def, ... })，
+	-- 模組照這個方向飛子彈，再把同一個 CameraCFrame 跟命中點一起回報伺服器。
+	-- 只轉射線的話回報的鏡頭朝向對不上，所以在這裡把整發的鏡頭和方向一起換掉
+	local function aimShot(s, shot)
+		if type(shot) ~= "table" or not s.position or typeof(shot.CameraCFrame) ~= "CFrame" then return shot end
+		if s.chance < 100 and math.random() * 100 > s.chance then return shot end
+		local origin = shot.CameraCFrame.Position
+		local part = s.part
+		local target = part and part.Parent and part.Position or s.position
+		local def = shot.Def
+		local force = type(def) == "table" and tonumber(def.BulletForce)
+		if force and force > 0 and part and part.Parent then
+			-- 子彈速度是 BulletForce × 20.22 格/秒，照飛行時間抓提前量和下墜
+			local seconds = (target - origin).Magnitude / (force * 20.224)
+			local drop = 0.5 * (tonumber(def.Gravity) or 0) * workspace.Gravity * seconds * seconds
+			target += part.AssemblyLinearVelocity * seconds + Vector3.new(0, drop, 0)
+		end
+		local look = CFrame.lookAt(origin, target)
+		local copy = table.clone(shot)
+		copy.CameraCFrame, copy.Direction = look, look.LookVector
+		return copy
+	end
+
+	local gunLookedUp = -10
+	local function installGunHook()
+		hook.aimShot = aimShot -- 重跑腳本時換成新版，掛鉤本身只裝一次
+		if os.clock() - gunLookedUp < 2 then return end
+		gunLookedUp = os.clock()
+		local node = game:GetService("ReplicatedStorage")
+		for _, name in ipairs({ "Shared", "Weapons", "Client", "Bullet" }) do
+			node = node and node:FindFirstChild(name)
+		end
+		if not (node and node:IsA("ModuleScript")) then return end
+		local ok, module = pcall(require, node)
+		if not (ok and type(module) == "table" and type(module.Fire) == "function") then return end
+		hook.guns = hook.guns or setmetatable({}, { __mode = "k" })
+		if not hook.guns[module] then
+			if table.isfrozen(module) then return end
+			local old = module.Fire
+			module.Fire = function(shot, ...)
+				local s = hook.state
+				if s and s.gunHooked then
+					local done, changed = pcall(hook.aimShot, s, shot)
+					if done then shot = changed end
+				end
+				return old(shot, ...)
+			end
+			hook.guns[module] = true
+		end
+		state.gunModule = module
 	end
 
 	-- 有些遊戲一載入就把 workspace.Raycast 存起來直接呼叫（例如 Arsenal），
@@ -56870,6 +56926,8 @@ return function(window)
 		state.ray, state.find, state.hit, state.screen, state.remote, state.chance = cfg.HookRay, cfg.HookFind, cfg.HookMouse, cfg.HookScreen, cfg.HookRemote, cfg.Chance
 		state.live, state.cached, state.shot = cfg.LivePart, cfg.HookCached, cfg.HookShot
 		state.reach = cfg.HookReach
+		if cfg.Silent and cfg.HookGun and not state.gunModule then installGunHook() end
+		state.gunHooked = cfg.HookGun and state.gunModule ~= nil
 		state.part = silentTarget and silentTarget.part
 		state.position = silentTarget and aimPoint(silentTarget)
 		state.lead = silentTarget and state.position - silentTarget.part.Position
@@ -56987,6 +57045,7 @@ return function(window)
 		if on and cfg.Silent and canHook then installHook() end
 	end)
 	toggle(silent, "改命中封包 (Strike Force 式)", "HookShot")
+	toggle(silent, "改開槍函式 (Flick 式)", "HookGun")
 	toggle(silent, "開槍當下重抓位置 (移動靶)", "LivePart")
 	toggle(silent, "分段子彈拉到目標 (飛行子彈)", "HookReach")
 	toggle(silent, "穿牆改起點 (要關隔牆不瞄)", "WallOrigin")
@@ -58889,6 +58948,9 @@ return function(window)
 		[108419873026523] = { folders = { { path = "Assets.Weapons" } }, catalog = "Shared.ItemCatalog" }, -- Revolver Arena
 		[120727509545462] = { folders = { { path = "Assets.WeaponModels" } } }, -- Gun Arena
 		[120851538706364] = { folders = { { path = "Knives", weapon = "Knife" }, { path = "Revolvers", weapon = "Revolver" } } }, -- Murder Duels
+		-- [FPS] Flick：手上的 Tool 就是第一人稱看到的那把；每把造型的關節位置不同，要整組接過去 (joint)
+		[136801880565837] = { joint = true, registry = "Shared.Items.Registry", rarity = "Shared.Config.RarityConfig",
+			folders = { { path = "Shared.ItemModels.Guns", weapon = "槍" }, { path = "Shared.ItemModels.Knives", weapon = "刀" } } },
 	}
 	local profile = GAMES[game.PlaceId]
 	-- 沒抓過皮膚的遊戲不出這個分頁
@@ -58981,6 +59043,27 @@ return function(window)
 		end
 	end
 
+	local function rank()
+		local module = profile.registry and locate(profile.registry)
+		local rarities = profile.rarity and locate(profile.rarity)
+		if not (module and rarities) then return end
+		local ok, registry = pcall(require, module)
+		local found, info = pcall(require, rarities)
+		if not (ok and found) then return end
+		for _, list in pairs(catalog) do
+			for _, entry in ipairs(list) do
+				local got, item = pcall(registry.Get, entry.name)
+				local rarity = got and item and info[item.Rarity]
+				if rarity then
+					local color = rarity.Color
+					-- 太暗的顏色在深色卡片上看不到（Corrupt）
+					if color and color.R + color.G + color.B < 0.6 then color = Color3.fromRGB(200, 60, 60) end
+					entry.rank, entry.color = 10 - rarity.Rank, color
+				end
+			end
+		end
+	end
+
 	local function scan()
 		table.clear(catalog) table.clear(weapons) table.clear(patterns) table.clear(patternNames)
 		table.clear(byMesh) table.clear(base)
@@ -59010,6 +59093,7 @@ return function(window)
 			end
 		end
 		pcall(decorate)
+		pcall(rank)
 		-- 稀有的排前面，同稀有度照名稱
 		for _, list in pairs(catalog) do
 			table.sort(list, function(a, b)
@@ -59065,6 +59149,17 @@ return function(window)
 	-- 回傳 { [武器模型] = 武器名 }
 	local function held()
 		local found = {}
+		if profile.joint then
+			local tags = game:GetService("CollectionService")
+			for _, holder in ipairs({ LP.Character, LP:FindFirstChildOfClass("Backpack") }) do
+				for _, tool in ipairs(holder:GetChildren()) do
+					if tool:IsA("Tool") and tool:FindFirstChild("BodyAttach") then
+						if tags:HasTag(tool, "Gun") then found[tool] = "槍" elseif tags:HasTag(tool, "Knife") then found[tool] = "刀" end
+					end
+				end
+			end
+			return found
+		end
 		local containers = {}
 		local camera = workspace.CurrentCamera
 		for _, holder in ipairs({ camera, workspace }) do
@@ -59142,6 +59237,7 @@ return function(window)
 		if not record then return end
 		applied[target] = nil
 		for _, part in ipairs(record.extras) do part:Destroy() end
+		for _, undo in ipairs(record.restore or {}) do pcall(undo) end
 		for item, old in pairs(record.hidden or {}) do
 			pcall(function()
 				if item:IsA("BasePart") or item:IsA("Decal") then item.Transparency = old else item.Enabled = old end
@@ -59387,7 +59483,135 @@ return function(window)
 		end
 	end
 
-	local defaultIndex = 2 -- 還沒挑過的武器：舊介面套第一個皮膚，KH 介面維持原本
+	local defaultIndex -- 下面給值
+	---- 關節式套用（Flick） ----
+	-- 造型的零件照它自己的關節接到手上那把的 BodyAttach，關節名稱和標籤都保留（轉動零件照樣會轉）
+	local SKIP = { BodyAttach = true, Muz = true, Muz2 = true, Shell = true, Sticker = true, CharmLink = true }
+	local function hideTool(record, target)
+		for _, item in ipairs(target:GetDescendants()) do
+			local top = item
+			while top.Parent ~= target do top = top.Parent end
+			-- 吊飾是另外裝備的，留著
+			if top.Name ~= "PW_Skin" and top.Name ~= "Charm" and top.Name ~= "CharmLink" then
+				if (item:IsA("BasePart") or item:IsA("Decal")) and item.Transparency < 1 then
+					if record.hidden[item] == nil then record.hidden[item] = item.Transparency end
+					item.Transparency = 1
+				elseif (item:IsA("ParticleEmitter") or item:IsA("Beam") or item:IsA("Trail") or item:IsA("Light"))
+					and item.Enabled and top.Name ~= "Muz" and top.Name ~= "Muz2" then
+					record.hidden[item] = true
+					item.Enabled = false
+				end
+			end
+		end
+	end
+	local function jointApply(record, target, skin)
+		local body = target:FindFirstChild("BodyAttach")
+		if not (body and skin:FindFirstChild("BodyAttach")) then return end
+		local scale = target:GetScale()
+		local clone = skin:Clone()
+		clone:ScaleTo(skin:GetScale() * scale) -- 第一人稱時遊戲會把整把縮小
+		local root = clone:FindFirstChild("BodyAttach")
+		local links = {}
+		for _, d in ipairs(clone:GetDescendants()) do
+			if d:IsA("JointInstance") and d.Part0 and d.Part1 then
+				for _, pair in ipairs({ { d.Part0, d.Part1 }, { d.Part1, d.Part0 } }) do
+					links[pair[1]] = links[pair[1]] or {}
+					table.insert(links[pair[1]], { joint = d, other = pair[2] })
+				end
+			end
+		end
+
+		local holder = Instance.new("Model")
+		holder.Name = "PW_Skin"
+		local made = { [root] = body }
+		local function copyOf(source)
+			local part = source:Clone()
+			for _, child in ipairs(part:GetDescendants()) do
+				if child:IsA("JointInstance") or child:IsA("WeldConstraint") or child:IsA("LuaSourceContainer") or child:IsA("Sound") or child:IsA("BasePart") then
+					child:Destroy()
+				end
+			end
+			part.Anchored, part.CanCollide, part.CanQuery, part.CanTouch, part.Massless = false, false, false, false, true
+			return part
+		end
+		local queue = { root }
+		while #queue > 0 do
+			local from = table.remove(queue, 1)
+			for _, link in ipairs(links[from] or {}) do
+				local source = link.other
+				if not made[source] and not SKIP[source.Name] then
+					local joint, part = link.joint:Clone(), copyOf(source)
+					local forward = link.joint.Part0 == from
+					joint.Part0 = forward and made[from] or part
+					joint.Part1 = forward and part or made[from]
+					local offset = link.joint.C0 * link.joint.C1:Inverse()
+					part.CFrame = made[from].CFrame * (forward and offset or offset:Inverse())
+					joint.Parent = part
+					part.Parent = holder
+					made[source] = part
+					queue[#queue + 1] = source
+				end
+			end
+		end
+		-- 沒接關節的看得見零件：照它在模型裡的相對位置焊上去
+		for _, source in ipairs(clone:GetDescendants()) do
+			if source:IsA("BasePart") and source.Transparency < 1 and not made[source] and not SKIP[source.Name] then
+				local part = copyOf(source)
+				local offset = root.CFrame:ToObjectSpace(source.CFrame)
+				part.CFrame = body.CFrame * offset
+				local weld = Instance.new("Weld")
+				weld.Part0, weld.Part1, weld.C0 = body, part, offset
+				weld.Parent = part
+				part.Parent = holder
+				made[source] = part
+			end
+		end
+
+		record.restore = {}
+		-- 槍口位置每把不一樣，跟著換（火光和彈道起點）
+		for _, name in ipairs({ "Muz" }) do
+			local mine, theirs = body:FindFirstChild(name), root:FindFirstChild(name)
+			if mine and theirs and mine:IsA("JointInstance") then
+				local c0, c1 = mine.C0, mine.C1
+				mine.C0, mine.C1 = theirs.C0, theirs.C1
+				table.insert(record.restore, function()
+					local ratio = target:GetScale() / scale
+					mine.C0 = c0.Rotation + c0.Position * ratio
+					mine.C1 = c1.Rotation + c1.Position * ratio
+				end)
+			end
+		end
+		-- 第一人稱的縮放倍率（例如 Ripper 是 2）
+		local before, after = body:GetAttribute("FPScale"), root:GetAttribute("FPScale")
+		if before ~= after then
+			body:SetAttribute("FPScale", after)
+			table.insert(record.restore, function() body:SetAttribute("FPScale", before) end)
+		end
+		clone:Destroy()
+		record.hidden = {}
+		hideTool(record, target)
+		holder.Parent = target
+		record.extras[1] = holder
+	end
+	local function applyJoint(target, weapon)
+		local entry = catalog[weapon] and catalog[weapon][(chosen[weapon] or defaultIndex) - 1]
+		-- 選到跟手上一樣的就是原本的樣子
+		if entry and target.Name == entry.name then entry = nil end
+		local key = weapon .. "|" .. (entry and entry.name or "-")
+		local record = applied[target]
+		if record and record.key == key then
+			if not entry or (record.extras[1] and record.extras[1].Parent == target) then
+				if record.hidden then hideTool(record, target) end
+				return
+			end
+		end
+		revert(target)
+		record = { key = key, skin = entry and entry.name, parts = {}, extras = {} }
+		applied[target] = record
+		if entry then jointApply(record, target, entry.item) end
+	end
+
+	defaultIndex = 2 -- 還沒挑過的武器：舊介面套第一個皮膚，KH 介面維持原本
 
 	---- 原生裝備（跟 KH 一樣：讓遊戲自己以為你裝了那個皮膚） ----
 	-- 很多遊戲把裝備中的皮膚寫在玩家或角色的屬性上（Skin_Ak47、KnifeSkin 之類），模型、特效、動畫都照它做。
@@ -59428,6 +59652,7 @@ return function(window)
 		native[weapon] = nil
 	end
 	local function applyNative()
+		if profile.joint then return end
 		for _, weapon in ipairs(weapons) do
 			local entry = cfg.On and catalog[weapon][(chosen[weapon] or defaultIndex) - 1]
 			if not entry then
@@ -59569,7 +59794,7 @@ return function(window)
 			if not found[target] then revert(target) end
 		end
 		for target, weapon in pairs(found) do
-			local ok, err = pcall(apply, target, weapon)
+			local ok, err = pcall(profile.joint and applyJoint or apply, target, weapon)
 			if not ok then warn("[PW] 改皮失敗：" .. tostring(err)) end
 		end
 	end
@@ -61738,6 +61963,8 @@ local EN = {
 	["播放器大小 (%)"] = "Player Size (%)",
 	["播放器位置 X (%)"] = "Player Position X (%)",
 	["播放器位置 Y (%)"] = "Player Position Y (%)",
+	["槍"] = "Gun",
+	["刀"] = "Knife",
 	["路線 1"] = "Route 1",
 	["地面移動"] = "Ground",
 	["空中移動"] = "Air",
@@ -61955,6 +62182,7 @@ local EN = {
 	["分段子彈拉到目標 (飛行子彈)"] = "Stretch Bullet Segment (projectiles)",
 	["傳送後自動載入"] = "Auto Load After Teleport",
 	["改暫存射線 (Arsenal 式)"] = "Redirect Cached Raycast (Arsenal style)",
+	["改開槍函式 (Flick 式)"] = "Rewrite gun fire call (Flick type)",
 	["改命中封包 (Strike Force 式)"] = "Rewrite Hit Packet (Strike Force style)",
 	["開槍當下重抓位置 (移動靶)"] = "Live Position at Fire (moving targets)",
 	["不瞄隊友"] = "Team Check",
