@@ -60714,7 +60714,7 @@ return function(window)
 
 	-- 選單只留 提前時間 和 貼身距離；其他選項改成內建，值用使用者實戰覺得穩的那組 (2026-12-20)
 	-- Ping/Spike/Predict/Anticipate 內建關閉 (程式還在，只是不開)
-	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 390, Range = 18, Ping = true, Spike = false, Retry = 100, Clash = true, StopTyping = false, Predict = false, Anticipate = false, Rearm = true, RearmRange = 30 }
+	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 390, Range = 18, Ping = true, Spike = false, Retry = 100, Clash = true, StopTyping = false, Predict = false, Anticipate = false, Rearm = true, RearmRange = 80, Keep = false, KeepRange = 25, Approach = false, ApproachRange = 12, Curve = false, CurveAngle = 45, EmptyHop = false, EmptySeconds = 20 }
 	local aliveName = "Alive"
 	local pre = setmetatable({}, { __mode = "k" }) -- [球] = 這一趟已經預先按過的時間
 	local connections = {}
@@ -60725,16 +60725,25 @@ return function(window)
 	local parried = setmetatable({}, { __mode = "k" }) -- [球] = 這一輪彈開的時間
 	local clash = setmetatable({}, { __mode = "k" }) -- [球] = 對拼中，這一輪開始連按的時間
 	local nextSpam = 0
+	local lastPressAt = 0
+	local lastOpenAt = -10 -- 上一次看到格擋打開 (Parrying 變 true) 的時間
+	local wasParrying, holdUntil = false, 0 -- 格擋窗口沒彈到東西就收掉時，先等成功通知 (通知比窗口晚約 0.1 秒到)
 	local lastSuccess = -10 -- 上一次彈開成功的時間：兩顆球一起來時，彈開後馬上要補按第二顆
 	local returnGaps = {} -- 最近幾次「彈開成功 → 球又打回我」隔多久：判斷對手是不是貼身連彈
 	local returnAt = -100 -- 最近一次記下間隔的時間
 	local flipDist = setmetatable({}, { __mode = "k" }) -- [球] = 球換成打我的那一刻離我多遠
 	-- 對手是不是在連彈：最近 3 次回球間隔的中位數 < 0.45 秒，而且最近一次回球是 3 秒內 (來回還在進行)
+	local cycleGaps = {} -- 最近幾次「彈開成功 → 下一次彈開成功」隔多久 (球從彈開、飛回、到我身上的整圈時間)
+	local prevSuccess = -100
 	local function quickRally(now)
-		if #returnGaps == 0 or now - returnAt > 3 then return false end
-		local sorted = table.clone(returnGaps)
+		if #cycleGaps == 0 then return false end
+		local sorted = table.clone(cycleGaps)
 		table.sort(sorted)
-		return sorted[math.ceil(#sorted / 2)] < 0.45
+		-- 補按打開的格擋只撐約 0.3 秒 (實測 2026-12-20 窗口 0.30 秒)，從成功後約 0.09 秒才開始，
+		-- 所以只有球「整圈」(成功到下次成功) 約 0.32 秒內會到的才補按；
+		-- 以前拿「成功到球換目標」的間隔判斷是錯的，換目標後球還要飛 0.1 到 0.3 秒，
+		-- 球 0.32 秒換目標、0.6 秒才到時補按的窗口早收了，空按被鎖，死了 (28.9 秒那次)
+		return sorted[math.ceil(#sorted / 2)] < 0.32
 	end
 	-- 提前太多按下去，格擋的判定時間過了球才到；延遲突然飆高時也不超過這個
 	local MAX_LEAD = 0.65
@@ -60808,8 +60817,40 @@ return function(window)
 	end
 
 	-- VirtualInputManager 只送進這個遊戲視窗，多開掛在背景也不會按到別的程式
+	-- 曲線球：遊戲的格擋封包帶的是按下去那一刻的鏡頭方向和每個玩家在螢幕上的位置，
+	-- 所以按之前把鏡頭轉一個角度 (和玩家甩滑鼠一樣)，球彈出去的方向就會偏。
+	-- 不讓你看到畫面轉：一幀的順序是 輸入 → RenderStepped → 畫面 → 物理 → Heartbeat。
+	-- 按鍵在下一幀的「輸入」階段才被遊戲讀到，所以在這幀畫完之後 (Heartbeat) 把鏡頭轉過去，
+	-- 下一幀遊戲讀鏡頭時已經是轉過的，然後在 RenderStepped 最前面 (鏡頭程式和畫面之前) 轉回來，畫面從頭到尾沒變
+	-- (2026-12-20 用 F13 測 10 次：遊戲每次讀到轉了 60 度，畫面那一刻都是 0 度)
+	local curveNow = false
+	local curveApplied = 0
+	local curveSign = 1
+	local curveStep = "PW_BladeCurve"
+	pcall(function() RunService:UnbindFromRenderStep(curveStep) end)
+	RunService:BindToRenderStep(curveStep, Enum.RenderPriority.First.Value, function()
+		if curveApplied ~= 0 then
+			local camera = workspace.CurrentCamera
+			if camera then camera.CFrame = camera.CFrame * CFrame.Angles(0, -curveApplied, 0) end
+			curveApplied = 0
+		end
+	end)
+	connections[#connections + 1] = RunService.Heartbeat:Connect(function()
+		if not curveNow then return end
+		curveNow = false
+		local camera = workspace.CurrentCamera
+		if camera and cfg.Curve and curveApplied == 0 then
+			curveApplied = math.rad(cfg.CurveAngle) * curveSign
+			camera.CFrame = camera.CFrame * CFrame.Angles(0, curveApplied, 0)
+		end
+	end)
+
 	local function press()
 		local key = cfg.Key
+		if cfg.Curve then
+			curveNow = true
+			curveSign = math.random(2) == 1 and 1 or -1
+		end
 		-- 鍵本來就按著（你自己按住，或放開沒送到）時再按一次遊戲收不到，先放開
 		if UIS:IsKeyDown(key) then VIM:SendKeyEvent(false, key, false, game) end
 		VIM:SendKeyEvent(true, key, false, game)
@@ -60984,6 +61025,17 @@ return function(window)
 					if (parried[ball] and now - parried[ball] < 0.7) or not canPress() then
 						continue
 					end
+					-- 按下去要等一個網路往返才知道有沒有收到。往返內再按的那下，若前一下剛好彈到球，
+					-- 它會在球彈開之後才到伺服器、開一個沒有球的空窗口，之後被鎖約 1.3 秒
+					-- (實測 2026-12-20：兩次死亡都是成功前 0.03 到 0.06 秒才按出去的多餘一下)
+					-- 所以兩次按之間至少隔一個往返；格擋已經開著 (Parrying) 就不用再按，球到會自己彈
+					local gap = math.max(0.1, LP:GetNetworkPing() * 2 + 0.015)
+					-- 實測 2026-12-20：Parrying 屬性只亮 0.06 到 0.2 秒就熄，但格擋其實還有效 (熄了 0.2 秒後球才被彈開)，
+					-- 光看屬性會誤以為窗口收了又按一下，那下在球已經彈開後才到 = 空按被鎖 1.3 秒 (兩次死亡都是這樣)。
+					-- 所以格擋打開後 0.35 秒內不再按，除非中間已經收到成功通知 (下面 ParrySuccess 會歸零)
+					if now - lastPressAt < gap or now < holdUntil or now - lastOpenAt < 0.35 then
+						continue
+					end
 					local spam = cfg.Clash and clash[ball] and now - clash[ball] < 0.35 and now >= nextSpam
 					-- 剛彈開一顆、這顆還在衝過來且快到了：冷卻一結束就要按進去，每 0.05 秒按一次直到收到成功
 					-- (實測 2026-12-20：兩顆球差 0.03 秒到，彈開後 0.13 秒另一顆就打到人)
@@ -60992,6 +61044,7 @@ return function(window)
 					end
 					if spam or (within(lead) and (not fired[ball] or now - fired[ball] >= cfg.Retry / 1000)) then
 						fired[ball], nextSpam = now, now + 0.05
+						lastPressAt = now
 						press()
 					end
 				end
@@ -61009,6 +61062,14 @@ return function(window)
 		local character = LP.Character
 		local root = character and character:FindFirstChild("HumanoidRootPart")
 		if not root then return end
+		local now = os.clock()
+		-- 格擋窗口收掉了、最近 0.15 秒又沒收到成功通知：球可能剛好在窗口最後一刻被彈開，通知還在路上。
+		-- 這時馬上再按，按下去的窗口會在球已經彈開之後才開 = 空按，被鎖 1.3 秒 (實測 2026-12-20 10.35 秒那次死亡)。
+		-- 先等 0.12 秒；真的沒彈到的話反正被鎖，晚按沒有損失
+		local parryingNow = character:GetAttribute("Parrying") == true
+		if wasParrying and not parryingNow and now - lastSuccess > 0.15 then holdUntil = now + 0.12 end
+		if parryingNow and not wasParrying then lastOpenAt = now end
+		wasParrying = parryingNow
 		local now = os.clock()
 		check("Balls", true, character, root, now)
 		check("TrainingBalls", false, character, root, now)
@@ -61028,10 +61089,32 @@ return function(window)
 			local character = LP.Character
 			local root = character and character:FindFirstChild("HumanoidRootPart")
 			local now = os.clock()
+			local cycle = now - prevSuccess
+			if cycle < 3 then
+				cycleGaps[#cycleGaps + 1] = cycle
+				if #cycleGaps > 3 then table.remove(cycleGaps, 1) end
+			else
+				cycleGaps = {}
+			end
+			prevSuccess = now
 			lastSuccess = now
+			holdUntil = 0
+			lastOpenAt = -10
 			local nearest, nearestDistance
 			local list = {}
-			for ball in pairs(fired) do
+			-- 只看按過的球 (fired) 不夠：這輪是補按的窗口彈到的球 (沒有按過鍵) 不在 fired 裡，
+			-- 於是 nearest 是空的、補按整個不做 (實測 2026-12-20：連彈 9 次，最後一次成功後沒補按，球 0.12 秒就回來)
+			local candidates = {}
+			for ball in pairs(fired) do candidates[ball] = true end
+			for _, folderName in ipairs({ "Balls", "TrainingBalls" }) do
+				local folder = workspace:FindFirstChild(folderName)
+				if folder then
+					for _, ball in ipairs(folder:GetChildren()) do
+						if ball:GetAttribute("target") == LP.Name then candidates[ball] = true end
+					end
+				end
+			end
+			for ball in pairs(candidates) do
 				if ball.Parent and ball:GetAttribute("target") == LP.Name then
 					local distance, closing = math.huge, 0
 					if root then
@@ -61056,11 +61139,16 @@ return function(window)
 				-- 補按會用掉遊戲的按鍵鎖 (按下後 0.5 到 1.5 秒內再按都被丟掉)。
 				-- 實測 2026-12-20 對真人：成功後補按，球 0.85 秒後才回來，格擋已經收了 (只撐 0.667 秒) 鎖還在，
 				-- 第一、二下被丟掉、第三四下太晚，死了。所以只有對手確實連彈 (最近回球的中位數 < 0.45 秒) 才補按
+				-- 實測 2026-12-20 (ParrySuccess 當下量 32 次)：球的目標還是我，但畫面上的球離我 42 到 60 格 (畫面比伺服器慢)，
+				-- 以前 30 格的限制整個擋掉補按 (一連串 15 次連彈一次都沒補按)，所以放寬到 80 格，主要靠「返球間隔」判斷
 				local quick = quickRally(now)
+				-- (2026-12-20 曾加過「對手身體要在 25 格內才補按」，實測錯的：人機身體在 126 到 198 格外，
+				--  球卻在離我 20 到 37 格的地方被它打回來，那個條件把補按整個擋掉，連彈時死了。已拿掉，只看返球間隔)
 				if cfg.Rearm and quick and nearest and nearestDistance <= cfg.RearmRange then
 					-- 實測 2026-12-20 第二輪：貼身慢球 (球速 23 到 77、離我 2 到 12 格) 對手 0.04 到 0.06 秒就彈回來，
 					-- 整輪只有 0.13 秒，補按晚 20 毫秒就差一點。遊戲自己的成功處理多半比這裡先跑 (鎖已解開)，
 					-- 所以第一下馬上按 (沒解開的話被丟掉，沒有影響)，後面再補幾下
+					lastPressAt = os.clock() + 0.08
 					if cfg.On and canPress() then press() end
 					for _, delay in ipairs({ 0.015, 0.03, 0.05, 0.08 }) do
 						task.delay(delay, function()
@@ -61077,6 +61165,170 @@ return function(window)
 				end
 			end
 		end)
+	end)
+
+	---- 自動拉開距離 ----
+	-- 有人貼到 KeepRange 格內就離開他，離開後就放手 (不影響你自己平常操作)。
+	-- 只在比賽中 (角色在 Alive、場上有人) 才動。
+	-- 方向不是單純「背對對手」(那會一路走到撞牆停住)：每 0.2 秒朝 16 個方向量空間
+	-- (往前 66 格，每 6 格往下看有沒有地、水平看有沒有牆)，在「遠離對手」和「前面空間大」之間選分數高的，
+	-- 所以靠邊時會自己轉向場地中間；前面是懸崖或牆的方向直接淘汰
+	local RunService_ = game:GetService("RunService")
+	local keepStep = "PW_BladeKeep"
+	local DIRS, SAMPLE, STEPS = 16, 6, 11
+	local openness, openAt, openFrom = {}, 0, nil
+	local function measureOpen(root, params, now)
+		if openFrom and now - openAt < 0.2 and (root.Position - openFrom).Magnitude < 6 then return end
+		openAt, openFrom = now, root.Position
+		for index = 1, DIRS do
+			local angle = (index - 1) / DIRS * math.pi * 2
+			local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
+			local free = 0
+			local wall = workspace:Raycast(root.Position, dir * (SAMPLE * STEPS), params)
+			local reach = wall and wall.Distance or SAMPLE * STEPS
+			for step = 1, STEPS do
+				local at = step * SAMPLE
+				if at > reach then break end
+				local ground = workspace:Raycast(root.Position + dir * at, Vector3.new(0, -14, 0), params)
+				if not ground then break end
+				free = at
+			end
+			openness[index] = { dir = dir, free = free }
+		end
+	end
+	local lastDir
+	local function keepAway()
+		if not (cfg.Keep or cfg.Approach) then lastDir = nil return end
+		local character = LP.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		local alive = workspace:FindFirstChild("Alive")
+		if not (root and humanoid and alive and humanoid.Health > 0) or character.Parent ~= alive then return end
+		local pushX, pushZ, close = 0, 0, false
+		for _, other in ipairs(alive:GetChildren()) do
+			local otherRoot = other ~= character and other:FindFirstChild("HumanoidRootPart")
+			if otherRoot then
+				local away = root.Position - otherRoot.Position
+				local flat = Vector3.new(away.X, 0, away.Z)
+				local distance = flat.Magnitude
+				if distance < cfg.KeepRange then
+					close = true
+					-- 越近推得越用力；剛好重疊 (距離趨近 0) 時隨便挑一個方向
+					local dir = distance > 0.05 and flat / distance or Vector3.new(1, 0, 0)
+					local weight = (cfg.KeepRange - distance) / cfg.KeepRange + 0.1
+					pushX += dir.X * weight
+					pushZ += dir.Z * weight
+				end
+			end
+		end
+		local approaching = false
+		local want
+		if cfg.Keep and close then
+			want = Vector3.new(pushX, 0, pushZ)
+			want = want.Magnitude > 0.01 and want.Unit or Vector3.new(1, 0, 0)
+		elseif cfg.Approach then
+			-- 走向最近的人，到 ApproachRange 格內就停。拉開距離開著而且有人太近時，拉開優先
+			local nearestPos, nearestDist
+			for _, other in ipairs(alive:GetChildren()) do
+				local otherRoot = other ~= character and other:FindFirstChild("HumanoidRootPart")
+				if otherRoot then
+					local flat = Vector3.new(otherRoot.Position.X - root.Position.X, 0, otherRoot.Position.Z - root.Position.Z)
+					if not nearestDist or flat.Magnitude < nearestDist then nearestPos, nearestDist = flat, flat.Magnitude end
+				end
+			end
+			if not nearestDist or nearestDist <= cfg.ApproachRange then lastDir = nil return end
+			want = nearestPos.Unit
+			approaching = true
+		else
+			lastDir = nil
+			return
+		end
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = { character, alive, workspace:FindFirstChild("Balls") or character, workspace:FindFirstChild("TrainingBalls") or character }
+		params.IgnoreWater = true
+		measureOpen(root, params, os.clock())
+		local best, bestScore
+		for _, item in ipairs(openness) do
+			-- 空間不到 20 格 (前面快撞牆或沒地) 的方向淘汰；空間滿 66 格得 1 分
+			if item.free >= (approaching and 14 or 20) then
+				-- 走向人時方向最重要 (空間只用來避開牆和懸崖)，躲人時空間比方向重要
+				local score = approaching and (item.dir:Dot(want) * 2 + item.free / (SAMPLE * STEPS) * 0.6)
+					or (item.dir:Dot(want) * 0.8 + item.free / (SAMPLE * STEPS) * 1.6)
+				-- 沿用上一個方向，免得兩個方向分數接近時左右抖
+				if lastDir and item.dir:Dot(lastDir) > 0.9 then score += 0.25 end
+				if not bestScore or score > bestScore then best, bestScore = item.dir, score end
+			end
+		end
+		if best then
+			lastDir = best
+			humanoid:Move(best, false)
+		else
+			lastDir = nil
+		end
+	end
+	pcall(function() RunService_:UnbindFromRenderStep(keepStep) end)
+	RunService_:BindToRenderStep(keepStep, Enum.RenderPriority.Last.Value, function() pcall(keepAway) end)
+
+	---- 沒人就換伺服器 ----
+	-- 「沒人」= 伺服器裡除了你沒有別的玩家，也沒有人機 (訓練伺服器永遠有人機，所以不會在那裡亂換)。
+	-- 連續 EmptySeconds 秒都沒人才換；找人數最多的公開伺服器 (不含這個、不是滿的)，找不到就用一般傳送。
+	-- 換伺服器之後腳本會靠分頁自動重新載入 (games.lua / 傳送後自動載入)
+	local TeleportService = game:GetService("TeleportService")
+	local HttpService = game:GetService("HttpService")
+	local emptyFor, hopping, lastHopAt = 0, false, -1000
+	local function anyoneElse()
+		for _, other in ipairs(Players:GetPlayers()) do
+			if other ~= LP then return true end
+		end
+		local alive = workspace:FindFirstChild(aliveName)
+		if alive then
+			for _, model in ipairs(alive:GetChildren()) do
+				if model ~= LP.Character and model:GetAttribute("IsBot") then return true end
+			end
+		end
+		return false
+	end
+	local function hopServer()
+		if hopping then return end
+		hopping, lastHopAt = true, os.clock()
+		local target
+		local ok, body = pcall(function()
+			return game:HttpGet("https://games.roblox.com/v1/games/" .. game.PlaceId .. "/servers/Public?sortOrder=Desc&excludeFullGames=true&limit=100")
+		end)
+		if ok and type(body) == "string" then
+			local decoded = select(2, pcall(function() return HttpService:JSONDecode(body) end))
+			local list = {}
+			for _, server in ipairs(type(decoded) == "table" and decoded.data or {}) do
+				if server.id ~= game.JobId and (server.playing or 0) >= 1 and (server.playing or 0) < (server.maxPlayers or 0) then
+					list[#list + 1] = server
+				end
+			end
+			-- 人數多的前 5 個裡隨機挑一個，免得大家都擠進同一個
+			if #list > 0 then target = list[math.random(math.min(#list, 5))] end
+		end
+		local sent, err
+		if target then
+			sent, err = pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, target.id, LP) end)
+		else
+			sent, err = pcall(function() TeleportService:Teleport(game.PlaceId, LP) end)
+		end
+		if not sent then warn("換伺服器失敗：" .. tostring(err)) end
+		-- 傳送失敗或被擋就 30 秒後再試
+		task.delay(30, function() hopping = false end)
+	end
+	local lastTick = os.clock()
+	connections[#connections + 1] = RunService.Heartbeat:Connect(function()
+		local now = os.clock()
+		local dt = now - lastTick
+		lastTick = now
+		if not cfg.EmptyHop or hopping or now - lastHopAt < 30 then emptyFor = 0 return end
+		if LP.Character == nil or anyoneElse() then emptyFor = 0 return end
+		emptyFor += dt
+		if emptyFor >= cfg.EmptySeconds then
+			emptyFor = 0
+			task.spawn(hopServer)
+		end
 	end)
 
 	---- 介面 ----
@@ -61127,11 +61379,23 @@ return function(window)
 	slider("貼身距離 (格)", "Range", 0, 40, 1)
 	-- 其他選項 (網路延遲、延遲飆高、球停住、重按間隔、對拼連按、預判返彈、打字時格擋) 已改成內建，不放在選單
 
-	local skill = page:CreateSection({Name = "技能", Size = 80, Side = "Right"})
+	local server = page:CreateSection({Name = "伺服器", Size = 110, Side = "Left"})
+	server:CreateToggle({Name = "沒人就換伺服器", State = cfg.EmptyHop, Callback = function(v) cfg.EmptyHop = v; emptyFor = 0 end})
+	server:CreateSlider({Name = "沒人幾秒後換", Min = 5, Max = 120, State = cfg.EmptySeconds, Decimals = 1, Callback = function(v) cfg.EmptySeconds = v end})
+	local skill = page:CreateSection({Name = "技能", Size = 150, Side = "Right"})
 	skill:CreateToggle({Name = "衝刺無冷卻", State = cfg.DashNoCooldown, Callback = function(v) cfg.DashNoCooldown = v end})
+	local move = page:CreateSection({Name = "走位", Size = 190, Side = "Right"})
+	move:CreateToggle({Name = "自動拉開距離", State = cfg.Keep, Callback = function(v) cfg.Keep = v end})
+	move:CreateSlider({Name = "拉開距離 (格)", Min = 8, Max = 60, State = cfg.KeepRange, Decimals = 1, Callback = function(v) cfg.KeepRange = v end})
+	skill:CreateToggle({Name = "曲線球", State = cfg.Curve, Callback = function(v) cfg.Curve = v end})
+	skill:CreateSlider({Name = "曲線角度 (度)", Min = 5, Max = 90, State = cfg.CurveAngle, Decimals = 1, Callback = function(v) cfg.CurveAngle = v end})
+	move:CreateToggle({Name = "自動走向最近的人", State = cfg.Approach, Callback = function(v) cfg.Approach = v end})
+	move:CreateSlider({Name = "走近到 (格)", Min = 4, Max = 60, State = cfg.ApproachRange, Decimals = 1, Callback = function(v) cfg.ApproachRange = v end})
 
 	return function()
-		cfg.On, cfg.DashNoCooldown = false, false
+		cfg.On, cfg.DashNoCooldown, cfg.Keep, cfg.Approach, cfg.Curve, cfg.EmptyHop = false, false, false, false, false, false
+		pcall(function() RunService:UnbindFromRenderStep(curveStep) end)
+		pcall(function() RunService_:UnbindFromRenderStep(keepStep) end)
 		for _, c in ipairs(connections) do c:Disconnect() end
 	end
 end
@@ -62921,6 +63185,16 @@ local EN = {
 	["啟用自動格擋"] = "Enable Auto Parry",
 	["技能"] = "Abilities",
 	["衝刺無冷卻"] = "No dash cooldown",
+	["走位"] = "Movement",
+	["伺服器"] = "Server",
+	["沒人就換伺服器"] = "Hop server when empty",
+	["沒人幾秒後換"] = "Hop after empty for (s)",
+	["曲線球"] = "Curve ball",
+	["曲線角度 (度)"] = "Curve angle (deg)",
+	["自動拉開距離"] = "Auto keep distance",
+	["拉開距離 (格)"] = "Keep-away distance (studs)",
+	["自動走向最近的人"] = "Auto walk to nearest player",
+	["走近到 (格)"] = "Stop within (studs)",
 	["遊戲的格擋鍵"] = "Game block key",
 	["提前時間 (毫秒)"] = "Lead time (ms)",
 	["貼身距離 (格)"] = "Point-blank range (studs)",
