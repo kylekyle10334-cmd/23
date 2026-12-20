@@ -60714,7 +60714,7 @@ return function(window)
 
 	-- 選單只留 提前時間 和 貼身距離；其他選項改成內建，值用使用者實戰覺得穩的那組 (2026-12-20)
 	-- Ping/Spike/Predict/Anticipate 內建關閉 (程式還在，只是不開)
-	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 390, Range = 18, Ping = false, Spike = false, Retry = 100, Clash = true, StopTyping = false, Predict = false, Anticipate = false, Rearm = true, RearmRange = 30 }
+	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 390, Range = 18, Ping = true, Spike = false, Retry = 100, Clash = true, StopTyping = false, Predict = false, Anticipate = false, Rearm = true, RearmRange = 30 }
 	local aliveName = "Alive"
 	local pre = setmetatable({}, { __mode = "k" }) -- [球] = 這一趟已經預先按過的時間
 	local connections = {}
@@ -60953,13 +60953,11 @@ return function(window)
 						clash[ball] = turned[ball] and now - turned[ball] < 0.8 and distance < 35 and now or nil
 						turned[ball] = now
 					end
-					local extra = (cfg.Ping and LP:GetNetworkPing() or 0) + (cfg.Spike and spike or 0)
+					-- 延遲補償：提前時間 390 是網路往返約 0.1 秒時調的，網路比這慢的部分自動加上去
+					-- (實測 2026-12-20：延遲掉到 0.25 到 0.33 秒時，按下去 0.31 秒格擋才生效，球速 300 的球來不及)
+					local extra = (cfg.Ping and math.max(LP:GetNetworkPing() - 0.1, 0) or 0) + (cfg.Spike and spike or 0)
 					local lead = math.min(cfg.Lead / 1000 + extra, MAX_LEAD)
-					-- 對手在連彈時晚一點按：按下去的格擋只撐約 0.5 秒，鎖 1.3 秒，球 0.3 秒內又回來時，
-					-- 按得早 (球到前 0.39 秒) 格擋球一打到就剩 0.1 秒；按得晚 (0.2 秒) 還剩 0.3 秒，同一下就接得住下一次
-					-- (實測 2026-12-20：連彈時第三次回球離我 6 格，格擋剛收、鎖還在，4 下全被丟掉死了)
-					-- 只對剛在近處換成打我的球 (45 格內)：遠處來的球 (實測 2026-12-20 離我 81 格、球速 82) 晚按會死
-					if quickRally(now) and (flipDist[ball] or math.huge) <= 45 then lead = math.min(lead, 0.2 + extra) end
+					-- (連彈時晚一點按的功能已在 2026-12-20 依使用者要求拿掉：沒看到它救過任何一趟)
 					-- 彎曲球：大部分速度不是朝我來的話先不按，等它轉過來
 					-- 球停住時改用推算的距離
 					local reach = distance
