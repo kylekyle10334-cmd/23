@@ -61013,9 +61013,16 @@ return function(window)
 					-- (一開始訂 0.15 秒 + 角度 25 度，用紀錄逐趟模擬發現太晚：遠球 149 趟裡 27 趟按得比網路往返還晚，
 					--  舊規則 11 趟、現在這組 13 趟；另一份曲線球紀錄 152 趟裡太早的從 10 趟降到 3 趟)
 					local settled = not turned[ball] or now - turned[ball] >= 0.05
+					-- 貼身距離內：球剛換目標那一刻速度是舊的，直接按 (快球貼臉來不及等)。
+					-- 換目標超過 0.05 秒後速度準了，球要真的在靠近、而且 seconds 秒內會到才按 (實測 2026-12-20：
+					-- 對手把慢球 (速度 20) 停在離我 12 格處飄了 1.2 秒，以前每 0.1 秒按一次，第一下就按空被鎖，
+					-- 球突然加速到 543 時早已被鎖死，死了)
 					local function within(seconds)
-						return reach <= cfg.Range
-							or (settled and closing > 1 and closing >= speed * 0.5 and reach / closing <= seconds)
+						if reach <= cfg.Range then
+							if not settled then return true end
+							return closing > 1 and reach / closing <= seconds
+						end
+						return settled and closing > 1 and closing >= speed * 0.5 and reach / closing <= seconds
 					end
 					-- 提早 0.25 秒跳出輸入框，到該按的時候才來得及
 					if within(lead + 0.25) then leaveTyping() end
@@ -61199,6 +61206,16 @@ return function(window)
 	local lastDir
 	local function keepAway()
 		if not (cfg.Keep or cfg.Approach) then lastDir = nil return end
+		-- 有球目標是我的時候不自己走：走動會改變你的速度和位置，球的「靠近速度」要扣掉你自己的速度才準，
+		-- 邊走邊算容易誤判 (使用者懷疑漏打和走位有關，2026-12-20)。球打完再走
+		for _, folderName in ipairs({ "Balls", "TrainingBalls" }) do
+			local ballFolder = workspace:FindFirstChild(folderName)
+			if ballFolder then
+				for _, ball in ipairs(ballFolder:GetChildren()) do
+					if ball:GetAttribute("target") == LP.Name then lastDir = nil return end
+				end
+			end
+		end
 		local character = LP.Character
 		local root = character and character:FindFirstChild("HumanoidRootPart")
 		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -61481,10 +61498,31 @@ return function(window)
 			end
 		end)
 	end
+	-- 遊戲的劍控制器自己記一份「角色拿的是哪把劍」(CharacterSword)，待機/格擋動畫和握劍位置都照它選。
+	-- 本機強制換劍只換了模型和屬性，控制器還以為你拿原本的劍，所以動畫是別把劍的 (使用者：劍拿在手上的位置不對、
+	-- 動作有時不出現，2026-12-20 實測：Cat Paw 的待機動畫長度 0 變成 1.65 秒，AnimationCollection Single 變 CatPaw)。
+	-- 換完劍就叫控制器 SetSword 同步，遊戲之後又把它改回去的話下一輪再同步
+	local controller
+	local function syncController(name)
+		if not name then return end
+		if not controller then
+			pcall(function()
+				for _, v in ipairs(getgc(true)) do
+					if type(v) == "table" and rawget(v, "CharacterSword") ~= nil and rawget(v, "UpdateSwordFor") ~= nil then controller = v break end
+				end
+			end)
+		end
+		if controller and controller.CharacterSword ~= name then
+			pcall(function() controller:SetSword(name) end)
+		end
+	end
 	local function step()
 		local character = LP.Character
 		if busy or os.clock() < nextTry or not (api and character and character:FindFirstChild("Torso")) then return end
 		local current = character:GetAttribute("CurrentlyEquippedSword")
+		if cfg.On and picked and current == picked and #character:QueryDescendants(">Model[$_equippedSword]") > 0 then
+			syncController(picked)
+		end
 		-- 補裝第二次 (只補一次：secondAt 用完就清掉)
 		if cfg.On and picked and secondFor == character and secondAt > 0 and os.clock() >= secondAt then
 			secondAt = 0
@@ -61501,6 +61539,7 @@ return function(window)
 			end
 		elseif applied and original then
 			applied = nil
+			syncController(original)
 			equip(character, original)
 		end
 	end
