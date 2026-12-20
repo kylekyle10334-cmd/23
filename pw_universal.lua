@@ -60718,7 +60718,7 @@ return function(window)
 
 	-- 選單只留 提前時間 和 貼身距離；其他選項改成內建，值用使用者實戰覺得穩的那組 (2026-12-20)
 	-- Ping/Spike/Predict/Anticipate 內建關閉 (程式還在，只是不開)
-	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 390, Range = 18, Ping = true, Spike = false, Retry = 100, Clash = true, StopTyping = false, Predict = false, Anticipate = false, Rearm = true, RearmRange = 150, Keep = false, KeepRange = 25, Approach = false, ApproachRange = 12, Curve = false, CurveAngle = 45, EmptyHop = false, EmptySeconds = 20 }
+	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 390, Range = 18, Ping = true, Spike = false, Retry = 100, Clash = true, StopTyping = false, Predict = false, Anticipate = false, Rearm = true, RearmRange = 150, RearmSpeed = 700, Keep = false, KeepRange = 25, Approach = false, ApproachRange = 12, Curve = false, CurveAngle = 45, EmptyHop = false, EmptySeconds = 20 }
 	local aliveName = "Alive"
 	local pre = setmetatable({}, { __mode = "k" }) -- [球] = 這一趟已經預先按過的時間
 	local connections = {}
@@ -60732,6 +60732,7 @@ return function(window)
 	local lastPressAt = 0
 	local lastOpenAt = -10 -- 上一次看到格擋打開 (Parrying 變 true) 的時間
 	local wasParrying, holdUntil = false, 0 -- 格擋窗口沒彈到東西就收掉時，先等成功通知 (通知比窗口晚約 0.1 秒到)
+	local lastApproachSpeed = 0 -- 最近一顆衝我來的球的相對速度 (補按只在球夠快時才做)
 	local lastSuccess = -10 -- 上一次彈開成功的時間：兩顆球一起來時，彈開後馬上要補按第二顆
 	local returnGaps = {} -- 最近幾次「彈開成功 → 球又打回我」隔多久：判斷對手是不是貼身連彈
 	local returnAt = -100 -- 最近一次記下間隔的時間
@@ -60979,6 +60980,7 @@ return function(window)
 					-- 算相對速度：自己往球衝的話，碰到的時間會提早
 					local relative = velocity - root.AssemblyLinearVelocity
 					local speed = relative.Magnitude
+					lastApproachSpeed = speed
 					local closing = distance > 0.1 and relative:Dot(offset.Unit) or 0
 					if not mine[ball] then
 						mine[ball] = true
@@ -61161,7 +61163,9 @@ return function(window)
 				local quick = quickRally(now)
 				-- (2026-12-20 曾加過「對手身體要在 25 格內才補按」，實測錯的：人機身體在 126 到 198 格外，
 				--  球卻在離我 20 到 37 格的地方被它打回來，那個條件把補按整個擋掉，連彈時死了。已拿掉，只看返球間隔)
-				if cfg.Rearm and quick and nearest and nearestDistance <= cfg.RearmRange then
+				-- 球速不夠快就不補按 (實測 2026-12-20 晚：球速 120 到 200、整圈 0.13 秒連彈 5 趟後對手突然放慢，
+					-- 補按的窗口落空被鎖，死了。球速 600 以上的連彈才是來不及反應的)。門檻在選單可調，0 = 不看球速
+				if cfg.Rearm and quick and nearest and nearestDistance <= cfg.RearmRange and lastApproachSpeed >= cfg.RearmSpeed then
 					-- 實測 2026-12-20 第二輪：貼身慢球 (球速 23 到 77、離我 2 到 12 格) 對手 0.04 到 0.06 秒就彈回來，
 					-- 整輪只有 0.13 秒，補按晚 20 毫秒就差一點。遊戲自己的成功處理多半比這裡先跑 (鎖已解開)，
 					-- 所以第一下馬上按 (沒解開的話被丟掉，沒有影響)，後面再補幾下
@@ -61544,7 +61548,7 @@ return function(window)
 		M.conns[#M.conns + 1] = LP.OnTeleport:Connect(function() pcall(M.flush) end)
 	end
 
-	local parry = page:CreateSection({Name = "自動格擋", Size = 150, Side = "Left"})
+	local parry = page:CreateSection({Name = "自動格擋", Size = 190, Side = "Left"})
 	parry:CreateToggle({Name = "啟用自動格擋", State = cfg.On, Callback = function(v) cfg.On = v end})
 	parry:CreateKeybind({Name = "遊戲的格擋鍵", State = { "KeyCode", "F" }, Mode = "Toggle", Callback = function(value)
 		if value and value[1] == "KeyCode" then cfg.Key = Enum.KeyCode[value[2]] end
@@ -61554,6 +61558,7 @@ return function(window)
 	end
 	slider("提前時間 (毫秒)", "Lead", 100, 650, 10)
 	slider("貼身距離 (格)", "Range", 0, 40, 1)
+	slider("補按最低球速", "RearmSpeed", 0, 1500, 50)
 	-- 其他選項 (網路延遲、延遲飆高、球停住、重按間隔、對拼連按、預判返彈、打字時格擋) 已改成內建，不放在選單
 
 	local server = page:CreateSection({Name = "伺服器", Size = 110, Side = "Left"})
@@ -63411,6 +63416,7 @@ local EN = {
 	["延遲飆高時再提早"] = "Press earlier on lag spikes",
 	["紀錄"] = "Recording",
 	["記錄對戰"] = "Record matches (saves bb_seg files)",
+	["補按最低球速"] = "Re-arm min ball speed",
 }
 -- 原本就是英文的字，中文模式要翻回來
 local ZH = { ["Menu key"] = "選單按鍵", ["Color"] = "顏色", ["Input"] = "色碼", ["Animation"] = "動畫", ["None"] = "無", ["Rainbow"] = "彩虹", ["Speed"] = "速度", ["Mode"] = "模式", ["Toggle"] = "切換", ["Key: None"] = "按鍵：無", ["Key: ..."] = "按鍵：…", ["Search"] = "搜尋", ["Clear Search"] = "清除搜尋", ["Loading catalog"] = "讀取中", ["No items available"] = "沒有項目", ["This catalog does not have any items yet."] = "這個分類目前沒有東西。", ["No matches"] = "找不到", ["Try a different search."] = "換個關鍵字試試。" }
