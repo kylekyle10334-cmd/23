@@ -60726,6 +60726,16 @@ return function(window)
 	local clash = setmetatable({}, { __mode = "k" }) -- [球] = 對拼中，這一輪開始連按的時間
 	local nextSpam = 0
 	local lastSuccess = -10 -- 上一次彈開成功的時間：兩顆球一起來時，彈開後馬上要補按第二顆
+	local returnGaps = {} -- 最近幾次「彈開成功 → 球又打回我」隔多久：判斷對手是不是貼身連彈
+	local returnAt = -100 -- 最近一次記下間隔的時間
+	local flipDist = setmetatable({}, { __mode = "k" }) -- [球] = 球換成打我的那一刻離我多遠
+	-- 對手是不是在連彈：最近 3 次回球間隔的中位數 < 0.45 秒，而且最近一次回球是 3 秒內 (來回還在進行)
+	local function quickRally(now)
+		if #returnGaps == 0 or now - returnAt > 3 then return false end
+		local sorted = table.clone(returnGaps)
+		table.sort(sorted)
+		return sorted[math.ceil(#sorted / 2)] < 0.45
+	end
 	-- 提前太多按下去，格擋的判定時間過了球才到；延遲突然飆高時也不超過這個
 	local MAX_LEAD = 0.65
 
@@ -60808,9 +60818,15 @@ return function(window)
 
 	-- 打字中按鍵會被當成打字。球快到時先跳出輸入框，要隔一下下遊戲才收得到按鍵
 	local releasedAt = 0
+	-- 游標還停在這個選單自己的輸入框 (例如改皮的搜尋框) 時，遊戲收不到 F，球到了也不打 (實測 2026-12-20 就這樣死了一次)。
+	-- 選單自己的輸入框一律放開；聊天這類別人的輸入框仍照「打字時也格擋」的設定
+	local function inMenu(box)
+		local gui = window.ScreenGui
+		return gui ~= nil and box:IsDescendantOf(gui)
+	end
 	local function leaveTyping()
 		local box = UIS:GetFocusedTextBox()
-		if box and cfg.StopTyping then
+		if box and (cfg.StopTyping or inMenu(box)) then
 			box:ReleaseFocus(false)
 			releasedAt = os.clock()
 		end
@@ -60921,6 +60937,13 @@ return function(window)
 					local closing = distance > 0.1 and relative:Dot(offset.Unit) or 0
 					if not mine[ball] then
 						mine[ball] = true
+						flipDist[ball] = distance
+						-- 記下這次球隔多久回來 (只算 3 秒內回來的，才是同一輪來回)
+						if now - lastSuccess < 3 then
+							returnGaps[#returnGaps + 1] = now - lastSuccess
+							returnAt = now
+							if #returnGaps > 3 then table.remove(returnGaps, 1) end
+						end
 						-- 預先按過了：當成這一趟的第一次按，之後要等重按間隔才再按
 						if pre[ball] then fired[ball], pre[ball] = pre[ball], nil end
 						-- 對手剛把球彈回來：記下球現在的位置當作它的彈球點
@@ -60932,6 +60955,11 @@ return function(window)
 					end
 					local extra = (cfg.Ping and LP:GetNetworkPing() or 0) + (cfg.Spike and spike or 0)
 					local lead = math.min(cfg.Lead / 1000 + extra, MAX_LEAD)
+					-- 對手在連彈時晚一點按：按下去的格擋只撐約 0.5 秒，鎖 1.3 秒，球 0.3 秒內又回來時，
+					-- 按得早 (球到前 0.39 秒) 格擋球一打到就剩 0.1 秒；按得晚 (0.2 秒) 還剩 0.3 秒，同一下就接得住下一次
+					-- (實測 2026-12-20：連彈時第三次回球離我 6 格，格擋剛收、鎖還在，4 下全被丟掉死了)
+					-- 只對剛在近處換成打我的球 (45 格內)：遠處來的球 (實測 2026-12-20 離我 81 格、球速 82) 晚按會死
+					if quickRally(now) and (flipDist[ball] or math.huge) <= 45 then lead = math.min(lead, 0.2 + extra) end
 					-- 彎曲球：大部分速度不是朝我來的話先不按，等它轉過來
 					-- 球停住時改用推算的距離
 					local reach = distance
@@ -60978,7 +61006,8 @@ return function(window)
 		-- 關著自動格擋時也照收，一打開就知道平常的延遲
 		samplePing()
 		-- 沒開「打字時也格擋」的話，打字中一律不按
-		if not cfg.On or (UIS:GetFocusedTextBox() and not cfg.StopTyping) then return end
+		local typing = UIS:GetFocusedTextBox()
+		if not cfg.On or (typing and not cfg.StopTyping and not inMenu(typing)) then return end
 		local character = LP.Character
 		local root = character and character:FindFirstChild("HumanoidRootPart")
 		if not root then return end
@@ -61026,7 +61055,11 @@ return function(window)
 				-- 實測 2026-12-20：7 次死亡有 6 次是貼身來回連彈 2 到 8 輪後的某一輪。
 				-- 所以成功後馬上再按一次先把格擋開著 (成功才會解開遊戲自己的按鍵鎖，所以隔 0.02 秒)，
 				-- 沒送出去的話 0.06、0.10 秒再試；已經送出去的話後面幾下被遊戲丟掉，沒有影響
-				if cfg.Rearm and nearest and nearestDistance <= cfg.RearmRange then
+				-- 補按會用掉遊戲的按鍵鎖 (按下後 0.5 到 1.5 秒內再按都被丟掉)。
+				-- 實測 2026-12-20 對真人：成功後補按，球 0.85 秒後才回來，格擋已經收了 (只撐 0.667 秒) 鎖還在，
+				-- 第一、二下被丟掉、第三四下太晚，死了。所以只有對手確實連彈 (最近回球的中位數 < 0.45 秒) 才補按
+				local quick = quickRally(now)
+				if cfg.Rearm and quick and nearest and nearestDistance <= cfg.RearmRange then
 					-- 實測 2026-12-20 第二輪：貼身慢球 (球速 23 到 77、離我 2 到 12 格) 對手 0.04 到 0.06 秒就彈回來，
 					-- 整輪只有 0.13 秒，補按晚 20 毫秒就差一點。遊戲自己的成功處理多半比這裡先跑 (鎖已解開)，
 					-- 所以第一下馬上按 (沒解開的話被丟掉，沒有影響)，後面再補幾下
@@ -61171,18 +61204,30 @@ return function(window)
 
 	---- 套用 ----
 	local busy, nextTry = false, 0
+	-- 死掉重生後第一次裝上去，劍的動畫有機率沒接上 (使用者實測：重新裝備就正常)，
+	-- 所以每個新角色在第一次裝上後 2 秒再強制裝一次
+	local secondFor, secondAt = nil, 0
 	local function equip(character, name)
 		busy = true
 		task.spawn(function()
 			local ok, err = pcall(api.ForceEquipSwordTo, api, character, name)
 			if not ok then warn("[PW] 換劍失敗：" .. tostring(err)) end
 			busy, nextTry = false, os.clock() + 1
+			if ok and name == picked and secondFor ~= character then
+				secondFor, secondAt = character, os.clock() + 2
+			end
 		end)
 	end
 	local function step()
 		local character = LP.Character
 		if busy or os.clock() < nextTry or not (api and character and character:FindFirstChild("Torso")) then return end
 		local current = character:GetAttribute("CurrentlyEquippedSword")
+		-- 補裝第二次 (只補一次：secondAt 用完就清掉)
+		if cfg.On and picked and secondFor == character and secondAt > 0 and os.clock() >= secondAt then
+			secondAt = 0
+			equip(character, picked)
+			return
+		end
 		if cfg.On and picked then
 			-- 重生或進場時遊戲會裝回原本的劍，不一樣就再換一次
 			if current ~= picked or LP:GetAttribute("CurrentlyEquippedSword") ~= picked
