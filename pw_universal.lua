@@ -61403,6 +61403,15 @@ return function(window)
 	-- 把每一趟球、每次按鍵、成功通知、死亡、遊戲按鍵鎖的變化記下來，每 30 秒存成 workspace 裡的 bb_seg_<場次>_<序號>.json，
 	-- 換伺服器、被踢、閃退之後前面的段都還在。拿來查「為什麼沒打」，平常不用開
 	local recorder = { M = nil }
+	-- build.py 換成這個檔案內容的雜湊，紀錄裡才知道是哪一版打的
+	local VERSION = "bc6986ea"
+	-- 兩種延遲 (毫秒)：GetNetworkPing 很平滑，Data Ping 看得出突然飆高
+	local function pings()
+		local ok, data = pcall(function()
+			return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+		end)
+		return math.floor(LP:GetNetworkPing() * 1000), ok and math.floor(data) or -1
+	end
 	function recorder.stop()
 		local M = recorder.M
 		if not M then return end
@@ -61421,7 +61430,11 @@ return function(window)
 		M.chunk, M.savedEvents, M.savedTrips = 0, 0, 0
 		local cur = {}
 		local function T() return os.clock() - M.t0 end
-		local function note(kind) M.events[#M.events + 1] = { t = T(), k = kind } end
+		local function note(kind)
+			local e = { t = T(), k = kind }
+			if kind == "death" or kind == "success" or kind:sub(1, 1) == "F" then e.ping, e.dping = pings() end
+			M.events[#M.events + 1] = e
+		end
 		local function finish(ball, why)
 			local tr = cur[ball]
 			if not tr then return end
@@ -61495,12 +61508,16 @@ return function(window)
 							local tr = cur[ball]
 							if isMine and not tr then
 								tr = { t = T(), presses = {}, rows = {}, minD = math.huge, from = tostring(ball:GetAttribute("from")) }
+								tr.ping, tr.dping = pings()
+								tr.dpingMax = tr.dping
 								cur[ball] = tr
 							elseif not isMine and tr then
 								finish(ball, "retarget")
 								tr = nil
 							end
 							if tr then
+								local _, dp = pings()
+								tr.dpingMax = math.max(tr.dpingMax, dp)
 								local mover = ball:FindFirstChild("zoomies")
 								local v = mover and mover:IsA("LinearVelocity") and mover.VectorVelocity or ball.AssemblyLinearVelocity
 								local off = root.Position - ball.Position
@@ -61521,7 +61538,8 @@ return function(window)
 		local function trimTrip(tr)
 			local keepRows = tr.death or not tr.success
 			return { t = tr.t, dur = tr.dur, why = tr.why, from = tr.from, presses = tr.presses, success = tr.success, death = tr.death,
-				minD = tr.minD, minT = tr.minT, minSpeed = tr.minSpeed, rows = keepRows and tr.rows or nil }
+				minD = tr.minD, minT = tr.minT, minSpeed = tr.minSpeed, rows = keepRows and tr.rows or nil,
+				ping = tr.ping, dping = tr.dping, dpingMax = tr.dpingMax }
 		end
 		function M.flush()
 			local ev, trs = {}, {}
@@ -61530,7 +61548,7 @@ return function(window)
 			if #ev == 0 and #trs == 0 then return end
 			M.chunk += 1
 			local ok = pcall(writefile, string.format("bb_seg_%s_%04d.json", M.sid, M.chunk), HttpService:JSONEncode({
-				sid = M.sid, chunk = M.chunk, place = game.PlaceId, job = game.JobId, wall0 = M.wall0, t0 = M.t0,
+				sid = M.sid, ver = VERSION, chunk = M.chunk, place = game.PlaceId, job = game.JobId, wall0 = M.wall0, t0 = M.t0,
 				players = #Players:GetPlayers(), clock = os.clock(), events = ev, trips = trs }))
 			if ok then
 				M.savedEvents, M.savedTrips = #M.events, #M.trips
