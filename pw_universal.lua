@@ -60831,6 +60831,8 @@ return function(window)
 	local curveNow = false
 	local curveSaved = nil -- 轉之前的鏡頭方向，畫面前照這個轉回去
 	local curveSign = 1
+	local lastCurve = nil -- 最後一次曲線按鍵 (給對戰紀錄比對球實際往哪飛)
+	local function headingOf(v) return math.deg(math.atan2(-v.X, -v.Z)) end
 	local curveStep = "PW_BladeCurve"
 	-- 左右繞世界的垂直軸轉 (鏡頭往下看時轉 180 度，高度才不會跟著翻掉)；
 	-- up 大於 0 就改成仰角 up (從水平往上算)，0 是照你鏡頭原本的高低
@@ -60865,6 +60867,7 @@ return function(window)
 		local camera = workspace.CurrentCamera
 		if camera and cfg.Curve and not curveSaved then
 			curveSaved = camera.CFrame.Rotation
+			lastCurve = { t = os.clock(), yaw = cfg.CurveAngle * curveSign, up = cfg.CurveHeight, heading = headingOf(camera.CFrame.LookVector) }
 			camera.CFrame = curveAim(camera.CFrame, math.rad(cfg.CurveAngle) * curveSign, math.rad(cfg.CurveHeight))
 		end
 		sendKey(key)
@@ -61045,14 +61048,22 @@ return function(window)
 					-- 等 0.05 秒穩定再算就來不及 (實測 2026-12-20 死亡：球速 1666，換目標後 0.07 秒才按，
 					-- 按下去的封包比球晚到；前面成功的幾趟都是 0 到 0.03 秒內按的)
 					local rushing = not settled and speed >= 900 and reach / speed <= 0.12
+					-- 慢球：球離你中心還有約 16 格就打中了，用「到中心」算時間會晚一步
+					-- (實測 2026-12-21：球速 31 的球在 15.9 格打中，提前 0.51 秒要到 15.8 格才按，整趟沒按；
+					--  更早的紀錄也有兩次同樣的死法)。球速 100 以下、直直朝你來的球：先扣掉 16 格，
+					-- 預計剩 0.3 秒才打中時按 (格擋開著約 0.5 秒，按在中間，前後都留餘地)
+					-- within-begin
+					local slow = settled and closing > 1 and closing < 100 and closing >= speed * 0.8
 					local function within(seconds)
 						if rushing then return true end
+						if slow then return math.max(reach - 16, 0) / closing <= math.min(seconds, 0.3 + extra) end
 						if reach <= cfg.Range then
 							if not settled then return true end
 							return closing > 1 and reach / closing <= seconds
 						end
 						return settled and closing > 1 and closing >= speed * 0.5 and reach / closing <= seconds
 					end
+					-- within-end
 					-- 提早 0.25 秒跳出輸入框，到該按的時候才來得及
 					if within(lead + 0.25) then leaveTyping() end
 					-- 這一輪已經彈開就不要再按：球的目標比通知晚一點才換，
@@ -61423,7 +61434,7 @@ return function(window)
 	-- 換伺服器、被踢、閃退之後前面的段都還在。拿來查「為什麼沒打」，平常不用開
 	local recorder = { M = nil }
 	-- build.py 換成這個檔案內容的雜湊，紀錄裡才知道是哪一版打的
-	local VERSION = "10a21915"
+	local VERSION = "6a8a1be9"
 	-- 兩種延遲 (毫秒)：GetNetworkPing 很平滑，Data Ping 看得出突然飆高
 	local function pings()
 		local ok, data = pcall(function()
@@ -61447,6 +61458,7 @@ return function(window)
 		M.sid = tostring(os.time()) .. "_" .. tostring(game.PlaceId)
 		M.wall0 = os.time()
 		M.chunk, M.savedEvents, M.savedTrips = 0, 0, 0
+		M.launches = {}
 		local cur = {}
 		local function T() return os.clock() - M.t0 end
 		local function note(kind)
@@ -61459,6 +61471,7 @@ return function(window)
 			if not tr then return end
 			cur[ball] = nil
 			tr.why, tr.dur = why, T() - tr.t
+			if why == "retarget" then M.lastBall, M.lastBallAt = ball, os.clock() end
 			M.trips[#M.trips + 1] = tr
 		end
 		local function stateOf(c)
@@ -61468,6 +61481,39 @@ return function(window)
 				if v ~= nil and v ~= false then a[#a + 1] = k .. "=" .. tostring(v) end
 			end
 			return table.concat(a, ",")
+		end
+		-- 彈開成功後追那顆球 0.6 秒：side 是相對你鏡頭的左右角 (0 正前方、180 正後方、正數是左邊)，
+		-- up 是仰角；vside/vup 看球當下的速度，side/up 看球實際移動了多少；aim 是新目標在哪個方向
+		local function wrap(a) return math.floor((a + 180) % 360 - 180 + 0.5) end
+		local function upOf(v) return math.floor(math.deg(math.asin(math.clamp(v.Unit.Y, -1, 1))) + 0.5) end
+		local function launch(ball)
+			local camera = workspace.CurrentCamera
+			if not camera then return end
+			local curve = lastCurve and os.clock() - lastCurve.t < 1 and lastCurve or nil
+			local heading = curve and curve.heading or headingOf(camera.CFrame.LookVector)
+			local L = { t = T(), curve = curve and { yaw = curve.yaw, up = curve.up } or false, samples = {} }
+			local from, start, left = ball.Position, os.clock(), false
+			task.spawn(function()
+				for _, at in ipairs({ 0.05, 0.1, 0.2, 0.35, 0.6 }) do
+					task.wait(math.max(at - (os.clock() - start), 0))
+					if not M.alive or not ball.Parent then break end
+					local target = tostring(ball:GetAttribute("target"))
+					if target ~= LP.Name then left = true
+					elseif left then L.back = math.floor((os.clock() - start) * 1000) / 1000 break end
+					local mover = ball:FindFirstChild("zoomies")
+					local v = mover and mover:IsA("LinearVelocity") and mover.VectorVelocity or ball.AssemblyLinearVelocity
+					local moved = ball.Position - from
+					local s = { t = math.floor((os.clock() - start) * 1000) / 1000, speed = math.floor(v.Magnitude), dist = math.floor(moved.Magnitude * 10) / 10 }
+					if v.Magnitude > 1 then s.vside, s.vup = wrap(headingOf(v) - heading), upOf(v) end
+					if moved.Magnitude > 1 then s.side, s.up = wrap(headingOf(moved) - heading), upOf(moved) end
+					local alive = workspace:FindFirstChild("Alive")
+					local who = alive and left and alive:FindFirstChild(target)
+					local whoRoot = who and who:FindFirstChild("HumanoidRootPart")
+					if whoRoot then s.aim = wrap(headingOf(whoRoot.Position - ball.Position) - heading) end
+					L.samples[#L.samples + 1] = s
+				end
+				M.launches[#M.launches + 1] = L
+			end)
 		end
 		M.conns[#M.conns + 1] = UIS.InputBegan:Connect(function(i, gp)
 			if i.KeyCode == Enum.KeyCode.F then
@@ -61482,6 +61528,8 @@ return function(window)
 			M.conns[#M.conns + 1] = s.OnClientEvent:Connect(function()
 				for _, tr in pairs(cur) do tr.success = tr.success or (T() - tr.t) end
 				note("success")
+				local ball = next(cur) or (M.lastBall and os.clock() - M.lastBallAt < 0.3 and M.lastBall)
+				if ball and ball.Parent then launch(ball) end
 			end)
 		end)
 		local function hookChar(c)
@@ -61564,16 +61612,20 @@ return function(window)
 			local ev, trs = {}, {}
 			for i = M.savedEvents + 1, #M.events do ev[#ev + 1] = M.events[i] end
 			for i = M.savedTrips + 1, #M.trips do trs[#trs + 1] = trimTrip(M.trips[i]) end
-			if #ev == 0 and #trs == 0 then return end
+			local ls = M.launches
+			if #ev == 0 and #trs == 0 and #ls == 0 then return end
+			M.launches = {}
 			M.chunk += 1
 			local ok = pcall(writefile, string.format("bb_seg_%s_%04d.json", M.sid, M.chunk), HttpService:JSONEncode({
 				sid = M.sid, ver = VERSION, chunk = M.chunk, place = game.PlaceId, job = game.JobId, wall0 = M.wall0, t0 = M.t0,
-				players = #Players:GetPlayers(), clock = os.clock(), events = ev, trips = trs }))
+				players = #Players:GetPlayers(), clock = os.clock(), events = ev, trips = trs, launches = ls }))
 			if ok then
 				M.savedEvents, M.savedTrips = #M.events, #M.trips
 				-- 存過的舊資料從記憶體丟掉，開很久也不會越長越大
 				if #M.trips > 800 and M.savedTrips >= 400 then for _ = 1, 400 do table.remove(M.trips, 1) end M.savedTrips -= 400 end
 				if #M.events > 6000 and M.savedEvents >= 3000 then for _ = 1, 3000 do table.remove(M.events, 1) end M.savedEvents -= 3000 end
+			else
+				for _, L in ipairs(ls) do M.launches[#M.launches + 1] = L end
 			end
 		end
 		task.spawn(function()
@@ -61607,12 +61659,12 @@ return function(window)
 	skill:CreateToggle({Name = "衝刺無冷卻", State = cfg.DashNoCooldown, Callback = function(v) cfg.DashNoCooldown = v end})
 	local move = page:CreateSection({Name = "走位", Size = 190, Side = "Right"})
 	move:CreateToggle({Name = "自動拉開距離", State = cfg.Keep, Callback = function(v) cfg.Keep = v end})
-	move:CreateSlider({Name = "拉開距離 (格)", Min = 8, Max = 60, State = cfg.KeepRange, Decimals = 1, Callback = function(v) cfg.KeepRange = v end})
+	move:CreateSlider({Name = "拉開距離 (格)", Min = 8, Max = 300, State = cfg.KeepRange, Decimals = 1, Callback = function(v) cfg.KeepRange = v end})
 	skill:CreateToggle({Name = "曲線球", State = cfg.Curve, Callback = function(v) cfg.Curve = v end})
 	skill:CreateSlider({Name = "曲線角度 (度)", Min = 0, Max = 180, State = cfg.CurveAngle, Decimals = 1, Callback = function(v) cfg.CurveAngle = v end})
 	skill:CreateSlider({Name = "曲線高度 (度)", Min = 0, Max = 85, State = cfg.CurveHeight, Decimals = 1, Callback = function(v) cfg.CurveHeight = v end})
 	move:CreateToggle({Name = "自動走向最近的人", State = cfg.Approach, Callback = function(v) cfg.Approach = v end})
-	move:CreateSlider({Name = "走近到 (格)", Min = 4, Max = 60, State = cfg.ApproachRange, Decimals = 1, Callback = function(v) cfg.ApproachRange = v end})
+	move:CreateSlider({Name = "走近到 (格)", Min = 4, Max = 300, State = cfg.ApproachRange, Decimals = 1, Callback = function(v) cfg.ApproachRange = v end})
 
 	return function()
 		cfg.On, cfg.DashNoCooldown, cfg.Keep, cfg.Approach, cfg.Curve, cfg.EmptyHop = false, false, false, false, false, false
