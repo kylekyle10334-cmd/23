@@ -61055,12 +61055,16 @@ return function(window)
 					-- 慢球：球離你中心還有約 16 格就打中了，用「到中心」算時間會晚一步
 					-- (實測 2026-12-21：球速 31 的球在 15.9 格打中，提前 0.51 秒要到 15.8 格才按，整趟沒按；
 					--  更早的紀錄也有兩次同樣的死法)。球速 100 以下、直直朝你來的球：先扣掉 16 格，
-					-- 預計剩 0.3 秒才打中時按 (格擋開著約 0.5 秒，按在中間，前後都留餘地)
+					-- 扣掉的格數見下面，剩 0.3 秒時按 (格擋開著約 0.5 秒，按在中間，前後都留餘地)
 					-- within-begin
-					local slow = settled and closing > 1 and closing < 100 and closing >= speed * 0.8
+					-- 2026-12-21 晚：球速 27 的球在畫面上 23 格就打中，扣 16 格太晚，改扣 20 格。
+					-- 「直直朝你來」要看球自己的方向：用相對速度的話，你橫著走 (自動拉開) 就不算慢球，也會太晚
+					local aimed = distance > 0.1 and velocity.Magnitude > 1
+						and velocity:Dot(offset.Unit) >= velocity.Magnitude * 0.8
+					local slow = settled and closing > 1 and closing < 100 and aimed
 					local function within(seconds)
 						if rushing then return true end
-						if slow then return math.max(reach - 16, 0) / closing <= math.min(seconds, 0.3 + extra) end
+						if slow then return math.max(reach - 20, 0) / closing <= math.min(seconds, 0.3 + extra) end
 						if reach <= cfg.Range then
 							if not settled then return true end
 							return closing > 1 and reach / closing <= seconds
@@ -61446,7 +61450,7 @@ return function(window)
 	-- 換伺服器、被踢、閃退之後前面的段都還在。拿來查「為什麼沒打」，平常不用開
 	local recorder = { M = nil }
 	-- build.py 換成這個檔案內容的雜湊，紀錄裡才知道是哪一版打的
-	local VERSION = "4dcd97bd"
+	local VERSION = "db7da77f"
 	-- 兩種延遲 (毫秒)：GetNetworkPing 很平滑，Data Ping 看得出突然飆高
 	local function pings()
 		local ok, data = pcall(function()
