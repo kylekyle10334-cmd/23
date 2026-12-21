@@ -61052,6 +61052,9 @@ return function(window)
 					-- 轉向我時 closing 就大於 0，只晚 1、2 幀
 					local rushing = not settled and speed >= 900 and reach / speed <= 0.12
 						and (reach <= 40 or closing > 0)
+					-- 球速不到 900 但已經很近、正朝我飛、0.12 秒內就到的也不等 (實測 2026-12-21 21:43 死亡：
+					-- 球速 418 在三十幾格換成鎖我，等進到貼身距離 20 格才按，晚了 0.037 秒)
+					rushing = rushing or (not settled and reach <= 45 and closing > speed * 0.7 and reach / closing <= 0.12)
 					-- 慢球：球離你中心還有約 16 格就打中了，用「到中心」算時間會晚一步
 					-- (實測 2026-12-21：球速 31 的球在 15.9 格打中，提前 0.51 秒要到 15.8 格才按，整趟沒按；
 					--  更早的紀錄也有兩次同樣的死法)。球速 100 以下、直直朝你來的球：先扣掉 16 格，
@@ -61450,7 +61453,7 @@ return function(window)
 	-- 換伺服器、被踢、閃退之後前面的段都還在。拿來查「為什麼沒打」，平常不用開
 	local recorder = { M = nil }
 	-- build.py 換成這個檔案內容的雜湊，紀錄裡才知道是哪一版打的
-	local VERSION = "db7da77f"
+	local VERSION = "a90b1f2b"
 	-- 兩種延遲 (毫秒)：GetNetworkPing 很平滑，Data Ping 看得出突然飆高
 	local function pings()
 		local ok, data = pcall(function()
