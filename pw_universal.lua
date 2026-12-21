@@ -61213,7 +61213,11 @@ return function(window)
 				--  球卻在離我 20 到 37 格的地方被它打回來，那個條件把補按整個擋掉，連彈時死了。已拿掉，只看返球間隔)
 				-- 球速不夠快就不補按 (實測 2026-12-20 晚：球速 120 到 200、整圈 0.13 秒連彈 5 趟後對手突然放慢，
 					-- 補按的窗口落空被鎖，死了。球速 600 以上的連彈才是來不及反應的)。門檻在選單可調，0 = 不看球速
-				if cfg.Rearm and quick and nearest and nearestDistance <= cfg.RearmRange and lastApproachSpeed >= cfg.RearmSpeed then
+				-- 貼身對拼 (最近兩整圈都不到 0.25 秒) 不看球速：球回來比網路往返還快，等看到再按來不及
+				-- (實測 2026-12-21：40 分鐘 16 次死亡都是這種，球速 100 到 400，被「補按最低球速 650」擋掉沒補按)
+				local pointBlank = #cycleGaps >= 2 and cycleGaps[#cycleGaps] < 0.25 and cycleGaps[#cycleGaps - 1] < 0.25
+				if cfg.Rearm and quick and nearest and nearestDistance <= cfg.RearmRange
+					and (lastApproachSpeed >= cfg.RearmSpeed or pointBlank) then
 					-- 實測 2026-12-20 第二輪：貼身慢球 (球速 23 到 77、離我 2 到 12 格) 對手 0.04 到 0.06 秒就彈回來，
 					-- 整輪只有 0.13 秒，補按晚 20 毫秒就差一點。遊戲自己的成功處理多半比這裡先跑 (鎖已解開)，
 					-- 所以第一下馬上按 (沒解開的話被丟掉，沒有影響)，後面再補幾下
@@ -61453,7 +61457,7 @@ return function(window)
 	-- 換伺服器、被踢、閃退之後前面的段都還在。拿來查「為什麼沒打」，平常不用開
 	local recorder = { M = nil }
 	-- build.py 換成這個檔案內容的雜湊，紀錄裡才知道是哪一版打的
-	local VERSION = "a90b1f2b"
+	local VERSION = "50a3bb0b"
 	-- 兩種延遲 (毫秒)：GetNetworkPing 很平滑，Data Ping 看得出突然飆高
 	local function pings()
 		local ok, data = pcall(function()
