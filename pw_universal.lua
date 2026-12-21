@@ -60718,7 +60718,7 @@ return function(window)
 
 	-- 選單只留 提前時間 和 貼身距離；其他選項改成內建，值用使用者實戰覺得穩的那組 (2026-12-20)
 	-- Ping/Spike/Predict/Anticipate 內建關閉 (程式還在，只是不開)
-	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 390, Range = 18, Ping = true, Spike = false, Retry = 100, Clash = true, StopTyping = false, Predict = false, Anticipate = false, Rearm = true, RearmRange = 150, RearmSpeed = 700, Keep = false, KeepRange = 25, Approach = false, ApproachRange = 12, Curve = false, CurveAngle = 45, EmptyHop = false, EmptySeconds = 20 }
+	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 390, Range = 18, Ping = true, Spike = false, Retry = 100, Clash = true, StopTyping = false, Predict = false, Anticipate = false, Rearm = true, RearmRange = 150, RearmSpeed = 700, Keep = false, KeepRange = 25, Approach = false, ApproachRange = 12, Curve = false, CurveAngle = 45, CurveHeight = 0, EmptyHop = false, EmptySeconds = 20 }
 	local aliveName = "Alive"
 	local pre = setmetatable({}, { __mode = "k" }) -- [球] = 這一趟已經預先按過的時間
 	local connections = {}
@@ -60829,37 +60829,55 @@ return function(window)
 	-- 下一幀遊戲讀鏡頭時已經是轉過的，然後在 RenderStepped 最前面 (鏡頭程式和畫面之前) 轉回來，畫面從頭到尾沒變
 	-- (2026-12-20 用 F13 測 10 次：遊戲每次讀到轉了 60 度，畫面那一刻都是 0 度)
 	local curveNow = false
-	local curveApplied = 0
+	local curveSaved = nil -- 轉之前的鏡頭方向，畫面前照這個轉回去
 	local curveSign = 1
 	local curveStep = "PW_BladeCurve"
+	-- 左右繞世界的垂直軸轉 (鏡頭往下看時轉 180 度，高度才不會跟著翻掉)；
+	-- up 大於 0 就改成仰角 up (從水平往上算)，0 是照你鏡頭原本的高低
+	-- curve-begin
+	local function curveAim(cf, yaw, up)
+		local look = cf.LookVector
+		local heading = math.atan2(-look.X, -look.Z) + yaw
+		local pitch = up > 0 and up or math.asin(math.clamp(look.Y, -1, 1))
+		return CFrame.new(cf.Position) * CFrame.fromEulerAnglesYXZ(pitch, heading, 0)
+	end
+	-- curve-end
+	local function sendKey(key)
+		-- 鍵本來就按著（你自己按住，或放開沒送到）時再按一次遊戲收不到，先放開
+		if UIS:IsKeyDown(key) then VIM:SendKeyEvent(false, key, false, game) end
+		VIM:SendKeyEvent(true, key, false, game)
+		task.delay(0.03, function() VIM:SendKeyEvent(false, key, false, game) end)
+	end
 	pcall(function() RunService:UnbindFromRenderStep(curveStep) end)
 	RunService:BindToRenderStep(curveStep, Enum.RenderPriority.First.Value, function()
-		if curveApplied ~= 0 then
+		if curveSaved then
 			local camera = workspace.CurrentCamera
-			if camera then camera.CFrame = camera.CFrame * CFrame.Angles(0, -curveApplied, 0) end
-			curveApplied = 0
+			if camera then camera.CFrame = CFrame.new(camera.CFrame.Position) * curveSaved end
+			curveSaved = nil
 		end
 	end)
+	-- 曲線球的按鍵也在這裡送：先轉鏡頭再按，不管是一幀裡哪個時間點決定要按的，遊戲讀到按鍵時鏡頭都已經轉好
+	-- (實測 2026-12-21：以前在 press() 裡直接送，Heartbeat 之後才決定的按鍵 (延後的補按) 讀到的是沒轉的鏡頭)
 	connections[#connections + 1] = RunService.Heartbeat:Connect(function()
-		if not curveNow then return end
+		local key = curveNow
+		if not key then return end
 		curveNow = false
 		local camera = workspace.CurrentCamera
-		if camera and cfg.Curve and curveApplied == 0 then
-			curveApplied = math.rad(cfg.CurveAngle) * curveSign
-			camera.CFrame = camera.CFrame * CFrame.Angles(0, curveApplied, 0)
+		if camera and cfg.Curve and not curveSaved then
+			curveSaved = camera.CFrame.Rotation
+			camera.CFrame = curveAim(camera.CFrame, math.rad(cfg.CurveAngle) * curveSign, math.rad(cfg.CurveHeight))
 		end
+		sendKey(key)
 	end)
 
 	local function press()
 		local key = cfg.Key
 		if cfg.Curve then
-			curveNow = true
+			curveNow = key
 			curveSign = math.random(2) == 1 and 1 or -1
+		else
+			sendKey(key)
 		end
-		-- 鍵本來就按著（你自己按住，或放開沒送到）時再按一次遊戲收不到，先放開
-		if UIS:IsKeyDown(key) then VIM:SendKeyEvent(false, key, false, game) end
-		VIM:SendKeyEvent(true, key, false, game)
-		task.delay(0.03, function() VIM:SendKeyEvent(false, key, false, game) end)
 	end
 
 	-- 打字中按鍵會被當成打字。球快到時先跳出輸入框，要隔一下下遊戲才收得到按鍵
@@ -61220,13 +61238,14 @@ return function(window)
 	local lastDir
 	local function keepAway()
 		if not (cfg.Keep or cfg.Approach) then lastDir = nil return end
-		-- 有球目標是我的時候不自己走：走動會改變你的速度和位置，球的「靠近速度」要扣掉你自己的速度才準，
-		-- 邊走邊算容易誤判 (使用者懷疑漏打和走位有關，2026-12-20)。球打完再走
+		-- 被球鎖定時：「拉開距離」照走 (使用者 2026-12-21 要求)；「走向最近的人」還是停下來。
+		-- 格擋的時間是用扣掉自己速度的相對速度算的，邊走邊打有沒有比較容易漏，看對戰紀錄
+		local targeted = false
 		for _, folderName in ipairs({ "Balls", "TrainingBalls" }) do
 			local ballFolder = workspace:FindFirstChild(folderName)
 			if ballFolder then
 				for _, ball in ipairs(ballFolder:GetChildren()) do
-					if ball:GetAttribute("target") == LP.Name then lastDir = nil return end
+					if ball:GetAttribute("target") == LP.Name then targeted = true end
 				end
 			end
 		end
@@ -61257,7 +61276,7 @@ return function(window)
 		if cfg.Keep and close then
 			want = Vector3.new(pushX, 0, pushZ)
 			want = want.Magnitude > 0.01 and want.Unit or Vector3.new(1, 0, 0)
-		elseif cfg.Approach then
+		elseif cfg.Approach and not targeted then
 			-- 走向最近的人，到 ApproachRange 格內就停。拉開距離開著而且有人太近時，拉開優先
 			local nearestPos, nearestDist
 			for _, other in ipairs(alive:GetChildren()) do
@@ -61404,7 +61423,7 @@ return function(window)
 	-- 換伺服器、被踢、閃退之後前面的段都還在。拿來查「為什麼沒打」，平常不用開
 	local recorder = { M = nil }
 	-- build.py 換成這個檔案內容的雜湊，紀錄裡才知道是哪一版打的
-	local VERSION = "bc6986ea"
+	local VERSION = "10a21915"
 	-- 兩種延遲 (毫秒)：GetNetworkPing 很平滑，Data Ping 看得出突然飆高
 	local function pings()
 		local ok, data = pcall(function()
@@ -61584,13 +61603,14 @@ return function(window)
 	server:CreateSlider({Name = "沒人幾秒後換", Min = 5, Max = 120, State = cfg.EmptySeconds, Decimals = 1, Callback = function(v) cfg.EmptySeconds = v end})
 	local rec = page:CreateSection({Name = "紀錄", Size = 70, Side = "Left"})
 	rec:CreateToggle({Name = "記錄對戰", State = false, Callback = function(v) if v then recorder.start() else recorder.stop() end end})
-	local skill = page:CreateSection({Name = "技能", Size = 150, Side = "Right"})
+	local skill = page:CreateSection({Name = "技能", Size = 200, Side = "Right"})
 	skill:CreateToggle({Name = "衝刺無冷卻", State = cfg.DashNoCooldown, Callback = function(v) cfg.DashNoCooldown = v end})
 	local move = page:CreateSection({Name = "走位", Size = 190, Side = "Right"})
 	move:CreateToggle({Name = "自動拉開距離", State = cfg.Keep, Callback = function(v) cfg.Keep = v end})
 	move:CreateSlider({Name = "拉開距離 (格)", Min = 8, Max = 60, State = cfg.KeepRange, Decimals = 1, Callback = function(v) cfg.KeepRange = v end})
 	skill:CreateToggle({Name = "曲線球", State = cfg.Curve, Callback = function(v) cfg.Curve = v end})
-	skill:CreateSlider({Name = "曲線角度 (度)", Min = 5, Max = 90, State = cfg.CurveAngle, Decimals = 1, Callback = function(v) cfg.CurveAngle = v end})
+	skill:CreateSlider({Name = "曲線角度 (度)", Min = 0, Max = 180, State = cfg.CurveAngle, Decimals = 1, Callback = function(v) cfg.CurveAngle = v end})
+	skill:CreateSlider({Name = "曲線高度 (度)", Min = 0, Max = 85, State = cfg.CurveHeight, Decimals = 1, Callback = function(v) cfg.CurveHeight = v end})
 	move:CreateToggle({Name = "自動走向最近的人", State = cfg.Approach, Callback = function(v) cfg.Approach = v end})
 	move:CreateSlider({Name = "走近到 (格)", Min = 4, Max = 60, State = cfg.ApproachRange, Decimals = 1, Callback = function(v) cfg.ApproachRange = v end})
 
@@ -63416,6 +63436,7 @@ local EN = {
 	["沒人幾秒後換"] = "Hop after empty for (s)",
 	["曲線球"] = "Curve ball",
 	["曲線角度 (度)"] = "Curve angle (deg)",
+	["曲線高度 (度)"] = "Curve height (deg)",
 	["自動拉開距離"] = "Auto keep distance",
 	["拉開距離 (格)"] = "Keep-away distance (studs)",
 	["自動走向最近的人"] = "Auto walk to nearest player",
