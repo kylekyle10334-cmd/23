@@ -60730,6 +60730,7 @@ return function(window)
 	local clash = setmetatable({}, { __mode = "k" }) -- [球] = 對拼中，這一輪開始連按的時間
 	local nextSpam = 0
 	local lastPressAt = 0
+	local sentAt = -10 -- 上一次真的送出按鍵的時間
 	local lastOpenAt = -10 -- 上一次看到格擋打開 (Parrying 變 true) 的時間
 	local wasParrying, holdUntil = false, 0 -- 格擋窗口沒彈到東西就收掉時，先等成功通知 (通知比窗口晚約 0.1 秒到)
 	local lastApproachSpeed = 0 -- 最近一顆衝我來的球的相對速度 (補按只在球夠快時才做)
@@ -60874,6 +60875,7 @@ return function(window)
 	end)
 
 	local function press()
+		sentAt = os.clock()
 		local key = cfg.Key
 		if cfg.Curve then
 			curveNow = key
@@ -61081,6 +61083,12 @@ return function(window)
 					-- 光看屬性會誤以為窗口收了又按一下，那下在球已經彈開後才到 = 空按被鎖 1.3 秒 (兩次死亡都是這樣)。
 					-- 所以格擋打開後 0.35 秒內不再按，除非中間已經收到成功通知 (下面 ParrySuccess 會歸零)
 					if now - lastPressAt < gap or now < holdUntil or now - lastOpenAt < 0.35 then
+						continue
+					end
+					-- 按出去後 0.5 秒 (格擋開著的時間) 內還沒收到成功就不補按。成功通知最晚比按鍵慢 0.13 秒以上，
+					-- 球晚到時更久；這期間多按的那下會在球彈開後才生效 = 空揮，之後被鎖，下一球怎麼按都沒用
+					-- (實測 2026-12-21 18:02 和 18:11 兩次死亡都是這樣)。收到成功通知就立刻解除
+					if sentAt > lastSuccess and now - sentAt < 0.5 then
 						continue
 					end
 					local spam = cfg.Clash and clash[ball] and now - clash[ball] < 0.35 and now >= nextSpam
@@ -61434,7 +61442,7 @@ return function(window)
 	-- 換伺服器、被踢、閃退之後前面的段都還在。拿來查「為什麼沒打」，平常不用開
 	local recorder = { M = nil }
 	-- build.py 換成這個檔案內容的雜湊，紀錄裡才知道是哪一版打的
-	local VERSION = "6a8a1be9"
+	local VERSION = "3f38faf9"
 	-- 兩種延遲 (毫秒)：GetNetworkPing 很平滑，Data Ping 看得出突然飆高
 	local function pings()
 		local ok, data = pcall(function()
