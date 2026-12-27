@@ -609,7 +609,8 @@ function pages:CreateSection(Properties)
 		Side = (Properties.side or Properties.Side or "Left"),
 		Content = {},
 		Window = self.Window,
-		Page = self
+		Page = self,
+		Key = Properties.Key
 	}
 	--
 	do
@@ -2818,6 +2819,27 @@ function sections:CreateTextbox(Properties)
 	return Content
 end
 
+-- 說明文字：自動換行、自動變高
+function sections:CreateLabel(Properties)
+	local Content = { Name = Properties.Name, State = Properties.Text or "" }
+	local frame = row(self, 16)
+	frame.AutomaticSize = Enum.AutomaticSize.Y
+	local label = smallText("TextLabel", frame, 41, 1, -61, 14)
+	label.BackgroundTransparency = 1
+	label.TextColor3 = Color3.fromRGB(150, 150, 150)
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.TextYAlignment = Enum.TextYAlignment.Top
+	label.TextWrapped = true
+	label.AutomaticSize = Enum.AutomaticSize.Y
+	label.Text = Content.State
+	function Content:Set(text)
+		if text == Content.State then return end
+		Content.State = text
+		label.Text = text
+	end
+	return Content
+end
+
 -- Confirm = true 時要連按兩次
 function sections:CreateButton(Properties)
 	local name, callback = Properties.Name, Properties.Callback or function() end
@@ -2846,7 +2868,7 @@ for _, kind in ipairs({ "Toggle", "Slider", "Dropdown", "Colorpicker", "Textbox"
 	sections["Create" .. kind] = function(self, Properties)
 		local content = original(self, Properties)
 		if not Properties.NoSave then
-			local base = self.Name .. "/" .. kind .. "/" .. tostring(Properties.Name)
+			local base = (Properties.SaveKey or self.Key or self.Name) .. "/" .. kind .. "/" .. tostring(Properties.Name)
 			local key, n = base, 1
 			while library.Registry[key] do n += 1 key = base .. "#" .. n end
 			library.Registry[key] = { kind = kind, content = content }
@@ -56068,7 +56090,7 @@ return function(window)
 		Silent = false, SilentPart = 1, SilentFov = 120, ShowSilentFov = true, Chance = 100,
 		HookRay = true, HookFind = true, HookMouse = true, HookScreen = false, HookRemote = true,
 		LivePart = true, HookCached = true, HookShot = true, HookReach = true, HookGun = true, HookAim = true,
-		WallOrigin = false, WallShift = 10, WallRise = 30,
+		WallOrigin = false, WallShift = 10, WallRise = 30, Compat = false,
 		NoSpread = false, SpreadValues = true, SpreadRandom = true,
 		Trigger = false, TriggerWhen = 1, TriggerKey = false, TriggerHold = false, TriggerDelay = 80, TriggerInterval = 120,
 		TeamCheck = true, WallCheck = true, ForceField = true, Npc = true, MaxDistance = 1000, Priority = 1, Center = 1,
@@ -57085,9 +57107,9 @@ return function(window)
 		state.origin = camera.CFrame.Position
 		state.look = camera.CFrame.LookVector
 		state.root = root and root.Position
-		state.ray, state.find, state.hit, state.screen, state.remote, state.chance = cfg.HookRay, cfg.HookFind, cfg.HookMouse, cfg.HookScreen, cfg.HookRemote, cfg.Chance
+		state.ray, state.find, state.hit, state.screen, state.remote, state.chance = cfg.HookRay, cfg.HookFind, cfg.HookMouse, cfg.HookScreen, cfg.HookRemote and not cfg.Compat, cfg.Chance
 		state.live, state.cached, state.shot = cfg.LivePart, cfg.HookCached, cfg.HookShot
-		state.reach = cfg.HookReach
+		state.reach = cfg.HookReach and not cfg.Compat
 		if cfg.Silent and cfg.HookGun and not state.gunModule then installGunHook() end
 		state.gunHooked = cfg.HookGun and state.gunModule ~= nil
 		if cfg.Silent and cfg.HookAim and not state.aimModule then installAimHook() end
@@ -57162,11 +57184,14 @@ return function(window)
 	local spread = page:CreateSection({Name = "無擴散", Size = 150, Side = "Right"})
 	local filter = page:CreateSection({Name = "目標篩選", Size = 130, Side = "Left"})
 	local look = page:CreateSection({Name = "範圍圈與標記", Size = 130, Side = "Right"})
-	local function toggle(section, name, key, after)
-		section:CreateToggle({Name = name, State = cfg[key], Callback = function(v) cfg[key] = v if after then after(v) end end})
+	local expert = page:CreateSection({Name = "靜默進階（看不懂就別動）", Size = 196, Side = "Right"})
+	-- saved：搬過位置的開關，用原本那一區的名字存檔，舊設定才讀得到
+	local function toggle(section, name, key, after, saved)
+		section:CreateToggle({Name = name, SaveKey = saved, State = cfg[key], Callback = function(v) cfg[key] = v if after then after(v) end end})
 	end
-	local function slider(section, name, key, min, max, step)
-		section:CreateSlider({Name = name, Min = min, Max = max, State = cfg[key], Decimals = step or 1, Callback = function(v) cfg[key] = v end})
+	local function hint(section, text) section:CreateLabel({Name = text, Text = text}) end
+	local function slider(section, name, key, min, max, step, saved)
+		section:CreateSlider({Name = name, SaveKey = saved, Min = min, Max = max, State = cfg[key], Decimals = step or 1, Callback = function(v) cfg[key] = v end})
 	end
 	local function picker(section, name, key)
 		section:CreateColorpicker({Name = name, State = cfg[key], Callback = function(v) cfg[key] = v end})
@@ -57200,22 +57225,18 @@ return function(window)
 	dropdown(silent, "靜默部位", "SilentPart", { "頭", "身體", "最靠近準星" })
 	slider(silent, "靜默範圍 (像素)", "SilentFov", 10, 800, 5)
 	slider(silent, "命中機率 (%)", "Chance", 1, 100)
-	toggle(silent, "改射線 Raycast", "HookRay")
-	toggle(silent, "改舊式射線 FindPartOnRay", "HookFind")
-	toggle(silent, "改滑鼠位置 Mouse.Hit", "HookMouse")
-	toggle(silent, "改畫面射線 ScreenPointToRay", "HookScreen")
-	toggle(silent, "改封包方向 FireServer", "HookRemote")
-	toggle(silent, "改暫存射線 (Arsenal 式)", "HookCached", function(on)
-		if on and cfg.Silent and canHook then installHook() end
-	end)
-	toggle(silent, "改命中封包 (Strike Force 式)", "HookShot")
-	toggle(silent, "改開槍函式 (Flick 式)", "HookGun")
-	toggle(silent, "改開槍鏡頭方向 (Aero 式)", "HookAim")
-	toggle(silent, "開槍當下重抓位置 (移動靶)", "LivePart")
-	toggle(silent, "分段子彈拉到目標 (飛行子彈)", "HookReach")
-	toggle(silent, "穿牆改起點 (要關隔牆不瞄)", "WallOrigin")
-	slider(silent, "起點最遠偏移 (格)", "WallShift", 2, 40)
-	slider(silent, "起點往上最高 (格)", "WallRise", 0, 100)
+	hint(silent, "畫面不會動，子彈會自己打向範圍圈裡的人。方法全部自動開好，不用選。")
+
+	-- 其他方法（cfg 裡的 Hook…、LivePart）都固定開著、不放在選單：有對應的東西才會動作，全開不會打架
+	-- 相容模式每個遊戲分開記，不然在一個遊戲打開，別的遊戲也會跟著變弱
+	toggle(expert, "相容模式（遊戲怪怪的才開）", "Compat", nil, "靜默瞄準 " .. tostring(game.GameId))
+	hint(expert, "技能方向歪掉、東西亂飛才開。只影響現在這個遊戲，開了可能比較打不中。")
+	toggle(expert, "改畫面射線 ScreenPointToRay", "HookScreen", nil, "靜默瞄準")
+	hint(expert, "打不中時可以試。點地板、蓋東西的位置可能會歪掉。")
+	toggle(expert, "穿牆改起點 (要關隔牆不瞄)", "WallOrigin", nil, "靜默瞄準")
+	hint(expert, "會改子彈從哪裡射出，比較容易被抓到。")
+	slider(expert, "起點最遠偏移 (格)", "WallShift", 2, 40, nil, "靜默瞄準")
+	slider(expert, "起點往上最高 (格)", "WallRise", 0, 100, nil, "靜默瞄準")
 
 	toggle(spread, "啟用無擴散", "NoSpread", function(on)
 		if not on or not cfg.SpreadRandom then return end
@@ -73102,6 +73123,12 @@ local EN = {
 	["第一海、第三海"] = "Sea 1, sea 3",
 	["第一海、第二海、第三海"] = "All seas",
 	["第二海、第三海"] = "Sea 2, sea 3",
+	["靜默進階（看不懂就別動）"] = "Silent aim advanced (leave as is if unsure)",
+	["畫面不會動，子彈會自己打向範圍圈裡的人。方法全部自動開好，不用選。"] = "Your camera stays still and shots go to whoever is in the circle. All methods are on automatically.",
+	["相容模式（遊戲怪怪的才開）"] = "Compatibility mode (only if the game acts odd)",
+	["技能方向歪掉、東西亂飛才開。只影響現在這個遊戲，開了可能比較打不中。"] = "Use if skills or objects go the wrong way. This game only; it may hit less.",
+	["打不中時可以試。點地板、蓋東西的位置可能會歪掉。"] = "Try this if shots miss. Clicking the ground or building may be off.",
+	["會改子彈從哪裡射出，比較容易被抓到。"] = "Changes where shots start, easier to detect.",
 }
 -- 原本就是英文的字，中文模式要翻回來
 local ZH = { ["Menu key"] = "選單按鍵", ["Color"] = "顏色", ["Input"] = "色碼", ["Animation"] = "動畫", ["None"] = "無", ["Rainbow"] = "彩虹", ["Speed"] = "速度", ["Mode"] = "模式", ["Toggle"] = "切換", ["Key: None"] = "按鍵：無", ["Key: ..."] = "按鍵：…", ["Search"] = "搜尋", ["Clear Search"] = "清除搜尋", ["Loading catalog"] = "讀取中", ["No items available"] = "沒有項目", ["This catalog does not have any items yet."] = "這個分類目前沒有東西。", ["No matches"] = "找不到", ["Try a different search."] = "換個關鍵字試試。" }
