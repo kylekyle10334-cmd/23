@@ -55943,6 +55943,49 @@ return {
 }
 end)()[game.GameId]
 if PW_GAME then print("[PW] 偵測到遊戲：" .. PW_GAME.name) end
+if PW_GAME and PW_GAME.add then window.TabIcon = (function()
+-- 分頁圖標：Tabler Icons（MIT 授權）轉成白色透明 PNG，顏色由選單自己上
+-- 第一次用到才寫進 workspace\pw_icons，用 getcustomasset 顯示；做不到就回傳空字串，只留文字
+local PICTURES = {
+	["swords"] = "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAQAAABIkb+zAAAD/UlEQVR42u1c0XWkMAz0pgO34BZICXsl0AIt7JXAlbAt0AItuAVSglOC7yOXl11WwtJIbHLvYb7yAmMPljxj4eRUw//dXsJB4CBwEDgIHAScCfQhhxKq8FrCGCLUdwqzop8ScjgTKA93nqu+LTXVoLxSLUBP5zXOI3CuFaIQVcOPdYH6yWukF2JisXCYVPdPcD/NEMLbKH7/o6GXZghZWi8afm/qY4V2qo9Tgrf38BreGvd0IZvWzdPqR1cCIbyF1/C+8fsYFnDRZQi8CB7grz/qZJ6J4f/e7KPVmjmwHc+zKpkn4u6p0YM5iZH1nE7mi2RdfzaBUDtCUQuhzJTCF4H87U6AXhZnkXHoBOhPIEALUwQD7VsIUMmc4FT/FgLrd5wb8zOLbceTCNxH+a037Y3e9WkEQk0111pLHW+G15Frj2b38EQCHyTuk7dINiU/iUB7c3RRYnwjAcQ4/CACmHHYgcAADR81Dutr8NiRjU4Vh06Nc0W2lAspO9FcceiVg4+kfi9tApO58jM7zGJiyi5Tm0BkCk5FGAI24/CZQUVafdKwl4RB71D0urBFLSIKNPHXDgW7cYhMCLMKoi8+8QltNw6JLWyy+o0UoLiEthqHjs2+jZeAQVIUrMZhwCrf6KRmZ+NwVQeskACf0MnNOPBLxrX9NF5NTk7GgV+0RS4MjdDsZBzORtkMmDreJpbFOKgky0og1Pgv1W4TCzcOasmyE/joNrkYB0CybAQ6IiZx4wBJFk7gc524lxTcOAyOH2tFOlDI94saB1iyUAITGSKYcTBJFkYgklGOGQejZKFeiEo1xDiYJQsNIdnRg25/yUIJSA5l9A6SFetY53rVEvI4VzI6SNZXfihDyn40ZnaRrIxmhfV0z7ZxkErWgCe2lcCWdZCXBaa97fRWCNEUdJJ1wZdXjyR+pKCVLHpTJKLgs4yW1Q5ZL1mJkcfOrsSyo3lfFFDJ4igkCwEOlOvKtsuCKGCA3G8W4y4LoICCyU99ljujMdSlljqzQ1JTwN+FjMK9ZF0E6amkYAFpU7iXrLNwhVFRsAFsU7g2Pj25UJBW+bkp5CkMgs+HegoR+8hXlElHPzGppIpGbn7kiy7Dp5/SGgYaPW4f/o7keVzuIHbeOMQaQ14d1X4PvwisGGbwIDhzbjS7JDAXs3LPQ9+Z2zngtYRyFsKCT7xITxErkpg14ScfIdN5pOiI72IldJ1nZ3wHM6eZ/i0fieKb7XQb/nNXMDXKjSi+eUMj29THusd21X1LWYy1TTP+HiUVPwoC/L2KWh4URPh4F17DN+KjXXgO34SPdeE9fAN+AI6DTdj3xH3wT8q/e4sb+wOPpsY/Hf8Y4yBwEDgIHAQs7S+nDU3HzRpJGQAAAABJRU5ErkJggg==",
+	["map-2"] = "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAQAAABIkb+zAAADaElEQVR42u2c7ZGjMAyG3+xcA74SvCVwJdACLdACV0KuBK4EtoS0wJbglOCU4Ptx2dmAJX8HyIzFLxIj6wFbloWSk8FryxsqQAWoABWgAlSAClABfCLQPA+gh4KBgUL/FOMlRmjM0OiIb03eIc3FPMrFSIOChzTTg3ZtxLpFOeXfMhWCoPRPpQA440tBcPp1CQCf8bkQbv2ZAKHGp0L49WcAxBofCxGmPxEg1fhQiHD9CQC5xvsg4vRHApQynoOI1x8BEKJ8CviEg0jTHwgggw2xOwi7Nl2/F0BE3EWug3KTPhpAmDlqHPMdlHG70QBjpCdxd5C/8EUDqEg36OkgO/SIBohdiPwAecFfAQD3KhoGkB5+e/SfjL3DWco7rs790rr9ybO7UmX1+wFOng3fzu1rVqICVIAKUAEqQAWoABWgAlQAXm6Os5cAuDrOXgLgt+OMfEcWvsfdpj1Ma2ajjTazae1vt99SaojFmP75apPYM6aPD/DHcZYiRxvTscf2c6CuxEv5cTB7OnSQEJC44YYbrvjAx9HmAH0IczaaeTt/tmskwpO72wAMjPHfEP1xAcSq4oWTC/Uc9geQjlcqa1F2In5vNyowQ0at47+WIfXebvQSZT4gcTnSOjBwlXAOaTDs+4LjcfioRWT6Xz7xF1d8Amgg0ROIN7w/DKPMSSmt9uH1QdQL3YFwsLaMZbxQXs2cIK5syJYN0VLkAuTXzHUBd59/Cl0OQJmaufUAmp3h9swNoliAcjVza5N68sl83emew40BSC3eGMlQTDHjfyYNba01ORIgr3xGE9OTm5aarBMVXP3oW9DqN0GRdcvf4o7aBSZPxu2Je+JSJWTCM4TaZw2hUkV8wjOJB+ckHtIncZkyysnrRpXTjap0N1qikFURfsheyM6strPVts0BCC8lHu+PuwnaCsWEEkgFiC3mFo72Y5C7bYjd8pgGMBX+dYYge2lXWTztdgi2Wr2J8dzYXgRqVgBBzBVb6bSR8a4a1d6BN/sLX9UmxlO9Pd7lkclLCH/pcXO/L+OTjf/yVTonrcKpbfhk3m4Ic1hia48jJLk107f0GAD+9OIUntzd75gcWyK8AgDnOAfXNccCoEK8zn3F0QCWsY9mwrtDA8CI+yI2hrhyOzeKg/wAOnDXfKp/DlMB8uQfSrjchMjYMN0AAAAASUVORK5CYII=",
+	["crown"] = "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAQAAABIkb+zAAADAUlEQVR42u2b0XXiMBBFhz3bgLcEU4IogZSQLcEtOC2kBKcEWgglWCXgEkQJ2o8kB2JLmjcWwngzwx9gj6/8njQazMbTuuMXKYACKIACKIACKIACKIACKIACKMD/CWCoWi+AoRP15OhQFMKXetXe+a9wvi6VpxxA76+jL5WnlIRaMiM5tWUSbYr0hWo6Bd7d0rAWEx8E7z4gwFg+RWV0ewmF5ZMro5oocmTA2Xv/7r13vvNV9uwzjjmzUeXfP4+tkWm0uUrnvBEmaz0XrfCMJr2eTA84jRI2omRISAalGR3b8QDT6DLk0wffQ8/XTY51PIALKreaKR8TvCstVIqE3AQAhE3Iu6GOXmgIjKuN9sGBDNw95LZ9xbNYPshnsqmgk81CuBvSo1yLZHRIXEHDAxhmHq9E8sEAOeUnZrDQCKQj5AZEIsh3Ysq/BLQf6NmZ/HnG6M67S6xzsNk35QZc3ynQKqn8hAeR1S/tBskME/tuDdz1SFUwvyD4cEMrKhXCixqv/ITtw4nchBxNwa2yLXweN1GCw/fE48r7TFuyUN1u6TX5+St8ni17VYkd2TjJns60ozcg8d8bfIPojXZ0nuzrLN4XaiK2bG5S67egVXuklMHM5oLbi/llcg8tk9DkEEsRP7iKpq8FXTu+UDGIheONLTvpKFwMHXbDi2C7PtBLVPnTjAkLx3ujHbMGNtmbdU7hHVYJo3vRntlsm8zmL18gNjIAw9eBvvKdd7F2B9QC+GggHIIlOuiw+OkdVCBUmY3zfWS3DVo41Z0eojb+vkbnNWyPV7ZNZRvkvVELAZT7dQdZhX8WQP2YACmD5bQE816whdM/MS0nItjCtBIAqwB3trEAIG2mZWwssDD3O/EyIhJYmFYBYBXgzjYWAXCGur+NRRb29JttMH0fj/7uj2QNeY8aWFo6rAIsHMfchz1c6cf2knGmP7mP2xwfefyRO2AWmHkuscv1AJGlp2jvoKx4jvTEe3Cj/6VUAAVQAAVQAAVQAAVQAAVQAAVQgB8K8A94HkTGK2V51wAAAABJRU5ErkJggg==",
+	["building-castle"] = "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAQAAABIkb+zAAACOElEQVR42u2b0ZHiMAyG/zDXgLeEbAm5EtICLdAClMCWAC1QAi0kJZASkhJ0D8vMzsQmthIRZ+d++Y2RFH9EMpJtCsHvlh0IQAACEIAABCAAAQhAAAIYAuzRoIdERo8GdVa7b/E0a9FInc3uOXyARuWwyWb3HH4IlaoQLLPZPaUQP6Z0UmSy4zJKABv5o4255JhdyY4hRIC350BMZGU7hhABcgMMM7UGQ++LALqZWp2h98mGZizzGp7azC4yHz0ApJZG+pdT6KUJTGO+XWQ+8X6gyJylwn6AAJlrIeEbIAABCEAA7gttqBZiCBFga/tCYdljjxIOJQYMGNDhhtubckTdkU0PJ+cXfVcvZ3Fqf29oKafGcaJp/IY4bBfAyT2pcb+r3sNqAKU8ks8aH1JaAVg19Q6N6ryxw9/ETayVmvq7+rj0vqXfgSMqtU2Fo8WjLULI4QHnfdriig4tgAolDgHEAZ8JYSTRM7TFSXwJpOkxsMD6ctnCKuQCE6uCmlVA0y0FWJ4D/hWYE9qgZotTgvXqpcQldp9k8i7MJf8bGCfndVL7GrHOsIw6L1A0Bxgu/zI61v+YXBod+tFS+rFsGbUHWFmfLSUBCEAAAhgDDLFiaVzPKu86GPvfBWrGJdIaaKisfz1AaHtkvvQJ2yXG/neBevE0+/v5SrguY+0/qe2YeTU+ua1Z4P/VI85q92fVjqeZf7+c/umVDihRRVuOAS06XNXJaeS/4H/qCUAAAhCAAAQgwH8M8A9Bbndb/CNdGwAAAABJRU5ErkJggg==",
+	["sailboat"] = "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAQAAABIkb+zAAADkUlEQVR42u2b7WGjMAyG32YDdwSv4I5AR6AjdIWskI6QGwFGCCPACM4IZgTdj0t7Cf7AJsLAHeJPk0bED/i1ZIm8ELZtB+wAO8AOsAP8iwAScrsACi00NNosEMR9SDL0bYYUYd6D/5QV3ZsmMS/AC3sqYSAeXjd435YGxOB1geOcAPx3wHXCdzTbBujxhuuWA5lAtfVIrHDe8hT6Yx+otw0AvKHbdjJXWYvsxgAkv5hzp9PsYS2vBmYIa4enl8cpSpDrACig0YJGBvQxc1hjyfuJip/3hwY6k23n5fcDj3m/CQCAWgdCuSyAtAYkAgCPd+vbWHZrUzXwaeWbfeDTV4cSuMLaRPLhFa2CUwgEOjruwWWpKVQGZrQPAHRxIByXARgOxdz9zw8gSDsQivwAtoBPUQAg5QAwJHMDnLwr0BiAa/IRtbkBTFCKYQD2sMYr4BgA5rDGK+A4ANawxivgOABQ4QCYWITkFXAsAGNY4xVwPABbWOMVcAoAU1jjFXAKAFNY4xVwGgBLWOMVcCoAQ1jjFbALYIp9zrGhKa3tx6/Zqkfn+LpFCsBwD1ZjPjvxAxTZrr/r254GENETqF9np364aa+9LSOeVtKVf1NfPIQbEfW56VbME8iqW95YjKC2zoQ5zgy1KQlFenVa8XdZ1lVex/680A4gcYaZ+SmZ9MOgdYU3WwMK7YovuNWesgF0rofFJlmHtzCAgFn1lO/xGtZAnzuX4Rdxt+rxduMA9aoB6vFVaN0qeB1O8YNDJsM+eoOXhQ57JH1MIKut3ZFY5GoLK3DVcZG4Ht0P57EyRp8H51rbrBKgcS3xhyitLzGJoiZQLMAS96CMW+APnoDdrA6gcecIh8iAobIDqMgA663ehwu5JV1I37buhjRdEtt0Y/4iqpAcrEqcvZ2Ao6fmYCI7LHH+Jq5ijUAHxTg6MdLZJL2v7suR0kysfxlXh7K/QN79fSJDhqqf94oni1Jp/ooqMmTo9DAm6QeQtxaS9lxFFVmu8v3w5Fl/eeuqXe7H5z69C0EmVNvMLP7ahfj3Azp4CpVYLJzbXw8BpHNNKEiQoMK7boSHMK+/fKyNpm9jenyhQwdAQeGYnC096/+9tfE8Rrn0FBmzytbA8iKd5L+mZXKS/5RAo54MVKz+9lXQI6E+/GBSdn93suU+iY5O1jL6+zo0CgXU7VfBV1zRoUmq2WXz31tMO8AOsAPsAP83wG9ECeFevmhU8QAAAABJRU5ErkJggg==",
+	["clipboard-list"] = "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAQAAABIkb+zAAACaUlEQVR42u2b0bniIBCFj3aAJbAlxBLSQraE3BJuC9bilkBKwBK0BFLC7MN9WK/EAGFivPudyZOGBH5hBg4yO8HPtj0IQAACEIAAbwRg0MPhigB5uAKucOhhlGsUvcvISYKkLMhJjF6tes1vMxr/D6J9N4BPKbX+nQA6WWKdRt07hcVcA7/wyV+4vUMU+lz85Km+8voeMAgVTx8wvrYH4jgfN/8Pjjhg93AdcMQQlQ3V84R6nHez73Da84R+nG9m39JozxP6cd4kelF5ntCP81oAmfPEPivOnwucylbc/W7nrNIZlOei+bXWie/trDGETPESwUkzMZCMNIXNTw/ILIB+4ne5b6CVGrMJwL4ewCeHiFvc/PS7XD1ASMb5pX0Q7n7/Z/NEqAfIGZV6y+nY49QB1hY0GwHoScrNACA2053dxNhfDJDWA48FdrOlW7RoYGGiZfGIETdcMEwsqpfXpw6gsc9TVB935ghAAAIQgAAEIMDGAC08AgI8upn78X9mHu0r/iNLLW+7hMrqClXZy/XAd9Hvk5sCkihfCFA/hGxi501vp45OPG23mU/T3+TfpRPnvbAVL0GC+Ccb4l/3450JP7k3sbGopyZmFCIAAQhAPUA9QD1APUA9QCemHqAeYBQiAAEI8L8AjNHp6TXNJGpXALCrAlh9gAvUz/wjP6PgUg8wRALRoVlhIBk0cJHIHFCdAGFx3dBHk0kq+4z1/rBZ84e0XshJQdmqD0Yc0wD7LM31exOAjyy9tlqiW631W6WgaNgKKSgl50Jrbf5caWUm3/NzofUum3euVD0RjqtRAhCAAAT4yfYXotlDUUUNtEcAAAAASUVORK5CYII=",
+	["robot"] = "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAQAAABIkb+zAAACxklEQVR42u2b25WbMBCGfzhpQC6BlIBLICU4JTglbAtuYVuQS4AScAlQApQweXBONjFB1xkdrzPjJy9epO+g+eciURE+t9VQAAV4WoAOIxYsGNEJjkJSnxP9aSepceQAxr8ARqlx5JZQ4/jGaBXJrc2HkVSFFOClAAzO6DFh2de3QL1eMKHHGaZcHDB0oYW4baELmRJxoBOY/AdEJw3wRtJ2lgQ4UQmLSjtiAlmLsZC0fMUsoUJvxbTxIpFKGCwF5f2AlfsJnDZ/ueKIA6rMzwFHDAGjZceB8cHVeta0uE+9e/gQj+rfsgK0m4jArkKUukoTPazidmLp/D7x/ppOK8ATAfj6QDJ9omChe7TYPpDvuu/+2XHAN4CvD+S7nghQF+sDCfWJ1Il/2+z4FnJdnTgXANTRSAstNO6U5u7riQCaC2kqoQChtm5KELAWNO7RBAB491waeYBbeu8moRN04wcYNslxj5ZhIRm06DcJ9sDf2GowFfTN4OZiHZHrDMWmP4TnSjHN3VLPYMVRprk743sRgB9Ruer/tcHxAltMIFCzacXyWE9N/GxSjxp06NCigcmOBCtWzLhhSFO5/LMSsXk8c11RM+cwxe9QZw1tGSLDBJsFkbgh0ZDdccXY2vpuNsWB01XIOrTEeP5335IgeCef/gSSIXgnnw8QDcE7eR6AKIiw4zU2Ip7yANwhDEckbtFHRdvYQOaO0t98xaU/Dljn9K/ZceDqLDdtbhww3nWau4TyZDkZ4MPJ8gHcImFyndh6FIIHYA/C5quQockpb3wAW4jJr0NhBzHuG3Tv/9RmXoA7xPuvjcCWr6BpMe+0+3ILimpHf0xYac9f0PAAaHtdARRAAT6JfWG/YyUsu7qEFEABFEABngtgRdwRgdjfiwPEnoXjPjtX/MVn5helOV5e8J2Vy/29yCafqpACKIACKMBrAPwErQVo6lLK/MMAAAAASUVORK5CYII=",
+	["shield"] = "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAQAAABIkb+zAAADuElEQVR42u1c7ZGjMAx10oFb8JZAC26BFrgSaMFXAimBlBBKICVACVCC7kd25xJsI/kLwx3KJDPJJKAnyZZlPecC7NhyZSeAE8AJ4ATwLwOQTCa+A6R7COgBAKAHke4u6dQvYYIfmaA8FgAODSylAX4UAAUMYJIhRSjFV78Cu0xQ7RsAhxYwaeOGUkzl67dhC6t+qOOB2Fr56CBiKK8clf8LQoWDCEtUFTwQFcuPfGCSB1Qhs5PfzyQoy1T5Lj8Z+Ccjr8kACqSPLhdCSSkYZ+LjlSI39uvtXcMq0q9GNrPx49VzLVRA6xnZtqVDGXS9FgqXEJIAATezDU3/4f6Sgg7g4a08Njm6T7jvw50MII3y4SCIAArnCw8ea5yKMI8Rgsh06drJrbVteJHWrbVTuNY0AC3hUj0okJFWNBwkKEKuAGhpeWBi/OP9/D0jvz/TyCvLfD4/s8QXngeEhjthRYsuVlBd9F2JQsuNY7Y9k5HNiHYEAM+s2z6dFmQoAL4rAE9Eu90DGMM9MGcFMId74HAAxLEA6Ils+cElKwDOpnV9rrsOINP9+dH6A4gJ9x5CqD5X92Gz8RhA/HECSCwiHIA4GoARW8BmBTDiAJ67AoAu7g8PwFQTLz/6ylaTCTZgWelKKCKK/dqfBkBmAyD9ACwDpswGoCRUh6TNDJllU6WkbPCYPbBEWu3E/iOVrXLXYpFnWAWViFYrHRo9iKrNA0jfYuYuTb6Htvu/NYCJ0t4Aa0V21xy67TiotKC9uzX5uGaBIav9J9tW/tVaid60tF5ltP9va20MLj7gm1ifa82nyX7n68pugO6DehP711oVcFvZmwAXH0BAP4zeNwO6/WF1X0j3AWNNcvs3BtLC7Eu7NPlAJbW/crM/zlYxMeDSLe1MFIcqlG7TG2wiErX0JkM7N5gvJIxd4hQATJ1iEYPwpGgt58CHqb2uYjG2+uQQWl8/+0dnTAitkf0iYnLmJJW74LFwMNM9ZGzSX20hffAoFH0CLyWctdhYuEIhdJsp1LPhsfriasUpGj0C0/WmD4QjGho61tIxHvHVzrBSZM5c40bsi83cbZOxFtutqMcK4Y0KS9is80bVluTvEiUDlovvY+S+cmv2eoHS9CZoQIKEBmWJBhzUil1++IjKeQCi8KCvxkqD0Y6g1N4nOGrYzRka5RE4fH+nmAZi2OzuFNP7dNkj803kU5WUIyjuzVHJSq1B17E76+I3bC+QrsMiv08Td6xjXSru1+X8X4kTwAngBHAC+K8B/AF6sFATTVKqkwAAAABJRU5ErkJggg==",
+	["gift"] = "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAQAAABIkb+zAAAC7UlEQVR42u2c27GcMAyG/82kAacEUoK3BFrglEBKSEpgSyAlkBLYEqAEKAFKUF6SmQy+yOKycE4k3oCV/UmyLXzZG+F9yycogAIogAIowAb5vOI3OXJYZDAwGDGiR49fq/UYZABmzHjiiadYC8mukibyyUQ12WQtluqgnlJWI8nLlgaKS02G1WKoZrQMAlMIAIqAzZYWLFZ5UKZlBUBB6VIHtdQCLcWeADbJbhxCLdIxpQVSGsBAUqk2Vp+IqNsLoKQ1Uu6uYyWA8YZPQwUZAlkqqQsUb/8JQb+0VFBGhjIqqPGGkdkOUHrU5ot3cm+QDX+KN4GnrpZJ3pR5ADd2c6+fmmBjbrwe9JWVC3q0ZIAuWWXjDSO7qaNttwMMCfb/e7WenqTzRH5YQ+4E2maApZhog+c73CGqIXPaG1M/Pp2eBZnhjDf2nbeoxnn/74GlSht9u8cj+vyBPvrcioHEjbhZNW6k9uuttBHzHlharEDOeOwRsX/coq7ufrsH8oSBbOmDkBimpCkymm/IhYZIKiFJm+tI3+NPJRLSuRuFm1OJDBbm5K/2GT1G/AwGU4CsoqtJJfFAx3SW50iPe9o4UF2y+oBF5d50PWDRXXge675sC64HyktPxJV8CNlLA2R8CE2nd5zxTvULB7C8cVtZ1Iv06PS6AiiAAijAzmtk82Ig22szBe00kLEe6C9t8P7DAbipRIbhwpnQHSPngRE/LgvwWFYfH/OTErgzE4TnWP/uu/3up1VudFRe/6LfaSqhAAqgAAqgAAqgAAqgAAqgAAqgAAqgAApwEMByRv7YiS4j3fQnB8jwyq0EOwD0zmacI6WSrlbwAE/n8FR7yIypgUXr7Fpkj2Xxc6PnLnh8dVcEpB4YVxxO20ueXPVTPHCeDzwLSuvGgTFhS/cR8o2vPpLPkX1/+TbLcu+TfLnwLNkW4TY3rzxLmXlOaBwhLWXptUppxKGjuHs32RkjeumR3Jv+r4QCKIACKMB/DfAbffw7+VCHS7MAAAAASUVORK5CYII=",
+}
+local ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local function decode(text)
+	local out, bits, count = {}, 0, 0
+	for i = 1, #text do
+		local value = string.find(ALPHABET, string.sub(text, i, i), 1, true)
+		if value then
+			bits, count = bits * 64 + value - 1, count + 6
+			if count >= 8 then
+				count -= 8
+				out[#out + 1] = string.char(bits // 2 ^ count)
+				bits %= 2 ^ count
+			end
+		end
+	end
+	return table.concat(out)
+end
+return function(name)
+	local picture = PICTURES[name]
+	if not (picture and getcustomasset and writefile and readfile and isfile) then return "" end
+	local ok, asset = pcall(function()
+		local path, data = "pw_icons/" .. name .. ".png", decode(picture)
+		if isfolder and makefolder and not isfolder("pw_icons") then makefolder("pw_icons") end
+		-- 檔案完整就不重寫，多開時才不會互搶
+		if not (isfile(path) and #readfile(path) == #data) then writefile(path, data) end
+		return getcustomasset(path)
+	end)
+	return ok and type(asset) == "string" and asset or ""
+end
+end)() end
 
 -- aim 分頁
 local port_aim = (function()
@@ -66478,7 +66521,7 @@ return import
 	runtime.StopControls = stopAll
 
 	---- 分頁：掛機 ----
-	local farm = window:CreatePage({ Label = "掛機", Icon = window.Style and "" or "rbxassetid://114280087699339" })
+	local farm = window:CreatePage({ Label = "掛機", Icon = window.TabIcon and window.TabIcon("robot") or "" })
 	local auto = farm:CreateSection({ Name = "一鍵掛機", Key = "APL kaitun", Size = 270, Side = "Left" })
 	local KEYS = { "story", "wbOn", "rushOn", "raidOn", "elem", "bestTeam", "teamPot", "bestPet", "level", "dupe",
 		"awaken", "medal", "gear", "gearUp", "gearBreak", "reforge", "gearSell", "summon", "freeSummon", "eggs",
@@ -66551,7 +66594,7 @@ return import
 	slider(rush, "元素連戰所需戰力 %", "elemPct", 30, 200, 125, 5)
 
 	---- 分頁：隊伍裝備 ----
-	local team = window:CreatePage({ Label = "隊伍裝備", Icon = window.Style and "" or "rbxassetid://101118444346965" })
+	local team = window:CreatePage({ Label = "隊伍裝備", Icon = window.TabIcon and window.TabIcon("shield") or "" })
 	local formation = team:CreateSection({ Name = "編隊", Key = "APL formation", Size = 200, Side = "Left" })
 	toggle(formation, "自動換最強隊伍", "bestTeam")
 	dropdown(formation, "隊伍類型", "teamMode", TEAM_ZH, TEAM, TEAM[1])
@@ -66590,7 +66633,7 @@ return import
 	slider(sell, "每種至少留幾件", "gearPerType", 0, 5, 0)
 
 	---- 分頁：召喚每日 ----
-	local daily = window:CreatePage({ Label = "召喚每日", Icon = window.Style and "" or "rbxassetid://128162112866809" })
+	local daily = window:CreatePage({ Label = "召喚每日", Icon = window.TabIcon and window.TabIcon("gift") or "" })
 	local summon = daily:CreateSection({ Name = "召喚英雄", Key = "APL summon", Size = 230, Side = "Left" })
 	toggle(summon, "自動免費召喚", "freeSummon")
 	toggle(summon, "自動召喚（花寶石）", "summon")
@@ -66756,6 +66799,8 @@ return function(window)
 		return (name:gsub("%s*%[?Lv%.?%s*%d+%]?.*$", ""))
 	end
 	local function livingRoot(model)
+		-- 監獄島的逃犯（EscapeKey）要先對話才打得動，別人專屬的怪（LocalEnemy）也打不動，都當作沒看到
+		if model:GetAttribute("EscapeKey") or (model:GetAttribute("LocalEnemy") or LP.Name) ~= LP.Name then return end
 		local humanoid = model:FindFirstChildOfClass("Humanoid")
 		local root = model:FindFirstChild("HumanoidRootPart")
 		-- 位置壞掉（NaN）或被彈到天邊的怪不能用，跟著牠會連自己都壞掉
@@ -67669,7 +67714,7 @@ return function(window)
 			local stat = stats and stats:FindFirstChild(name)
 			local value = stat and stat:FindFirstChild("Level")
 			if os.clock() - (statFull[name] or -60) >= 60 then
-				picks[#picks + 1] = { name = name, order = order, level = value and value.Value or 0, add = 0 }
+				picks[#picks + 1] = { name = name, order = order, value = value, level = value and value.Value or 0, add = 0 }
 			end
 		end
 		if #picks == 0 then return end
@@ -67684,8 +67729,13 @@ return function(window)
 			if pick.add > 0 then
 				local before = data.Points.Value
 				call("AddPoint", pick.name, pick.add)
-				task.wait(0.3)
-				if data.Points.Value >= before then statFull[pick.name] = os.clock() end
+				-- 看那一項的等級有沒有上升。不能看剩餘點數：練得快時剛點掉又補進新的，會誤判成點滿
+				local rose, since = false, os.clock()
+				while not rose and os.clock() - since < 1.5 do
+					task.wait(0.05)
+					if pick.value then rose = pick.value.Value > pick.level else rose = data.Points.Value < before end
+				end
+				if not rose then statFull[pick.name] = os.clock() end
 			end
 		end
 	end
@@ -67708,12 +67758,12 @@ return function(window)
 				pcall(awakening.RemoteFunction.InvokeServer, awakening.RemoteFunction, true)
 			end
 		end
-		if cfg.Stats then
-			local data = LP:FindFirstChild("Data")
-			local points = data and data:FindFirstChild("Points")
-			if points and points.Value > 0 then spendPoints(data, points.Value) end
-		end
 		if cfg.Store then storeFruits() end
+	end)
+	loop(0.2, function() -- 一有點數就點掉
+		local data = cfg.Stats and LP:FindFirstChild("Data")
+		local points = data and data:FindFirstChild("Points")
+		if points and points.Value > 0 then spendPoints(data, points.Value) end
 	end)
 	connect(LP.Idled, function()
 		if not cfg.AntiAfk then return end
@@ -67763,7 +67813,7 @@ return function(window)
 		end
 	end
 
-	local farm = window:CreatePage({ Label = "刷怪", Icon = window.Style and "" or "rbxassetid://114280087699339" })
+	local farm = window:CreatePage({ Label = "刷怪", Icon = window.TabIcon and window.TabIcon("swords") or "" })
 	local main = farm:CreateSection({ Name = "自動刷怪", Key = "BF farm", Size = 290, Side = "Left" })
 	main:CreateButton({ Name = "全部停止", Callback = function()
 		for _, key in ipairs(S.stoppable) do
@@ -67825,7 +67875,7 @@ return function(window)
 	slider(mastery, "怪血量低於 %", "MasteryHp", 5, 90)
 	toggle(mastery, "輪流練所有的劍到 600", "SwordAll")
 
-	local world = window:CreatePage({ Label = "世界", Icon = window.Style and "" or "rbxassetid://85332511060401" })
+	local world = window:CreatePage({ Label = "世界", Icon = window.TabIcon and window.TabIcon("map-2") or "" })
 	local go = world:CreateSection({ Name = "飛行傳送", Key = "BF travel", Size = 230, Side = "Left" })
 	slider(go, "移動速度", "Speed", 100, 350, 5)
 	local refreshIslands = picker(go, "島", "Island", "Locations", false)
@@ -68266,7 +68316,7 @@ return function(window, S)
 	S.farmAny = farmAny
 
 	---- 介面 ----
-	local page = window:CreatePage({ Label = "打王", Icon = window.Style and "" or "rbxassetid://114280087699339" })
+	local page = window:CreatePage({ Label = "打王", Icon = window.TabIcon and window.TabIcon("crown") or "" })
 	local boss = page:CreateSection({ Name = "王", Key = "BF boss", Size = 230, Side = "Left" })
 	S.runner(boss, "打選的王", "Boss")
 	local refresh = S.picker(boss, "王", "BossName", "EnemySpawns", true, "Boss]")
@@ -68430,7 +68480,7 @@ return function(window, S)
 	end)
 
 	---- 介面 ----
-	local page = window:CreatePage({ Label = "副本", Icon = window.Style and "" or "rbxassetid://114280087699339" })
+	local page = window:CreatePage({ Label = "副本", Icon = window.TabIcon and window.TabIcon("building-castle") or "" })
 	local raid = page:CreateSection({ Name = "果實副本", Key = "BF raid", Size = 230, Side = "Left" })
 	S.runner(raid, "自動打副本", "Raid")
 	local chips = { "火焰", "冰", "地震", "光", "黑暗", "蜘蛛", "岩漿", "大佛", "沙", "鳳凰（進階）", "麵團（進階）" }
@@ -68725,7 +68775,7 @@ return function(window, S)
 	end
 
 	---- 介面 ----
-	local page = window:CreatePage({ Label = "海上", Icon = window.Style and "" or "rbxassetid://85332511060401" })
+	local page = window:CreatePage({ Label = "海上", Icon = window.TabIcon and window.TabIcon("sailboat") or "" })
 	local boat = page:CreateSection({ Name = "船", Key = "BF boat", Size = 130, Side = "Left" })
 	local BOATS = { "Dinghy", "PirateSloop", "PirateBrigade", "PirateGrandBrigade", "MarineSloop", "MarineBrigade", "MarineGrandBrigade", "Miracle", "The Sentinel", "Guardian", "Lantern", "Sleigh", "Beast Hunter", "Brig" }
 	boat:CreateDropdown({ Name = "買哪種船", State = 1, Options = { "小艇（免費）", "海賊單桅船", "海賊雙桅船", "海賊大雙桅船", "海軍單桅船", "海軍雙桅船", "海軍大雙桅船", "奇蹟號", "哨兵號", "守護者號", "燈籠號", "雪橇", "獵獸號", "橫帆船" },
@@ -69061,7 +69111,7 @@ return function(window, S)
 	end)
 
 	---- 介面 ----
-	local page = window:CreatePage({ Label = "任務", Icon = window.Style and "" or "rbxassetid://85332511060401" })
+	local page = window:CreatePage({ Label = "任務", Icon = window.TabIcon and window.TabIcon("clipboard-list") or "" })
 	local sea = page:CreateSection({ Name = "開新海", Key = "BF unlock", Size = 90, Side = "Left" })
 	S.runner(sea, "開第二海（700 等）", "NewWorld")
 	S.runner(sea, "開第三海（1500 等）", "ThirdWorld")
