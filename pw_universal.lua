@@ -66726,7 +66726,7 @@ return function(window)
 		Retreat = true, RetreatHp = 35, Stats = false, StatPicks = { "Melee" }, Gacha = false,
 		Fruit = false, Store = false, Codes = false, Travel = false, Island = nil, AntiAfk = true,
 		Aura = false, UseSkill = false, KeyZ = true, KeyX = true, KeyC = true, KeyV = true, KeyF = false, Hold = 0.2,
-		Mastery = false, MasteryWeapon = "Blox Fruit", MasteryHp = 30, Awake = false, Ken = false,
+		NoPopup = true, Mastery = false, MasteryWeapon = "Blox Fruit", MasteryHp = 30, Awake = false, Ken = false,
 	}
 	-- S：給其他分頁（bf_*.lua）共用的東西
 	local S = { cfg = cfg, SEA = SEA, LP = LP, handles = {}, stoppable = {} }
@@ -66798,7 +66798,9 @@ return function(window)
 	local function plain(name) -- 「Bandit [Lv. 5]」→「Bandit」
 		return (name:gsub("%s*%[?Lv%.?%s*%d+%]?.*$", ""))
 	end
+	local ignored = setmetatable({}, { __mode = "k" }) -- 打了很久都不掉血的怪：先放過牠到這個時間
 	local function livingRoot(model)
+		if ignored[model] and ignored[model] > os.clock() then return end
 		-- 監獄島的逃犯（EscapeKey）要先對話才打得動，別人專屬的怪（LocalEnemy）也打不動，都當作沒看到
 		if model:GetAttribute("EscapeKey") or (model:GetAttribute("LocalEnemy") or LP.Name) ~= LP.Name then return end
 		local humanoid = model:FindFirstChildOfClass("Humanoid")
@@ -66941,6 +66943,7 @@ return function(window)
 
 	---- 任務 ----
 	local SKIP = { BartiloQuest = true, MarineQuest = true, CitizenQuest = true, Trainees = true }
+	local seenAt = {}
 	local function spots(name)
 		local list = {}
 		local origin = workspace:FindFirstChild("_WorldOrigin")
@@ -66948,7 +66951,24 @@ return function(window)
 		for _, part in ipairs(folder and folder:GetChildren() or {}) do
 			if part:IsA("BasePart") and plain(part.Name) == name then list[#list + 1] = part end
 		end
-		return list
+		return #list == 0 and seenAt[name] or list
+	end
+	-- 有些怪（皇家士兵、皇家小隊）遊戲沒寫出生點，所以自己記：每隻第一次看到時站的地方
+	local seenModel = setmetatable({}, { __mode = "k" })
+	local function remember()
+		for _, folder in ipairs({ workspace:FindFirstChild("Enemies") or false, ReplicatedStorage }) do
+			for _, model in ipairs(folder and folder:GetChildren() or {}) do
+				local root = model:IsA("Model") and not seenModel[model] and livingRoot(model)
+				if root then
+					seenModel[model] = true
+					local name, at = plain(model.Name), root.Position
+					local list, known = seenAt[name] or {}, false
+					seenAt[name] = list
+					for _, spot in ipairs(list) do known = known or (spot.Position - at).Magnitude < 25 end
+					if not known and #list < 12 then list[#list + 1] = { Position = at, CFrame = CFrame.new(at) } end
+				end
+			end
+		end
 	end
 	local function giver(questName, levelReq, mob)
 		local list = guide and guide.Data and guide.Data.NPCList
@@ -66957,11 +66977,18 @@ return function(window)
 			local p = entry.Position
 			return typeof(p) == "CFrame" and p.Position or p
 		end
-		for _, entry in pairs(list) do
-			if entry.InternalQuestName == questName and entry.Position then return positionOf(entry) end
-		end
-		-- 沒寫任務名稱的，就找等級對得上、離怪最近的 NPC
+		-- 同一個任務可能有兩個 NPC（天空島的 Mole 上下層各一個）：挑「我→NPC→怪」總路程最短的
+		local _, me = body()
 		local spawn, best, bestDistance = spots(mob)[1], nil, math.huge
+		for _, entry in pairs(list) do
+			if entry.InternalQuestName == questName and entry.Position then
+				local p = positionOf(entry)
+				local distance = (me and (p - me.Position).Magnitude or 0) + (spawn and (p - spawn.Position).Magnitude or 0)
+				if distance < bestDistance then best, bestDistance = p, distance end
+			end
+		end
+		if best then return best end
+		-- 沒寫任務名稱的，就找等級對得上、離怪最近的 NPC
 		if not spawn then return end
 		for _, entry in pairs(list) do
 			if entry.Position and type(entry.Levels) == "table" and table.find(entry.Levels, levelReq) then
@@ -66972,7 +66999,7 @@ return function(window)
 		end
 		return best
 	end
-	local finished = {} -- 做過、不能再接的任務
+	local finished = {} -- 不能接的任務：做過的永遠跳過，一直被拒絕的跳過五分鐘
 	local chosen, chosenLevel, retryAt = nil, nil, 0 -- 找不到時隔 5 秒才再找
 	local function pickQuest(level)
 		if chosenLevel == level and (chosen or os.clock() < retryAt) then return chosen end
@@ -66986,7 +67013,7 @@ return function(window)
 					local mob, count = nil, 0
 					if need and type(quest.Task) == "table" then mob, count = next(quest.Task) end
 					-- 只要殺 1 隻的是王，重生慢，不拿來練等
-					if mob and not finished[name .. id] and tonumber(count) and count > 1 and need <= level and need >= range[1] and need <= range[2] then
+					if mob and (finished[name .. id] or 0) < os.clock() and tonumber(count) and count > 1 and need <= level and need >= range[1] and need <= range[2] then
 						list[#list + 1] = { Name = name, Id = id, Mob = mob, Need = need }
 					end
 				end
@@ -67003,6 +67030,26 @@ return function(window)
 				return quest
 			end
 		end
+	end
+	-- 重新載入腳本時身上已經有任務的話，遊戲不會再送一次內容；看到任務視窗還在就從記憶體把它找回來
+	local recoverAt = -100
+	local function questShown()
+		local window = LP:FindFirstChild("PlayerGui")
+		for _, name in ipairs({ "HUDRoot", "Root", "HUD", "CoreSafeArea", "QuestWindow" }) do window = window and window:FindFirstChild(name) end
+		return window and window:FindFirstChildWhichIsA("TextLabel", true) ~= nil or false
+	end
+	local function recoverQuest()
+		if quest or not getgc or os.clock() - recoverAt < 10 or not questShown() then return end
+		recoverAt = os.clock()
+		local best, bestScore
+		for _, item in ipairs(getgc(true)) do
+			if type(item) == "table" and rawget(item, "UID") and type(rawget(item, "Info")) == "table" and type(rawget(item, "Progress")) == "table" then
+				local score = tonumber(rawget(item, "TimeStarted")) or 0
+				for _, count in pairs(item.Progress) do score += (tonumber(count) or 0) / 1000 end
+				if not best or score > bestScore then best, bestScore = item, score end
+			end
+		end
+		quest = quest or best
 	end
 	-- 身上任務還沒殺完的怪；沒有任務就回傳 nil
 	local function currentTask()
@@ -67373,8 +67420,26 @@ return function(window)
 		end
 		return best ~= nil and fight(best)
 	end
+	-- 站到旁邊打了 8 秒血都沒少：這隻打不動（卡在牆裡、伺服器不認），放過牠 30 秒去打別隻
+	local watch = { seen = -100 }
+	local function hopeless(target)
+		local root, humanoid = livingRoot(target)
+		local _, me = body()
+		if not (root and me and cfg.Attack) then return false end
+		local now = os.clock()
+		local near = (root.Position - me.Position).Magnitude <= cfg.Height + 15
+		if watch.target ~= target or now - watch.seen > 1 or not near or humanoid.Health < watch.health then
+			watch.target, watch.at = target, now
+		end
+		watch.health, watch.seen = humanoid.Health, now
+		if now - watch.at < 8 then return false end
+		ignored[target], watch.target = now + 30, nil
+		if locked == target then locked = nil end
+		return true
+	end
 	local function hunt(name, range, fallback)
 		local target = nearest(name, range) or name and find({ name })
+		if target and hopeless(target) then return true end
 		if target then return fight(target) end
 		if not name then return false end
 		-- 場上沒有：輪流去每個出生點等
@@ -67393,6 +67458,8 @@ return function(window)
 		end
 		return true
 	end
+	local missingAt
+	local refused = 0
 	local function farmLevel()
 		local data = LP:FindFirstChild("Data")
 		local level = data and data:FindFirstChild("Level") and data.Level.Value
@@ -67402,22 +67469,29 @@ return function(window)
 			once("quest", "這個海找不到適合等級的任務")
 			return false
 		end
+		recoverQuest()
 		local mob = currentTask()
 		if mob then
 			claimedAt = nil
-		elseif os.clock() < blindUntil then
-			mob = blind
-		end
-		if mob then
-			if mob ~= pick.Mob and not nearest(mob) and not find({ mob }) and #spots(mob) == 0 and os.clock() - lastClaim > 5 then
-				-- 身上的任務在這個海打不到，放掉換新的
-				lastClaim = os.clock()
-				call("AbandonQuest")
-				return true
+			-- 身上的任務一定先解完。怪剛好死光、或升級後有更高的任務，都不能跑去接新的
+			local info = quest.Info
+			local home = quest.InternalQuestName and giver(quest.InternalQuestName, info.LevelReq, mob) or mob == pick.Mob and pick.Position or nil
+			if nearest(mob) or find({ mob }) or #spots(mob) > 0 or mob == pick.Mob then
+				missingAt = nil
+			else
+				missingAt = missingAt or os.clock()
+				if os.clock() - missingAt > (home and 60 or 5) then -- 在這個海真的打不到，才放掉換新的
+					missingAt, lastClaim = nil, os.clock()
+					call("AbandonQuest")
+					return true
+				end
 			end
-			return hunt(mob, nil, pick.Position)
+			return hunt(mob, nil, home) or true
 		end
+		missingAt = nil
+		if os.clock() < blindUntil then return hunt(blind, nil, pick.Position) end
 		if claimedAt and os.clock() - claimedAt < 3 then return true end -- 接了，等遊戲送任務內容過來
+		pick.Position = giver(pick.Name, pick.Need, pick.Mob) or pick.Position -- 人會移動，最近的 NPC 要現在算
 		if travel(CFrame.new(pick.Position + Vector3.new(0, 4, 2)), 6) and os.clock() - lastClaim > 1.5 then
 			lastClaim = os.clock()
 			if claimedAt then -- 說接到了卻等不到內容：先照著打 60 秒
@@ -67426,13 +67500,18 @@ return function(window)
 			end
 			-- 0 = 接到了，3 = 身上已經有別的任務，2 = 只能做一次而且做過了
 			local code = call("StartQuest", pick.Name, pick.Id)
+			if code == 0 then refused = 0 end
 			if code == 3 then
 				call("AbandonQuest")
-			elseif code == 2 then
-				finished[pick.Name .. pick.Id] = true
+			elseif code == 2 or code ~= 0 and refused >= 5 then
+				-- 做過了；或站在 NPC 旁連續被拒絕，繼續問只會卡在這裡，改接下一個任務
+				refused = 0
+				finished[pick.Name .. pick.Id] = code == 2 and math.huge or os.clock() + 300
 				chosen, chosenLevel = nil, nil
 			elseif code == 0 or code == nil then
 				claimedAt = os.clock()
+			else
+				refused += 1
 			end
 		end
 		return true
@@ -67557,6 +67636,24 @@ return function(window)
 				if original and item.Name:find("Fruit", 1, true) then call("StoreFruit", original, item) end
 			end
 		end
+	end
+	-- 拿到果實時跳出來的全螢幕展示（ModelPopup，要按 X 才會關）：一打開就叫遊戲自己關掉
+	local popup
+	local function closePopup()
+		if not (cfg.NoPopup and alive and popup and popup.Enabled) then return end
+		task.defer(function() -- 等遊戲把畫面開完再關，選單和背包列才會還原
+			if not (cfg.NoPopup and alive) then return end
+			pcall(isolated, function() require(ReplicatedStorage.Controllers.UI.ModelPopup):Close() end)
+		end)
+	end
+	local function watchPopup()
+		local gui = LP:FindFirstChild("PlayerGui")
+		local found = gui and gui:FindFirstChild("ModelPopup")
+		if found and found ~= popup then
+			popup = found
+			connect(popup:GetPropertyChangedSignal("Enabled"), closePopup)
+		end
+		closePopup()
 	end
 	-- 抽果：伺服器只認站在 NPC 旁邊的人，價錢和冷卻也要到了才看得到
 	local GACHA_NPC = "Blox Fruit Gacha"
@@ -67741,6 +67838,8 @@ return function(window)
 	end
 	isolated(loadModules)
 	loop(0.1, step)
+	loop(1, remember)
+	loop(1, watchPopup)
 	loop(function() return cfg.Interval end, function()
 		if retreating or S.finishing and os.clock() - fightAt < 1 then return end
 		if cfg.Aura or cfg.Attack and os.clock() - fightAt < 1 then strike() end
@@ -67890,10 +67989,11 @@ return function(window)
 			call(info[2])
 		end })
 	end
-	local fruit = world:CreateSection({ Name = "果實", Key = "BF fruit", Size = 120, Side = "Left" })
+	local fruit = world:CreateSection({ Name = "果實", Key = "BF fruit", Size = 150, Side = "Left" })
 	runner(fruit, "自動抽果（冷卻好就去，抽到收倉庫）", "Gacha")
 	runner(fruit, "自動撿地上的果實", "Fruit")
 	toggle(fruit, "自動收進倉庫", "Store")
+	toggle(fruit, "不要跳出果實展示畫面", "NoPopup")
 
 	local shop = world:CreateSection({ Name = "商店", Key = "BF shop", Size = 150, Side = "Right" })
 	-- 顯示文字、封包、參數、師傅（武術先直接送封包買，不收才飛去師傅旁邊）、貝里、碎片；價錢抄自遊戲裡 NPC 的對話
@@ -70965,6 +71065,7 @@ local EN = {
 	["自動換最強隊伍"] = "Equip Best Team",
 	["自動撿地上的果實"] = "Auto Pick Up Fruit",
 	["自動收進倉庫"] = "Auto Store Fruit",
+	["不要跳出果實展示畫面"] = "Hide Fruit Reveal Popup",
 	["自動格擋"] = "Auto Parry",
 	["自動用骨頭抽獎"] = "Auto spend bones",
 	["自動穿最強裝備"] = "Equip Best Gear",
