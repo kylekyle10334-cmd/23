@@ -68181,8 +68181,6 @@ return function(window)
 		end
 		local side = home:CreateSection({ Name = "順便開，沒有壞處", Key = "BF side", Size = 160, Side = "Right" })
 		toggle(side, "防止閒置被踢", "AntiAfk", "BF server")
-		toggle(side, "自動兌換碼（會上網查）", "Codes", "BF shop")
-		S.hint(side, "兌換碼會給雙倍經驗，練等比較快。")
 		runner(side, "自動撿地上的果實", "Fruit", "BF fruit")
 		toggle(side, "自動收進倉庫", "Store", "BF fruit")
 		S.hint(side, "撿到或抽到的果實收進倉庫，死掉、離開都不會不見。")
@@ -68637,13 +68635,14 @@ return function(window)
 	do -- 兌換碼
 		local code = ""
 		local gift = S.store:CreateSection({ Name = "兌換碼", Key = "BF shop", Size = 130, Side = "Right" })
+		toggle(gift, "自動兌換碼（會上網查）", "Codes")
+		S.hint(gift, "打開就好，會自己找代碼來換，拿到雙倍經驗。自己有代碼再打在下面。")
 		gift:CreateTextbox({ Name = "兌換碼", State = "", NoSave = true, Callback = function(text) code = text end })
 		gift:CreateButton({ Name = "兌換", Callback = function()
 			if code == "" or not remotes:FindFirstChild("Redeem") then return end
 			local ok, result = pcall(remotes.Redeem.InvokeServer, remotes.Redeem, code)
 			notify("兌換結果：" .. tostring(ok and result or "失敗"))
 		end })
-		S.hint(gift, "自己有代碼就打在上面。要自動的話，「開始」分頁有開關。")
 		-- 遊戲裡沒有代碼清單，只能去讀公開的攻略頁（只下載網頁，不送任何資料出去），再一個一個問伺服器
 		local PAGES = {
 			{ url = "https://beebom.com/roblox-blox-fruits-codes", from = 'id="h-all-new-blox-fruits-codes"', to = 'id="h-expired-blox-fruits-codes"',
@@ -73003,7 +73002,6 @@ local EN = {
 	["升級的點數要點哪裡"] = "Where to put stat points",
 	["用拳法就點近戰，用劍就點劍，用果實就點果實。怕死再加防禦。"] = "Fists: Melee. Sword: Sword. Fruit: Fruit. Add Defense if you die a lot.",
 	["順便開，沒有壞處"] = "Safe to leave on",
-	["兌換碼會給雙倍經驗，練等比較快。"] = "Codes give double XP, so you level faster.",
 	["撿到或抽到的果實收進倉庫，死掉、離開都不會不見。"] = "Fruits go to storage, so you keep them if you die or leave.",
 	["自己選要打什麼"] = "Pick what to fight",
 	["只想練等的話，用「開始」分頁的自動練等就好，這裡不用開。"] = "To just level up, use Auto level on the Start page instead.",
@@ -73027,7 +73025,6 @@ local EN = {
 	["買東西（第二海）"] = "Buy things (sea 2)",
 	["買東西（第三海）"] = "Buy things (sea 3)",
 	["先選哪一類，再選東西，看下面說明，最後按「買這個」。"] = "Pick a category, pick an item, read below, then press Buy.",
-	["自己有代碼就打在上面。要自動的話，「開始」分頁有開關。"] = "Type your own code here. The Start page has an auto switch.",
 	["人太多搶不到怪，或王不在，就換一個伺服器。"] = "Too crowded or no boss? Change server.",
 	["所有傷害 +5%，血量 +100。便宜，早點買。"] = "All damage +5%, health +100. Cheap, buy it early.",
 	["果實傷害 +10%，用果實打的人適合。"] = "Fruit damage +10%. Good for fruit users.",
@@ -73129,6 +73126,7 @@ local EN = {
 	["技能方向歪掉、東西亂飛才開。只影響現在這個遊戲，開了可能比較打不中。"] = "Use if skills or objects go the wrong way. This game only; it may hit less.",
 	["打不中時可以試。點地板、蓋東西的位置可能會歪掉。"] = "Try this if shots miss. Clicking the ground or building may be off.",
 	["會改子彈從哪裡射出，比較容易被抓到。"] = "Changes where shots start, easier to detect.",
+	["打開就好，會自己找代碼來換，拿到雙倍經驗。自己有代碼再打在下面。"] = "Just turn it on: it finds codes and redeems them for double XP. Type your own code below.",
 }
 -- 原本就是英文的字，中文模式要翻回來
 local ZH = { ["Menu key"] = "選單按鍵", ["Color"] = "顏色", ["Input"] = "色碼", ["Animation"] = "動畫", ["None"] = "無", ["Rainbow"] = "彩虹", ["Speed"] = "速度", ["Mode"] = "模式", ["Toggle"] = "切換", ["Key: None"] = "按鍵：無", ["Key: ..."] = "按鍵：…", ["Search"] = "搜尋", ["Clear Search"] = "清除搜尋", ["Loading catalog"] = "讀取中", ["No items available"] = "沒有項目", ["This catalog does not have any items yet."] = "這個分類目前沒有東西。", ["No matches"] = "找不到", ["Try a different search."] = "換個關鍵字試試。" }
