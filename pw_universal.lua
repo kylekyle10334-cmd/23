@@ -67838,7 +67838,7 @@ return function(window)
 	-- 顯示文字、封包、參數、師傅（武術要站在師傅旁邊才買得到）、貝里、碎片；價錢抄自遊戲裡 NPC 的對話
 	local ITEMS = {
 		{ "空中跳 $1萬", "BuyHaki", "Geppo", nil, 10000 }, { "武裝色 $2.5萬", "BuyHaki", "Buso", nil, 25000 },
-		{ "剃 $10萬", "BuyHaki", "Soru", nil, 100000 }, { "見聞色 $75萬", "KenTalk", "Buy", nil, 750000 },
+		{ "瞬步（剃） $10萬", "BuyHaki", "Soru", nil, 100000 }, { "見聞色 $75萬", "KenTalk", "Buy", nil, 750000 },
 		{ "黑腳 $15萬", "BuyBlackLeg", nil, "Dark Step Teacher", 150000 }, { "電擊 $50萬", "BuyElectro", nil, "Mad Scientist", 500000 },
 		{ "魚人空手道 $75萬", "BuyFishmanKarate", nil, "Water Kung-fu Teacher", 750000 }, { "超人 $300萬", "BuySuperhuman", nil, "Martial Arts Master", 3000000 },
 		{ "死亡腳 $250萬+5千碎片", "BuyDeathStep", nil, "Phoeyu, the Reformed", 2500000, 5000 },
@@ -71054,7 +71054,7 @@ local EN = {
 	["龍鱗"] = "Dragon Scale",
 	["空中跳 $1萬"] = "Air Jump $10K",
 	["武裝色 $2.5萬"] = "Aura $25K",
-	["剃 $10萬"] = "Flash Step $100K",
+	["瞬步（剃） $10萬"] = "Flash Step $100K",
 	["見聞色 $75萬"] = "Instinct $750K",
 	["黑腳 $15萬"] = "Dark Step $150K",
 	["電擊 $50萬"] = "Electric $500K",
