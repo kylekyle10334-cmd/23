@@ -67835,7 +67835,7 @@ return function(window)
 	toggle(fruit, "自動收進倉庫", "Store")
 
 	local shop = world:CreateSection({ Name = "商店", Key = "BF shop", Size = 150, Side = "Right" })
-	-- 顯示文字、封包、參數、師傅（武術要站在師傅旁邊才買得到）、貝里、碎片；價錢抄自遊戲裡 NPC 的對話
+	-- 顯示文字、封包、參數、師傅（武術先直接送封包買，不收才飛去師傅旁邊）、貝里、碎片；價錢抄自遊戲裡 NPC 的對話
 	local ITEMS = {
 		{ "空中跳 $1萬", "BuyHaki", "Geppo", nil, 10000 }, { "武裝色 $2.5萬", "BuyHaki", "Buso", nil, 25000 },
 		{ "瞬步（剃） $10萬", "BuyHaki", "Soru", nil, 100000 }, { "見聞色 $75萬", "KenTalk", "Buy", nil, 750000 },
@@ -67872,7 +67872,7 @@ return function(window)
 			or "伺服器不賣（回傳 " .. tostring(result) .. "）"))
 	end
 	shop:CreateDropdown({ Name = "商品", Width = 178, State = 1, Options = labels, NoSave = true, Callback = function(i) item = i end })
-	shop:CreateButton({ Name = "購買（武術會先飛到師傅旁）", Confirm = true, Callback = function()
+	shop:CreateButton({ Name = "購買", Confirm = true, Callback = function()
 		local entry = ITEMS[item]
 		if not entry[4] then purchase(entry) return end
 		local name = entry[1]:match("^(%S+)")
@@ -67880,8 +67880,13 @@ return function(window)
 		local state = call(entry[2], true)
 		local why = state ~= 1 and (type(state) == "string" and "條件還沒到，師傅說「" .. state .. "」" or state == 3 and "條件還沒到，師傅不肯教" or short(entry))
 		if why then notify(name .. "：" .. why) return end
+		local result = call(entry[2])
+		if result == 1 or result == 2 then
+			notify(name .. "：" .. (result == 2 and "你已經會了" or state == 1 and "換好了" or "買到了"))
+			return
+		end
 		buying = entry
-		notify(name .. "：飛去找師傅")
+		notify(name .. "：遠端買不了，飛去找師傅")
 	end })
 	local code = ""
 	shop:CreateTextbox({ Name = "兌換碼", State = "", NoSave = true, Callback = function(text) code = text end })
@@ -70969,7 +70974,7 @@ local EN = {
 	["貼合身體"] = "Fit Body",
 	["貼身距離 (格)"] = "Point-blank range (studs)",
 	["賣裝備"] = "Sell Gear",
-	["購買（武術會先飛到師傅旁）"] = "Buy (flies to the teacher for styles)",
+	["購買"] = "Buy",
 	["走位"] = "Movement",
 	["走近到 (格)"] = "Stop within (studs)",
 	["走速"] = "Walk Speed",
