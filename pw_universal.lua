@@ -68085,6 +68085,17 @@ return function(window)
 	end)
 
 	---- 介面 ----
+	-- 跟現在這個海無關的東西不放進選單。認不出是哪個海就全部顯示
+	-- 沒顯示的開關維持預設（關），存檔裡原本的值會留著，回到那個海又會出現
+	local nothing = {}
+	for _, kind in ipairs({ "Toggle", "Slider", "Dropdown", "Multibox", "Textbox", "Label", "Button" }) do
+		nothing["Create" .. kind] = function(_, p)
+			return { Name = p.Name, State = p.State, Options = p.Options, Set = function() end, Get = function() return p.State end }
+		end
+	end
+	function S.on(...) return SEA == nil or table.find({ ... }, SEA) ~= nil end
+	function S.only(section, ...) return S.on(...) and section or nothing end
+	function S.section(page, seas, info) return S.on(table.unpack(seas)) and page:CreateSection(info) or nothing end
 	-- saved：搬過位置的開關，用原本那一區的名字存檔，舊設定才讀得到
 	local function toggle(section, name, key, saved)
 		local handle = section:CreateToggle({ Name = name, SaveKey = saved, State = cfg[key], Callback = function(v) cfg[key] = v end })
@@ -68166,8 +68177,9 @@ return function(window)
 		local start = home:CreateSection({ Name = "新手照這個開就好", Key = "BF farm", Size = 200, Side = "Left" })
 		S.hint(start, "先開「自動練等」，角色會自己接任務、打怪、升級。")
 		runner(start, "自動練等（接任務）", "Level")
-		runner(start, "等級夠了自動去下一海", "AutoSea")
-		S.hint(start, "700 等去第二海、1500 等去第三海，要解的任務會自己解。")
+		runner(S.only(start, 1, 2), "等級夠了自動去下一海", "AutoSea")
+		S.hint(S.only(start, 1), "700 等就會去第二海，要解的任務會自己解。")
+		if SEA == 2 then S.hint(start, "1500 等就會去第三海，要解的任務會自己解。") end
 		local grow = home:CreateSection({ Name = "升級的點數要點哪裡", Key = "BF grow", Size = 130, Side = "Right" })
 		S.hint(grow, "用拳法就點近戰，用劍就點劍，用果實就點果實。怕死再加防禦。")
 		toggle(grow, "自動點能力值", "Stats")
@@ -68263,10 +68275,7 @@ return function(window)
 		local seas = S.world:CreateSection({ Name = "換海", Key = "BF seas", Size = 130, Side = "Left" })
 		S.hint(seas, "去過的海才能直接去。第一次要先到 700 等或 1500 等解任務。")
 		for i, info in ipairs({ { "去第一海", "TravelMain" }, { "去第二海", "TravelDressrosa" }, { "去第三海", "TravelZou" } }) do
-			seas:CreateButton({ Name = info[1], Confirm = true, Callback = function()
-				if SEA == i then notify("已經在這個海了") return end
-				call(info[2])
-			end })
+			if SEA ~= i then seas:CreateButton({ Name = info[1], Confirm = true, Callback = function() call(info[2]) end }) end
 		end
 	end
 	do ---- 果實 ----
@@ -69015,20 +69024,20 @@ return function(window, S)
 	S.runner(boss, "場上有王就打", "AnyBoss")
 	S.toggle(boss, "打王前先接任務", "BossQuest")
 	S.toggle(boss, "選的王不在就換伺服器", "BossHop")
-	local event = page:CreateSection({ Name = "菁英與突襲", Key = "BF event", Size = 150, Side = "Left" })
-	S.hint(event, "過一段時間才會出現的敵人，後面有寫在哪個海。")
-	S.runner(event, "菁英獵人（第三海）", "Elite")
-	S.toggle(event, "沒有菁英就換伺服器", "EliteHop")
-	S.runner(event, "海賊突襲（第三海城堡）", "PirateRaid")
-	S.runner(event, "工廠核心（第二海）", "Factory")
-	local summon = page:CreateSection({ Name = "召喚與打召喚王", Key = "BF summon", Size = 210, Side = "Right" })
+	local event = S.section(page, { 2, 3 }, { Name = "菁英與突襲", Key = "BF event", Size = 150, Side = "Left" })
+	S.hint(event, "過一段時間才會出現的敵人，沒出現就等一下。")
+	S.runner(S.only(event, 3), "菁英獵人（第三海）", "Elite")
+	S.toggle(S.only(event, 3), "沒有菁英就換伺服器", "EliteHop")
+	S.runner(S.only(event, 3), "海賊突襲（第三海城堡）", "PirateRaid")
+	S.runner(S.only(event, 2), "工廠核心（第二海）", "Factory")
+	local summon = S.section(page, { 2, 3 }, { Name = "召喚與打召喚王", Key = "BF summon", Size = 210, Side = "Right" })
 	S.hint(summon, "要用特別的道具叫出來的王，新手先不用管。")
-	S.runner(summon, "黑鬍子（第二海）", "Darkbeard")
-	S.runner(summon, "靈魂收割者", "SoulReaper")
-	S.runner(summon, "rip_indra（含踩色塊）", "Indra")
-	S.runner(summon, "蛋糕王子／麵團王", "Cake")
-	S.toggle(summon, "有聖杯就做甜聖杯", "SweetChalice")
-	S.runner(summon, "天空暴君", "Tyrant")
+	S.runner(S.only(summon, 2), "黑鬍子（第二海）", "Darkbeard")
+	S.runner(S.only(summon, 3), "靈魂收割者", "SoulReaper")
+	S.runner(S.only(summon, 3), "rip_indra（含踩色塊）", "Indra")
+	S.runner(S.only(summon, 3), "蛋糕王子／麵團王", "Cake")
+	S.toggle(S.only(summon, 3), "有聖杯就做甜聖杯", "SweetChalice")
+	S.runner(S.only(summon, 3), "天空暴君", "Tyrant")
 	-- 用途是從遊戲的鐵匠升級表和製作表算出來的：每種材料有幾把武器要用
 	local NOTES = {
 		{ "幾乎每把武器升級都要，用得最多。", "不用特別刷，練等時就會一直掉。", { "Leather", "Scrap Metal" } },
@@ -69047,9 +69056,15 @@ return function(window, S)
 	}
 	local gather = page:CreateSection({ Name = "材料", Key = "BF material", Size = 230, Side = "Right" })
 	S.hint(gather, "材料主要是拿去找鐵匠升級武器，升級後打人更痛。")
-	local labels, dirty = {}, true
-	for i, entry in ipairs(MATERIALS) do labels[i] = entry[1] end
-	gather:CreateDropdown({ Name = "材料", State = 1, Options = labels, Callback = function(i) cfg.MaterialIndex, dirty = i, true end })
+	-- 只列這個海打得到的；每個海的清單不同，所以分開存
+	local labels, numbers, dirty = {}, {}, true
+	for i, entry in ipairs(MATERIALS) do
+		if not SEA or entry[SEA + 1] then labels[#labels + 1], numbers[#numbers + 1] = entry[1], i end
+	end
+	cfg.MaterialIndex = numbers[1]
+	gather:CreateDropdown({ Name = "材料", SaveKey = SEA and "BF material " .. SEA, State = 1, Options = labels, Callback = function(i)
+		cfg.MaterialIndex, dirty = numbers[i] or numbers[1], true
+	end })
 	local about = gather:CreateLabel({ Name = "材料說明", Text = "讀取中…" })
 	S.runner(gather, "刷材料", "Material")
 	S.loop(1, function()
@@ -69067,7 +69082,7 @@ return function(window, S)
 		for sea, name in ipairs({ "第一海", "第二海", "第三海" }) do
 			if entry[sea + 1] then where[#where + 1] = name end
 		end
-		about:Set("用途：" .. note[1] .. "\n值得刷嗎：" .. note[2] .. "\n你有幾個：" .. table.concat(have, "、") .. "\n哪裡打得到：" .. table.concat(where, "、"))
+		about:Set("用途：" .. note[1] .. "\n值得刷嗎：" .. note[2] .. "\n你有幾個：" .. table.concat(have, "、") .. (SEA and "" or "\n哪裡打得到：" .. table.concat(where, "、")))
 	end)
 	S.loop(30, function() dirty = true end)
 
@@ -69101,7 +69116,7 @@ return function(window, S)
 			.. (gain and "\n升級後：" .. tostring(gain):gsub("(%S+) Damage", "傷害 %1") or "") .. "\n" .. (enough and "✔ 材料夠了，去找鐵匠" or "✘ 材料還不夠"))
 	end)
 
-	local bones = page:CreateSection({ Name = "骨頭（第三海）", Key = "BF material", Size = 90, Side = "Right" })
+	local bones = S.section(page, { 3 }, { Name = "骨頭（第三海）", Key = "BF material", Size = 90, Side = "Right" })
 	S.hint(bones, "骨頭可以拿去抽獎，會抽到經驗、錢或稀有道具。")
 	S.runner(bones, "刷骨頭", "Bones")
 	S.toggle(bones, "自動用骨頭抽獎", "BoneGacha")
@@ -69243,7 +69258,7 @@ return function(window, S)
 
 	---- 介面 ----
 	local page = window:CreatePage({ Label = "副本", Icon = window.TabIcon and window.TabIcon("building-castle") or "" })
-	local raid = page:CreateSection({ Name = "果實副本", Key = "BF raid", Size = 230, Side = "Left" })
+	local raid = S.section(page, { 2, 3 }, { Name = "果實副本", Key = "BF raid", Size = 230, Side = "Left" })
 	S.hint(raid, "打副本會拿到碎片，也能讓果實技能覺醒變強。要先有晶片才能進去。")
 	S.runner(raid, "自動打副本", "Raid")
 	local chips = { "火焰", "冰", "地震", "光", "黑暗", "蜘蛛", "岩漿", "大佛", "沙", "鳳凰（進階）", "麵團（進階）" }
@@ -69253,7 +69268,7 @@ return function(window, S)
 	S.toggle(raid, "自動買晶片", "RaidBuy")
 	S.toggle(raid, "自動按開始", "RaidStart")
 	S.toggle(raid, "打完自動覺醒", "Awaken")
-	local law = page:CreateSection({ Name = "Law 副本（第二海）", Key = "BF law", Size = 90, Side = "Right" })
+	local law = S.section(page, { 2 }, { Name = "Law 副本（第二海）", Key = "BF law", Size = 90, Side = "Right" })
 	S.hint(law, "打一隻叫 Law 的王。晶片一個 1,000 碎片。")
 	S.runner(law, "自動打 Law", "Law")
 	S.toggle(law, "自動買 Law 晶片（花碎片）", "LawBuy")
@@ -69541,15 +69556,15 @@ return function(window, S)
 
 	---- 介面 ----
 	local page = window:CreatePage({ Label = "海上", Icon = window.TabIcon and window.TabIcon("sailboat") or "" })
-	local boat = page:CreateSection({ Name = "船", Key = "BF boat", Size = 130, Side = "Left" })
-	S.hint(boat, "這頁大多是第三海才玩得到的，新手可以先不看。")
+	local boat = S.section(page, { 2, 3 }, { Name = "船", Key = "BF boat", Size = 130, Side = "Left" })
+	S.hint(boat, "要出海才用得到，新手可以先不看。")
 	local BOATS = { "Dinghy", "PirateSloop", "PirateBrigade", "PirateGrandBrigade", "MarineSloop", "MarineBrigade", "MarineGrandBrigade", "Miracle", "The Sentinel", "Guardian", "Lantern", "Sleigh", "Beast Hunter", "Brig" }
 	boat:CreateDropdown({ Name = "買哪種船", State = 1, Options = { "小艇（免費）", "海賊單桅船", "海賊雙桅船", "海賊大雙桅船", "海軍單桅船", "海軍雙桅船", "海軍大雙桅船", "奇蹟號", "哨兵號", "守護者號", "燈籠號", "雪橇", "獵獸號", "橫帆船" },
 		Callback = function(i) cfg.BoatName = BOATS[i] or "Dinghy" end })
-	S.slider(boat, "危險海域（第三海）", "Zone", 1, 6)
+	S.slider(S.only(boat, 3), "危險海域（第三海）", "Zone", 1, 6)
 	S.runner(boat, "自動開船到海域", "Sail")
 	S.job(230, "Sail", function() patrol() return true end)
-	local event = page:CreateSection({ Name = "海上事件", Key = "BF sea", Size = 230, Side = "Left" })
+	local event = S.section(page, { 2, 3 }, { Name = "海上事件", Key = "BF sea", Size = 230, Side = "Left" })
 	S.hint(event, "開船出去會遇到的敵人，要先有船。")
 	S.runner(event, "自動打海上事件", "SeaEvent")
 	S.toggle(event, "打鯊魚、食人魚、魚人船員", "SeaFish")
@@ -69558,7 +69573,7 @@ return function(window, S)
 	local weapons = { "Blox Fruit", "Melee", "Sword", "Gun" }
 	event:CreateDropdown({ Name = "打船和海獸用", State = 1, Options = { "果實技能", "近戰技能", "劍技能", "槍技能" }, Callback = function(i) cfg.SeaWeapon = weapons[i] or "Blox Fruit" end })
 	S.slider(event, "停在目標上方", "SeaHeight", 20, 300, 5)
-	local find = page:CreateSection({ Name = "找島", Key = "BF find", Size = 130, Side = "Right" })
+	local find = S.section(page, { 3 }, { Name = "找島", Key = "BF find", Size = 130, Side = "Right" })
 	S.hint(find, "有些島不是一直都在，要開船出去才會遇到。")
 	local labels = {}
 	for i, entry in ipairs(ISLANDS) do labels[i] = entry[1] end
@@ -69566,7 +69581,7 @@ return function(window, S)
 	S.runner(find, "開船找到為止", "FindIsland")
 	S.runner(find, "飛到那座島", "GoIsland")
 	find:CreateButton({ Name = "打開利維坦大門", Callback = function() call("OpenLeviathanGate") end })
-	local special = page:CreateSection({ Name = "特殊島", Key = "BF island", Size = 110, Side = "Right" })
+	local special = S.section(page, { 3 }, { Name = "特殊島", Key = "BF island", Size = 110, Side = "Right" })
 	S.runner(special, "狐狸島：收藍火", "Kitsune")
 	S.toggle(special, "自動把藍火獻給神社", "KitsunePray")
 	S.runner(special, "史前島：打魔像、收骨頭和蛋", "Prehistoric")
@@ -69924,26 +69939,28 @@ return function(window, S)
 	---- 介面 ----
 	local page = window:CreatePage({ Label = "任務", Icon = window.TabIcon and window.TabIcon("clipboard-list") or "" })
 	S.itemPage = page
-	local sea = page:CreateSection({ Name = "開新海", Key = "BF unlock", Size = 90, Side = "Left" })
+	local sea = S.section(page, { 1, 2 }, { Name = "開新海", Key = "BF unlock", Size = 90, Side = "Left" })
 	S.hint(sea, "「開始」分頁的「等級夠了自動去下一海」會做一樣的事，開那個就好。")
-	S.runner(sea, "開第二海（700 等）", "NewWorld")
-	S.runner(sea, "開第三海（1500 等）", "ThirdWorld")
-	S.toggle(sea, "可以把身上的果實交給 Trevor", "GiveFruit")
-	S.hint(sea, "去第三海一定要交一顆 100 萬以上的果實，交了就拿不回來。")
+	S.runner(S.only(sea, 1), "開第二海（700 等）", "NewWorld")
+	S.runner(S.only(sea, 2), "開第三海（1500 等）", "ThirdWorld")
+	S.toggle(S.only(sea, 2), "可以把身上的果實交給 Trevor", "GiveFruit")
+	S.hint(S.only(sea, 2), "去第三海一定要交一顆 100 萬以上的果實，交了就拿不回來。")
 	local sword = page:CreateSection({ Name = "名劍與霸氣", Key = "BF sword", Size = 210, Side = "Left" })
-	S.hint(sword, "買不到、要解任務才有的好劍。每一把在不同的海。")
-	S.runner(sword, "Saber 劍（第一海）", "Saber")
-	S.runner(sword, "閻魔（30 菁英後）", "Yama")
-	S.runner(sword, "Tushita（拿到聖火炬後）", "Tushita")
-	S.runner(sword, "彩虹霸氣", "Rainbow")
-	S.toggle(sword, "傳說劍商人來了就買（花貝里）", "BuySword")
-	S.toggle(sword, "霸氣顏色商人來了就買（花碎片）", "BuyColor")
-	local race = page:CreateSection({ Name = "種族升級", Key = "BF race", Size = 170, Side = "Left" })
-	S.hint(race, "把你現在的種族變強。V2 要 50 萬、V3 要 200 萬，都在第二海做。")
-	S.runner(race, "種族 V2（三朵花）", "RaceV2")
-	S.runner(race, "種族 V3：自動接和交", "RaceV3")
-	race:CreateButton({ Name = "去時間神殿", Callback = function() call("RaceV4Progress", "Teleport") end })
-	race:CreateButton({ Name = "看月亮並開種族能力", Callback = function()
+	S.hint(S.only(sword, 1, 3), "買不到、要解任務才有的好劍。")
+	S.hint(S.only(sword, 2, 3), "商人不是一直都在，開著等他來就會自己買。")
+	S.runner(S.only(sword, 1), "Saber 劍（第一海）", "Saber")
+	S.runner(S.only(sword, 3), "閻魔（30 菁英後）", "Yama")
+	S.runner(S.only(sword, 3), "Tushita（拿到聖火炬後）", "Tushita")
+	S.runner(S.only(sword, 3), "彩虹霸氣", "Rainbow")
+	S.toggle(S.only(sword, 2), "傳說劍商人來了就買（花貝里）", "BuySword")
+	S.toggle(S.only(sword, 2, 3), "霸氣顏色商人來了就買（花碎片）", "BuyColor")
+	local race = S.section(page, { 2, 3 }, { Name = "種族升級", Key = "BF race", Size = 170, Side = "Left" })
+	S.hint(S.only(race, 2), "把你現在的種族變強。V2 要 50 萬、V3 要 200 萬。")
+	S.hint(S.only(race, 3), "這兩個是種族 V4 用的，種族要先升到 V3。")
+	S.runner(S.only(race, 2), "種族 V2（三朵花）", "RaceV2")
+	S.runner(S.only(race, 2), "種族 V3：自動接和交", "RaceV3")
+	S.only(race, 3):CreateButton({ Name = "去時間神殿", Callback = function() call("RaceV4Progress", "Teleport") end })
+	S.only(race, 3):CreateButton({ Name = "看月亮並開種族能力", Callback = function()
 		local camera = workspace.CurrentCamera
 		camera.CFrame = CFrame.lookAt(camera.CFrame.Position, camera.CFrame.Position + game:GetService("Lighting"):GetMoonDirection())
 		if S.remotes:FindFirstChild("CommE") then S.remotes.CommE:FireServer("ActivateAbility") end
@@ -69952,10 +69969,9 @@ return function(window, S)
 	S.hint(chest, "缺錢的時候開這個，會飛去撿島上的寶箱。")
 	S.runner(chest, "自動開寶箱", "Chest")
 	cfg.ChestStop = true
-	S.toggle(chest, "拿到聖杯或黑暗之拳就停", "ChestStop")
+	S.toggle(S.only(chest, 2, 3), "拿到聖杯或黑暗之拳就停", "ChestStop")
 	S.toggle(chest, "開完就換伺服器", "ChestHop")
-	local dojo = page:CreateSection({ Name = "道場與龍獵人（第三海）", Key = "BF dojo", Size = 110, Side = "Right" })
-	S.hint(dojo, "到第三海才用得到。")
+	local dojo = S.section(page, { 3 }, { Name = "道場與龍獵人（第三海）", Key = "BF dojo", Size = 110, Side = "Right" })
 	-- 按鈕只登記要跑的腿，飛過去和送出都在工作裡做
 	S.job(20, "Errand", function()
 		local errand = S.errand
@@ -69980,7 +69996,7 @@ return function(window, S)
 	end })
 
 	local status = page:CreateSection({ Name = "狀態", Key = "BF status", Size = 90, Side = "Right" })
-	status:CreateButton({ Name = "看伺服器狀態", Callback = function()
+	S.only(status, 3):CreateButton({ Name = "看伺服器狀態", Callback = function()
 		task.spawn(function()
 			local lines = {}
 			local function yes(value) return value and "有" or "沒有" end
@@ -70787,7 +70803,7 @@ return function(window, S)
 	cfg.RaceWant, cfg.RaceTries = 1, 3
 	local tries = 0
 
-	local section = S.store:CreateSection({ Name = "自動換種族", Key = "BF autorace", Size = 190, Side = "Left" })
+	local section = S.section(S.store, { 2, 3 }, { Name = "自動換種族", Key = "BF autorace", Size = 190, Side = "Left" })
 	S.hint(section, "碎片夠了就自動換，換到你要的就停。現在的種族會被換掉。")
 	local labels = {}
 	for i, race in ipairs(RACES) do labels[i] = race[1] end
@@ -72998,7 +73014,6 @@ local EN = {
 	["新手照這個開就好"] = "New here? Turn these on",
 	["先開「自動練等」，角色會自己接任務、打怪、升級。"] = "Turn on Auto level first. It takes quests, fights and levels up by itself.",
 	["等級夠了自動去下一海"] = "Go to the next sea when level is enough",
-	["700 等去第二海、1500 等去第三海，要解的任務會自己解。"] = "Sea 2 at level 700, sea 3 at 1500. The quests are done for you.",
 	["升級的點數要點哪裡"] = "Where to put stat points",
 	["用拳法就點近戰，用劍就點劍，用果實就點果實。怕死再加防禦。"] = "Fists: Melee. Sword: Sword. Fruit: Fruit. Add Defense if you die a lot.",
 	["順便開，沒有壞處"] = "Safe to leave on",
@@ -73061,22 +73076,17 @@ local EN = {
 	["「開始」分頁的「等級夠了自動去下一海」會做一樣的事，開那個就好。"] = "The next-sea switch on the Start page does the same thing.",
 	["可以把身上的果實交給 Trevor"] = "Allow giving my held fruit to Trevor",
 	["去第三海一定要交一顆 100 萬以上的果實，交了就拿不回來。"] = "Sea 3 needs a fruit worth 1M+. You do not get it back.",
-	["買不到、要解任務才有的好劍。每一把在不同的海。"] = "Good swords you can only get from quests, in different seas.",
 	["種族升級"] = "Race upgrade",
-	["把你現在的種族變強。V2 要 50 萬、V3 要 200 萬，都在第二海做。"] = "Makes your race stronger. V2 costs 500K, V3 costs 2M, both in sea 2.",
 	["缺錢的時候開這個，會飛去撿島上的寶箱。"] = "Short on money? This flies to chests.",
-	["到第三海才用得到。"] = "Only useful in sea 3.",
 	["選名字，按「飛去這個 NPC」就會帶你過去。"] = "Pick a name and press Fly to this NPC.",
 	["每座島各有一個，解了給很多經驗。只有在第一海能解。"] = "One per island, lots of XP. Sea 1 only.",
 	["解了會給好東西。等級還沒到的會自己等，直接開第一個就好。"] = "Gives good items. Just turn on the first one; it waits for your level.",
 	["打副本會拿到碎片，也能讓果實技能覺醒變強。要先有晶片才能進去。"] = "Raids give fragments and awaken fruit skills. You need a chip to enter.",
 	["打一隻叫 Law 的王。晶片一個 1,000 碎片。"] = "Fights the boss Law. The chip costs 1,000 fragments.",
 	["先自己走進地下城，再打開這個。"] = "Walk into the dungeon first, then turn this on.",
-	["這頁大多是第三海才玩得到的，新手可以先不看。"] = "Most of this page is for sea 3. New players can skip it.",
 	["開船出去會遇到的敵人，要先有船。"] = "Enemies you meet while sailing. You need a boat.",
 	["有些島不是一直都在，要開船出去才會遇到。"] = "Some islands only appear while sailing.",
 	["王血很多，但會掉好武器和配件。等級差太多先別打。"] = "Bosses are tough but drop good items. Skip those far above your level.",
-	["過一段時間才會出現的敵人，後面有寫在哪個海。"] = "These appear from time to time. The sea is in the name.",
 	["要用特別的道具叫出來的王，新手先不用管。"] = "Bosses summoned with special items. Skip when new.",
 	["材料主要是拿去找鐵匠升級武器，升級後打人更痛。"] = "Materials are mostly for the Blacksmith: upgraded weapons hit harder.",
 	["幾乎每把武器升級都要，用得最多。"] = "Most weapon upgrades need these.",
@@ -73127,6 +73137,14 @@ local EN = {
 	["打不中時可以試。點地板、蓋東西的位置可能會歪掉。"] = "Try this if shots miss. Clicking the ground or building may be off.",
 	["會改子彈從哪裡射出，比較容易被抓到。"] = "Changes where shots start, easier to detect.",
 	["打開就好，會自己找代碼來換，拿到雙倍經驗。自己有代碼再打在下面。"] = "Just turn it on: it finds codes and redeems them for double XP. Type your own code below.",
+	["700 等就會去第二海，要解的任務會自己解。"] = "Goes to the Second Sea at level 700 and does the needed quest.",
+	["1500 等就會去第三海，要解的任務會自己解。"] = "Goes to the Third Sea at level 1500 and does the needed quests.",
+	["過一段時間才會出現的敵人，沒出現就等一下。"] = "Enemies that only appear now and then. If they are not here, wait.",
+	["要出海才用得到，新手可以先不看。"] = "Only for going out to sea. Beginners can skip this.",
+	["買不到、要解任務才有的好劍。"] = "Good swords you can only get from quests.",
+	["商人不是一直都在，開著等他來就會自己買。"] = "The dealers come and go. Leave this on and it buys when they show up.",
+	["把你現在的種族變強。V2 要 50 萬、V3 要 200 萬。"] = "Makes your race stronger. V2 costs 500K, V3 costs 2M.",
+	["這兩個是種族 V4 用的，種族要先升到 V3。"] = "These two are for race V4. Your race must be V3 first.",
 }
 -- 原本就是英文的字，中文模式要翻回來
 local ZH = { ["Menu key"] = "選單按鍵", ["Color"] = "顏色", ["Input"] = "色碼", ["Animation"] = "動畫", ["None"] = "無", ["Rainbow"] = "彩虹", ["Speed"] = "速度", ["Mode"] = "模式", ["Toggle"] = "切換", ["Key: None"] = "按鍵：無", ["Key: ..."] = "按鍵：…", ["Search"] = "搜尋", ["Clear Search"] = "清除搜尋", ["Loading catalog"] = "讀取中", ["No items available"] = "沒有項目", ["This catalog does not have any items yet."] = "這個分類目前沒有東西。", ["No matches"] = "找不到", ["Try a different search."] = "換個關鍵字試試。" }
