@@ -2951,7 +2951,7 @@ return function(base, buildVader)
 
 				local function register(kind, p, content)
 					if p.NoSave then return content end
-					local path = (Options.Key or sectionName) .. "/" .. kind .. "/" .. tostring(p.Name)
+					local path = (p.SaveKey or Options.Key or sectionName) .. "/" .. kind .. "/" .. tostring(p.Name)
 					local key, n = path, 1
 					while library.Registry[key] do n += 1 key = path .. "#" .. n end
 					library.Registry[key] = { kind = kind, content = content }
@@ -8780,7 +8780,7 @@ return function(base, buildKH, mode)
 
 				local function register(kind, p, content)
 					if p.NoSave then return content end
-					local path = (Options.Key or sectionName) .. "/" .. kind .. "/" .. tostring(p.Name)
+					local path = (p.SaveKey or Options.Key or sectionName) .. "/" .. kind .. "/" .. tostring(p.Name)
 					local key, n = path, 1
 					while library.Registry[key] do n += 1 key = path .. "#" .. n end
 					library.Registry[key] = { kind = kind, content = content }
@@ -8983,10 +8983,33 @@ return function(base, buildKH, mode)
 				function Section:CreateLabel(p)
 					local Content = { Name = p.Name, State = p.Text or "" }
 					local control = section:AddLabel({ Label = Content.State, TextSize = 14 })
+					-- 選單庫把字放在正中間往上下長，外框只算到下半，四行以上會往上凸出去；改成從上往下長
+					local function settle()
+						pcall(function()
+							local item = control._label
+							if not item then return end -- 有的樣式沒有這個欄位
+							item.AnchorPoint = Vector2.new(0, 0)
+							item.Position = UDim2.fromOffset(0, 2)
+						end)
+					end
+					settle()
+					-- 沒點開過的分頁，字要等點開才產生：產生（填進 _label）的那一刻再改
+					pcall(function()
+						local class = getmetatable(control)
+						if control._label or rawget(class, "__newindex") then return end
+						class.__newindex = function(self, key, value)
+							rawset(self, key, value)
+							if key == "_label" and typeof(value) == "Instance" then
+								value.AnchorPoint = Vector2.new(0, 0)
+								value.Position = UDim2.fromOffset(0, 2)
+							end
+						end
+					end)
 					function Content:Set(text)
 						if text == Content.State then return end
 						Content.State = text
 						control:SetLabel(text)
+						settle()
 					end
 					Content.Control = control
 					return Content
@@ -68041,17 +68064,20 @@ return function(window)
 	end)
 
 	---- 介面 ----
-	local function toggle(section, name, key)
-		local handle = section:CreateToggle({ Name = name, State = cfg[key], Callback = function(v) cfg[key] = v end })
+	-- saved：搬過位置的開關，用原本那一區的名字存檔，舊設定才讀得到
+	local function toggle(section, name, key, saved)
+		local handle = section:CreateToggle({ Name = name, SaveKey = saved, State = cfg[key], Callback = function(v) cfg[key] = v end })
 		S.handles[key] = handle
 		return handle
 	end
 	-- 會讓角色自己跑的開關；「全部停止」只關這些
-	local function runner(section, name, key)
+	local function runner(section, name, key, saved)
 		if cfg[key] == nil then cfg[key] = false end
 		S.stoppable[#S.stoppable + 1] = key
-		return toggle(section, name, key)
+		return toggle(section, name, key, saved)
 	end
+	-- 給新手看的一兩行說明
+	function S.hint(section, text) return section:CreateLabel({ Name = text, Text = text }) end
 	local function slider(section, name, key, min, max, stepSize)
 		section:CreateSlider({ Name = name, Min = min, Max = max, State = cfg[key], Decimals = stepSize or 1, Callback = function(v) cfg[key] = v end })
 	end
@@ -68089,101 +68115,162 @@ return function(window)
 		end
 	end
 
-	local farm = window:CreatePage({ Label = "刷怪", Icon = window.TabIcon and window.TabIcon("swords") or "" })
-	local main = farm:CreateSection({ Name = "自動刷怪", Key = "BF farm", Size = 290, Side = "Left" })
-	main:CreateButton({ Name = "全部停止", Callback = function()
-		for _, key in ipairs(S.stoppable) do
-			if S.handles[key] and cfg[key] then S.handles[key]:Set(false) end
+	local function newPage(name, icon) return window:CreatePage({ Label = name, Icon = window.TabIcon and window.TabIcon(icon) or "" }) end
+	do ---- 開始：新手只看這頁就夠 ----
+		local home = newPage("開始", "robot")
+		S.home = home
+		local now = home:CreateSection({ Name = "你現在到哪了", Key = "BF now", Size = 150, Side = "Left" })
+		local status = now:CreateLabel({ Name = "目前進度", Text = "讀取中…" })
+		local function comma(n) return (("%d"):format(n):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")) end
+		loop(3, function()
+			local data = LP:FindFirstChild("Data")
+			local level, beli, fragments = data and data:FindFirstChild("Level"), data and data:FindFirstChild("Beli"), data and data:FindFirstChild("Fragments")
+			if not level or not beli then return end
+			local lv = level.Value
+			local goal = "這是最後一個海了，繼續練等、打王就好"
+			if SEA == 1 then
+				goal = lv < 700 and ("再練 %d 等（到 700 等）就能去第二海"):format(700 - lv) or "可以去第二海了，打開下面的「等級夠了自動去下一海」"
+			elseif SEA == 2 then
+				goal = lv < 1500 and ("再練 %d 等（到 1500 等）就能去第三海"):format(1500 - lv) or "可以去第三海了，打開下面的「等級夠了自動去下一海」"
+			end
+			status:Set(("等級：%d（%s）\n錢：$%s\n碎片：%s\n下一步：%s"):format(lv, ({ "第一海", "第二海", "第三海" })[SEA] or "不認得的地圖", comma(beli.Value), comma(fragments and fragments.Value or 0), goal))
+		end)
+		now:CreateButton({ Name = "全部停止", Callback = function()
+			for _, key in ipairs(S.stoppable) do
+				if S.handles[key] and cfg[key] then S.handles[key]:Set(false) end
+			end
+			if S.onStop then S.onStop() end
+			release()
+		end })
+		local start = home:CreateSection({ Name = "新手照這個開就好", Key = "BF farm", Size = 200, Side = "Left" })
+		S.hint(start, "先開「自動練等」，角色會自己接任務、打怪、升級。")
+		runner(start, "自動練等（接任務）", "Level")
+		runner(start, "等級夠了自動去下一海", "AutoSea")
+		S.hint(start, "700 等去第二海、1500 等去第三海，要解的任務會自己解。")
+		local grow = home:CreateSection({ Name = "升級的點數要點哪裡", Key = "BF grow", Size = 130, Side = "Right" })
+		S.hint(grow, "用拳法就點近戰，用劍就點劍，用果實就點果實。怕死再加防禦。")
+		toggle(grow, "自動點能力值", "Stats")
+		do
+			local stats = { "Melee", "Defense", "Sword", "Gun", "Demon Fruit" }
+			grow:CreateMultibox({ Name = "點哪幾項（可多選）", State = { 1 }, Options = { "近戰", "防禦", "劍", "槍", "果實" }, Callback = function(list)
+				local picks = {}
+				for _, i in ipairs(list) do picks[#picks + 1] = stats[i] end
+				cfg.StatPicks = picks
+			end })
 		end
-		if S.onStop then S.onStop() end
-		release()
-	end })
-	runner(main, "自動練等（接任務）", "Level")
-	runner(main, "只刷選的怪", "Mob")
-	local refreshMobs = picker(main, "怪物", "MobName", "EnemySpawns", true)
-	main:CreateButton({ Name = "重新整理怪物清單", Callback = refreshMobs })
-	runner(main, "刷附近的怪", "Near")
-	slider(main, "附近範圍", "NearRange", 50, 2000, 10)
-	toggle(main, "不移動，打身邊的怪", "Aura")
-	local grow = farm:CreateSection({ Name = "成長", Key = "BF grow", Size = 110, Side = "Left" })
-	toggle(grow, "自動點能力值", "Stats")
-	do
-		local stats = { "Melee", "Defense", "Sword", "Gun", "Demon Fruit" }
-		grow:CreateMultibox({ Name = "點哪幾項（可多選）", State = { 1 }, Options = { "近戰", "防禦", "劍", "槍", "果實" }, Callback = function(list)
-			local picks = {}
-			for _, i in ipairs(list) do picks[#picks + 1] = stats[i] end
-			cfg.StatPicks = picks
-		end })
+		local side = home:CreateSection({ Name = "順便開，沒有壞處", Key = "BF side", Size = 160, Side = "Right" })
+		toggle(side, "防止閒置被踢", "AntiAfk", "BF server")
+		toggle(side, "自動兌換碼（會上網查）", "Codes", "BF shop")
+		S.hint(side, "兌換碼會給雙倍經驗，練等比較快。")
+		runner(side, "自動撿地上的果實", "Fruit", "BF fruit")
+		toggle(side, "自動收進倉庫", "Store", "BF fruit")
+		S.hint(side, "撿到或抽到的果實收進倉庫，死掉、離開都不會不見。")
 	end
-	local combatUI = farm:CreateSection({ Name = "打怪設定", Key = "BF fight", Size = 480, Side = "Right" })
-	do
-		local weapons = { "Melee", "Sword", "Blox Fruit" }
-		combatUI:CreateDropdown({ Name = "用什麼打", State = 1, Options = { "近戰", "劍", "果實" }, Callback = function(i) cfg.Weapon = weapons[i] or "Melee" end })
-	end
-	toggle(combatUI, "快速攻擊", "Attack")
-	slider(combatUI, "攻擊間隔 (秒)", "Interval", 0.1, 1, 0.05)
-	slider(combatUI, "攻擊距離", "Reach", 20, 80)
-	slider(combatUI, "站在怪上方", "Height", 5, 50)
-	toggle(combatUI, "普攻打整群（要用鐵錘這類武器）", "Sweep")
-	toggle(combatUI, "聚怪", "Bring")
-	toggle(combatUI, "旁邊有別的玩家也聚怪", "BringCrowd")
-	slider(combatUI, "聚怪數量", "BringCount", 2, 6)
-	slider(combatUI, "聚怪範圍", "BringRange", 50, 400, 10)
-	toggle(combatUI, "自動開武裝色", "Buso")
-	toggle(combatUI, "自動開見聞色", "Ken")
-	toggle(combatUI, "自動開種族能力", "Ability")
-	toggle(combatUI, "自動開種族覺醒", "Awake")
-	toggle(combatUI, "血少往上躲", "Retreat")
-	slider(combatUI, "血量低於 %", "RetreatHp", 5, 80)
 
-	local magic = farm:CreateSection({ Name = "技能", Key = "BF skill", Size = 310, Side = "Left" })
-	toggle(magic, "打怪時放技能", "UseSkill")
-	toggle(magic, "聚到 2 隻以上才放（下去放完就上來）", "GroupSkill")
-	slider(magic, "放技能時站多高", "SkillHeight", 3, 30)
-	for _, key in ipairs({ "Z", "X", "C", "V", "F" }) do toggle(magic, "用 " .. key .. " 技能", "Key" .. key) end
-	slider(magic, "按住幾秒", "Hold", 0.05, 3, 0.05)
-	local mastery = farm:CreateSection({ Name = "熟練度", Key = "BF mastery", Size = 130, Side = "Right" })
-	toggle(mastery, "殘血換武器練熟練度", "Mastery")
-	do
-		local weapons = { "Blox Fruit", "Gun", "Sword", "Melee" }
-		mastery:CreateDropdown({ Name = "練哪個", State = 1, Options = { "果實", "槍", "劍", "近戰" }, Callback = function(i) cfg.MasteryWeapon = weapons[i] or "Blox Fruit" end })
-	end
-	slider(mastery, "怪血量低於 %", "MasteryHp", 5, 90)
-	toggle(mastery, "輪流練所有的劍到 600", "SwordAll")
+	do ---- 刷怪 ----
+		local farm = newPage("刷怪", "swords")
+		S.farm = farm
+		local main = farm:CreateSection({ Name = "自己選要打什麼", Key = "BF farm", Size = 250, Side = "Left" })
+		S.hint(main, "只想練等的話，用「開始」分頁的自動練等就好，這裡不用開。")
+		runner(main, "只刷選的怪", "Mob")
+		local refreshMobs = picker(main, "怪物", "MobName", "EnemySpawns", true)
+		main:CreateButton({ Name = "重新整理怪物清單", Callback = refreshMobs })
+		runner(main, "刷附近的怪", "Near")
+		slider(main, "附近範圍", "NearRange", 50, 2000, 10)
+		toggle(main, "不移動，打身邊的怪", "Aura")
 
-	local world = window:CreatePage({ Label = "世界", Icon = window.TabIcon and window.TabIcon("map-2") or "" })
-	local go = world:CreateSection({ Name = "飛行傳送", Key = "BF travel", Size = 230, Side = "Left" })
-	slider(go, "移動速度", "Speed", 100, 350, 5)
-	local refreshIslands = picker(go, "島", "Island", "Locations", false)
-	travelToggle = go:CreateToggle({ Name = "飛去選的島", State = false, NoSave = true, Callback = function(v)
-		cfg.Travel = v
-		if not v then release() end
-	end })
-	go:CreateButton({ Name = "重新整理島嶼清單", Callback = refreshIslands })
-	for i, info in ipairs({ { "去第一海", "TravelMain" }, { "去第二海", "TravelDressrosa" }, { "去第三海", "TravelZou" } }) do
-		go:CreateButton({ Name = info[1], Confirm = true, Callback = function()
-			if SEA == i then notify("已經在這個海了") return end
-			call(info[2])
-		end })
+		local hit = farm:CreateSection({ Name = "用什麼打", Key = "BF fight", Size = 210, Side = "Right" })
+		do
+			local weapons = { "Melee", "Sword", "Blox Fruit" }
+			hit:CreateDropdown({ Name = "用什麼打", State = 1, Options = { "近戰", "劍", "果實" }, Callback = function(i) cfg.Weapon = weapons[i] or "Melee" end })
+		end
+		S.hint(hit, "近戰就是拳法。身上要有那一種才打得出來。")
+		toggle(hit, "快速攻擊", "Attack")
+		toggle(hit, "自動開武裝色", "Buso")
+		S.hint(hit, "武裝色要先在商店買，開了比較痛，也打得到元素果實的敵人。")
+		toggle(hit, "自動開見聞色", "Ken")
+		toggle(hit, "自動開種族能力", "Ability")
+		toggle(hit, "自動開種族覺醒", "Awake")
+
+		local safe = farm:CreateSection({ Name = "怕死保護", Key = "BF fight", Size = 90, Side = "Right" })
+		S.hint(safe, "血太少就先飛到天上，回到八成血再下來打。")
+		toggle(safe, "血少往上躲", "Retreat")
+		slider(safe, "血量低於 %", "RetreatHp", 5, 80)
+
+		local group = farm:CreateSection({ Name = "一次打很多隻", Key = "BF fight", Size = 170, Side = "Left" })
+		S.hint(group, "聚怪就是把旁邊的怪拉到一起，練等快很多。")
+		toggle(group, "聚怪", "Bring")
+		toggle(group, "旁邊有別的玩家也聚怪", "BringCrowd")
+		slider(group, "聚怪數量", "BringCount", 2, 6)
+		slider(group, "聚怪範圍", "BringRange", 50, 400, 10)
+		toggle(group, "普攻打整群（要用鐵錘這類武器）", "Sweep")
+
+		local magic = farm:CreateSection({ Name = "技能", Key = "BF skill", Size = 310, Side = "Left" })
+		S.hint(magic, "平常用普攻就夠了。技能會花能量，練到熟練度才會解鎖。")
+		toggle(magic, "打怪時放技能", "UseSkill")
+		toggle(magic, "聚到 2 隻以上才放（下去放完就上來）", "GroupSkill")
+		slider(magic, "放技能時站多高", "SkillHeight", 3, 30)
+		for _, key in ipairs({ "Z", "X", "C", "V", "F" }) do toggle(magic, "用 " .. key .. " 技能", "Key" .. key) end
+		slider(magic, "按住幾秒", "Hold", 0.05, 3, 0.05)
+
+		local mastery = farm:CreateSection({ Name = "熟練度", Key = "BF mastery", Size = 160, Side = "Right" })
+		S.hint(mastery, "武器用越多熟練度越高，會解鎖新技能。用哪個打死怪，就加哪個。")
+		toggle(mastery, "殘血換武器練熟練度", "Mastery")
+		do
+			local weapons = { "Blox Fruit", "Gun", "Sword", "Melee" }
+			mastery:CreateDropdown({ Name = "練哪個", State = 1, Options = { "果實", "槍", "劍", "近戰" }, Callback = function(i) cfg.MasteryWeapon = weapons[i] or "Blox Fruit" end })
+		end
+		slider(mastery, "怪血量低於 %", "MasteryHp", 5, 90)
+		toggle(mastery, "輪流練所有的劍到 600", "SwordAll")
+
+		local fine = farm:CreateSection({ Name = "進階（看不懂就別動）", Key = "BF fight", Size = 120, Side = "Right" })
+		slider(fine, "攻擊間隔 (秒)", "Interval", 0.1, 1, 0.05)
+		slider(fine, "攻擊距離", "Reach", 20, 80)
+		slider(fine, "站在怪上方", "Height", 5, 50)
 	end
-	local fruit = world:CreateSection({ Name = "果實", Key = "BF fruit", Size = 210, Side = "Left" })
-	runner(fruit, "自動抽果（冷卻好就去，抽到收倉庫）", "Gacha")
-	runner(fruit, "自動買果（會換掉現在吃的，只換更貴的）", "BuyFruit")
-	do
-		local names = {}
-		for i, info in ipairs(FRUITS) do names[i] = info.zh .. " " .. info.name .. " " .. (info.price >= 10000 and "$" .. info.price / 10000 .. "萬" or "$" .. info.price) end
-		fruit:CreateMultibox({ Name = "要買哪些果實（可多選）", State = {}, Options = names, Callback = function(list)
-			cfg.FruitPicks = {}
-			for _, i in ipairs(list) do if FRUITS[i] then cfg.FruitPicks[FRUITS[i].id] = true end end
-			fruitLook, fruitTarget = 0, nil
+
+	S.store = newPage("商店", "gift")
+	S.world = newPage("地圖", "map-2")
+	do ---- 地圖 ----
+		local go = S.world:CreateSection({ Name = "飛去某個島", Key = "BF travel", Size = 180, Side = "Left" })
+		S.hint(go, "選好島，再打開「飛去選的島」。到了會自己關掉。")
+		local refreshIslands = picker(go, "島", "Island", "Locations", false)
+		travelToggle = go:CreateToggle({ Name = "飛去選的島", State = false, NoSave = true, Callback = function(v)
+			cfg.Travel = v
+			if not v then release() end
 		end })
+		slider(go, "移動速度", "Speed", 100, 350, 5)
+		go:CreateButton({ Name = "重新整理島嶼清單", Callback = refreshIslands })
+		local seas = S.world:CreateSection({ Name = "換海", Key = "BF seas", Size = 130, Side = "Left" })
+		S.hint(seas, "去過的海才能直接去。第一次要先到 700 等或 1500 等解任務。")
+		for i, info in ipairs({ { "去第一海", "TravelMain" }, { "去第二海", "TravelDressrosa" }, { "去第三海", "TravelZou" } }) do
+			seas:CreateButton({ Name = info[1], Confirm = true, Callback = function()
+				if SEA == i then notify("已經在這個海了") return end
+				call(info[2])
+			end })
+		end
 	end
-	runner(fruit, "自動撿地上的果實", "Fruit")
-	toggle(fruit, "自動收進倉庫", "Store")
-	toggle(fruit, "不要跳出果實展示畫面", "NoPopup")
+	do ---- 果實 ----
+		local fruit = S.store:CreateSection({ Name = "果實", Key = "BF fruit", Size = 210, Side = "Left" })
+		S.hint(fruit, "吃了果實會有特殊能力，一次只能有一顆，再吃新的會蓋掉舊的。")
+		runner(fruit, "自動抽果（冷卻好就去，抽到收倉庫）", "Gacha")
+		S.hint(fruit, "抽果要花錢，抽到哪顆看運氣。")
+		runner(fruit, "自動買果（會換掉現在吃的，只換更貴的）", "BuyFruit")
+		do
+			local names = {}
+			for i, info in ipairs(FRUITS) do names[i] = info.zh .. " " .. info.name .. " " .. (info.price >= 10000 and "$" .. info.price / 10000 .. "萬" or "$" .. info.price) end
+			fruit:CreateMultibox({ Name = "要買哪些果實（可多選）", State = {}, Options = names, Callback = function(list)
+				cfg.FruitPicks = {}
+				for _, i in ipairs(list) do if FRUITS[i] then cfg.FruitPicks[FRUITS[i].id] = true end end
+				fruitLook, fruitTarget = 0, nil
+			end })
+		end
+		toggle(fruit, "不要跳出果實展示畫面", "NoPopup")
+	end
 
 	do -- 商店（獨立一塊：Lua 同一層最多 200 個變數）
-		local shop = world:CreateSection({ Name = "商店" .. (({ "（第一海）", "（第二海）", "（第三海）" })[SEA] or ""), Key = "BF shop", Size = 300, Side = "Right" })
+		local shop = S.store:CreateSection({ Name = "買東西" .. (({ "（第一海）", "（第二海）", "（第三海）" })[SEA] or ""), Key = "BF shop", Size = 300, Side = "Right" })
+		S.hint(shop, "先選哪一類，再選東西，看下面說明，最後按「買這個」。")
 		-- 名稱、封包、參數、師傅（武術先直接送封包買，不收才飛去師傅旁邊）、貝里、碎片；價錢抄自遊戲的 NPC 對話和價目表
 		-- npc = 遠端買沒反應時飛去找誰；near = 一定要在 NPC 旁邊買；need = 條件沒到時要怎麼做
 		local SHELF = {
@@ -68263,8 +68350,8 @@ return function(window)
 			["彈弓"] = { "槍", "最便宜的遠距離武器。" }, ["火槍"] = { "槍", "入門長槍。" }, ["燧發槍"] = { "槍", "入門手槍。" },
 			["精製彈弓"] = { "槍", "彈弓的加強版。" }, ["雙燧發槍"] = { "槍", "一次拿兩把手槍。" }, ["大砲"] = { "槍", "一發範圍大的重武器。" },
 			["超級彈弓"] = { "槍", "第二海的彈弓，比第一海的都強。" }, ["怪異左輪"] = { "槍", "詛咒船商人賣的左輪手槍。" },
-			["黑披風"] = { "配件", "穿在身上，加一點能力。" }, ["勾玉戒指"] = { "配件", "戴在身上，加一點能力。" },
-			["劍士帽"] = { "配件", "戴在頭上，用劍的人適合。", "要先去沙漠金字塔救 Hasan" }, ["食屍鬼面具"] = { "配件", "戴在臉上，加一點能力。" },
+			["黑披風"] = { "配件", "所有傷害 +5%，血量 +100。便宜，早點買。" }, ["勾玉戒指"] = { "配件", "果實傷害 +10%，用果實打的人適合。" },
+			["劍士帽"] = { "配件", "劍的傷害 +10%，用劍打的人適合。", "要先去沙漠金字塔救 Hasan" }, ["食屍鬼面具"] = { "配件", "用拳法打怪會回一點血，跑也比較快。" },
 			["食屍鬼種族"] = { "種族", "把你的種族換成食屍鬼，晚上會變強。現在的種族會被換掉。", "要先帶地獄火炬去找他" },
 			["生化人種族"] = { "種族", "把你的種族換成生化人，比較耐打。現在的種族會被換掉。", "條件沒到 NPC 不會賣" },
 			["隨機換種族"] = { "種族", "隨機換一個種族，換到哪個看運氣。現在的種族會被換掉。" },
@@ -68275,10 +68362,34 @@ return function(window)
 			["雙桅船"] = { "船", "中型船，比較耐打。" }, ["大雙桅船"] = { "船", "大型船，最耐打、能坐比較多人。" },
 			["Cyborg 的船"] = { "船", "解鎖一種特別的船，解鎖後再去船商那裡買來開。" }, ["守護者號"] = { "船", "特別的船。", "要先解鎖才買得到" },
 		}
-		local KINDS = { "拳法", "劍", "槍", "能力", "配件", "種族", "船", "其他" }
+		local KINDS = { "拳法", "劍", "槍", "能力", "配件", "種族", "船", "其他", "聖誕糖果" }
 		local ITEMS = {} -- 只放現在這個海的；認不出是哪個海就全部放
+		S.zhName = {} -- 遊戲裡的名字 → 商店用的中文名
 		for sea, list in ipairs(SHELF) do
+			for _, entry in ipairs(list) do
+				if entry[2] == "BuyItem" then S.zhName[entry[3]] = entry[1] elseif entry.ghost then S.zhName[entry[2]] = entry[1] end
+			end
 			if not SEA or sea == SEA then table.move(list, 1, #list, #ITEMS + 1, ITEMS) end
+		end
+		do -- 聖誕活動的糖果商人：賣什麼、賣多少都問伺服器；沒有活動就不會出現
+			local GOODS = {
+				["2x EXP (15 mins.)"] = { "雙倍經驗", "15 分鐘內打怪經驗變兩倍。" },
+				["Stats Refund"] = { "重置點數", "把點過的能力點全部拿回來，可以重新點。" },
+				["Race Reroll"] = { "糖果換種族", "隨機換一個種族，不用花碎片。現在的種族會被換掉。" },
+				["200 Fragments"] = { "200 碎片", "直接拿到 200 碎片。" }, ["500 Fragments"] = { "500 碎片", "直接拿到 500 碎片，比買 200 的划算。" },
+				["Elf Hat"] = { "精靈帽", "近戰傷害 +10%，跑得比較快。" }, ["Santa Hat"] = { "聖誕帽", "劍和果實傷害 +12.5%，血量 +400，跑得比較快。" }, ["Sleigh"] = { "雪橇", "聖誕限定的船。" },
+			}
+			local ok, count, shelves = pcall(commF.InvokeServer, commF, "Candies", "Check")
+			for i, shelf in ipairs(ok and tonumber(count) and type(shelves) == "table" and shelves or {}) do
+				for j, item in ipairs(shelf) do
+					local known = GOODS[item[1]]
+					local name = known and known[1] or tostring(item[1])
+					if tonumber(item[2]) and not INFO[name] then
+						ITEMS[#ITEMS + 1] = { name, candy = { i, j }, tonumber(item[2]) }
+						INFO[name] = { "聖誕糖果", known and known[2] or "聖誕活動的東西。" }
+					end
+				end
+			end
 		end
 		local REPLY = { -- 伺服器回的數字，每種封包意思不同
 			BuyItem = { [0] = "錢不夠", [2] = "你已經有了", [3] = "等級不夠" },
@@ -68408,6 +68519,11 @@ return function(window)
 			local entry = current
 			dirty = true
 			if entry.ghost then ghostBuy(entry) return end
+			if entry.candy then
+				local result = call("Candies", "Buy", entry.candy[1], entry.candy[2])
+				notify(entry[1] .. "：" .. (result == 1 and "換到了" or result == 2 and "糖果不夠，要 " .. entry[2] .. " 顆" or result == 3 and "你已經有了" or "沒換成"))
+				return
+			end
 			if entry.talk then talkBuy(entry) return end
 			if entry.near or entry.npc then
 				local poor = short(entry)
@@ -68435,6 +68551,10 @@ return function(window)
 		local TOOLS = { BuyBlackLeg = "Black Leg", BuyElectro = "Electro", BuyFishmanKarate = "Fishman Karate", BuySuperhuman = "Superhuman", BuyDeathStep = "Death Step",
 			BuySharkmanKarate = "Sharkman Karate", BuyElectricClaw = "Electric Claw", BuyDragonTalon = "Dragon Talon", BuyGodhuman = "Godhuman", BuySanguineArt = "Sanguine Art" }
 		local function verdict(entry) -- 現在能不能買
+			if entry.candy then
+				local have = tonumber((call("Candies", "Check"))) or 0
+				return have >= entry[2] and "✔ 可以買" or ("✘ 還不能買：糖果不夠，你有 " .. have)
+			end
 			local poor = not entry.ghost and short(entry)
 			if entry.ghost then
 				local offer = call("Ectoplasm", "BuyCheck", entry.ghost)
@@ -68465,6 +68585,7 @@ return function(window)
 			return poor and "✘ 還不能買：" .. poor or "✔ 錢夠，可以買"
 		end
 		local function price(entry)
+			if entry.candy then return entry[2] .. " 顆聖誕糖果" end
 			local parts = {}
 			local beli, fragments = entry[5], entry[6]
 			if entry.talk then beli, fragments = entry[2], entry[3] end
@@ -68494,14 +68615,14 @@ return function(window)
 	end
 	do -- 兌換碼
 		local code = ""
-		local gift = world:CreateSection({ Name = "兌換碼", Key = "BF shop", Size = 130, Side = "Right" })
+		local gift = S.store:CreateSection({ Name = "兌換碼", Key = "BF shop", Size = 130, Side = "Right" })
 		gift:CreateTextbox({ Name = "兌換碼", State = "", NoSave = true, Callback = function(text) code = text end })
 		gift:CreateButton({ Name = "兌換", Callback = function()
 			if code == "" or not remotes:FindFirstChild("Redeem") then return end
 			local ok, result = pcall(remotes.Redeem.InvokeServer, remotes.Redeem, code)
 			notify("兌換結果：" .. tostring(ok and result or "失敗"))
 		end })
-		toggle(gift, "自動兌換碼（會上網查）", "Codes")
+		S.hint(gift, "自己有代碼就打在上面。要自動的話，「開始」分頁有開關。")
 		-- 遊戲裡沒有代碼清單，只能去讀公開的攻略頁（只下載網頁，不送任何資料出去），再一個一個問伺服器
 		local PAGES = {
 			{ url = "https://beebom.com/roblox-blox-fruits-codes", from = 'id="h-all-new-blox-fruits-codes"', to = 'id="h-expired-blox-fruits-codes"',
@@ -68561,8 +68682,8 @@ return function(window)
 			end
 		end)
 	end
-	local server = world:CreateSection({ Name = "伺服器", Key = "BF server", Size = 270, Side = "Right" })
-	toggle(server, "防止閒置被踢", "AntiAfk")
+	local server = S.world:CreateSection({ Name = "伺服器", Key = "BF server", Size = 270, Side = "Right" })
+	S.hint(server, "人太多搶不到怪，或王不在，就換一個伺服器。")
 	local hopping = false
 	local function hop(fewest)
 		local browser = ReplicatedStorage:FindFirstChild("__ServerBrowser")
@@ -68668,8 +68789,8 @@ return function(window)
 		call = call, net = net, body = body, travel = travel, release = release, hunt = hunt, fight = fight, bombard = bombard,
 		clear = clear, find = find, enemies = enemies, plain = plain, notify = notify, once = once, isolated = isolated, loop = loop,
 		connect = connect, toggle = toggle, runner = runner, slider = slider, picker = picker, tool = tool, hold = hold, equip = equip, hitPart = hitPart,
-		giver = giver, nearestOf = nearestOf, reach = reach, world = world, visit = visit, npcPosition = npcPosition, touch = touch, job = job, mapPart = mapPart, skills = skills, press = press,
-		currentTask = currentTask, hop = hop, farm = farm, remotes = remotes, livingRoot = livingRoot, CASTLE = CASTLE, TEMPLE = TEMPLE,
+		giver = giver, nearestOf = nearestOf, reach = reach, visit = visit, npcPosition = npcPosition, touch = touch, job = job, mapPart = mapPart, skills = skills, press = press,
+		currentTask = currentTask, hop = hop, remotes = remotes, livingRoot = livingRoot, CASTLE = CASTLE, TEMPLE = TEMPLE,
 		getQuests = function() return quests end, alive = function() return alive end, hasQuest = function() return quest ~= nil end,
 		questCount = function() local info = quest and quest.Info return info and type(info.Task) == "table" and select(2, next(info.Task)) or 0 end,
 		level = function() return LP:FindFirstChild("Data") and LP.Data:FindFirstChild("Level") and LP.Data.Level.Value or 0 end,
@@ -68865,8 +68986,9 @@ return function(window, S)
 	S.farmAny = farmAny
 
 	---- 介面 ----
-	local page = window:CreatePage({ Label = "打王", Icon = window.TabIcon and window.TabIcon("crown") or "" })
+	local page = window:CreatePage({ Label = "打王與材料", Icon = window.TabIcon and window.TabIcon("crown") or "" })
 	local boss = page:CreateSection({ Name = "王", Key = "BF boss", Size = 230, Side = "Left" })
+	S.hint(boss, "王血很多，但會掉好武器和配件。等級差太多先別打。")
 	S.runner(boss, "打選的王", "Boss")
 	local refresh = S.picker(boss, "王", "BossName", "EnemySpawns", true, "Boss]")
 	boss:CreateButton({ Name = "重新整理王清單", Callback = refresh })
@@ -68874,24 +68996,95 @@ return function(window, S)
 	S.toggle(boss, "打王前先接任務", "BossQuest")
 	S.toggle(boss, "選的王不在就換伺服器", "BossHop")
 	local event = page:CreateSection({ Name = "菁英與突襲", Key = "BF event", Size = 150, Side = "Left" })
+	S.hint(event, "過一段時間才會出現的敵人，後面有寫在哪個海。")
 	S.runner(event, "菁英獵人（第三海）", "Elite")
 	S.toggle(event, "沒有菁英就換伺服器", "EliteHop")
 	S.runner(event, "海賊突襲（第三海城堡）", "PirateRaid")
 	S.runner(event, "工廠核心（第二海）", "Factory")
 	local summon = page:CreateSection({ Name = "召喚與打召喚王", Key = "BF summon", Size = 210, Side = "Right" })
+	S.hint(summon, "要用特別的道具叫出來的王，新手先不用管。")
 	S.runner(summon, "黑鬍子（第二海）", "Darkbeard")
 	S.runner(summon, "靈魂收割者", "SoulReaper")
 	S.runner(summon, "rip_indra（含踩色塊）", "Indra")
 	S.runner(summon, "蛋糕王子／麵團王", "Cake")
 	S.toggle(summon, "有聖杯就做甜聖杯", "SweetChalice")
 	S.runner(summon, "天空暴君", "Tyrant")
-	local gather = page:CreateSection({ Name = "骨頭與材料", Key = "BF material", Size = 150, Side = "Right" })
-	S.runner(gather, "刷骨頭", "Bones")
-	S.toggle(gather, "自動用骨頭抽獎", "BoneGacha")
-	S.runner(gather, "刷材料", "Material")
-	local labels = {}
+	-- 用途是從遊戲的鐵匠升級表和製作表算出來的：每種材料有幾把武器要用
+	local NOTES = {
+		{ "幾乎每把武器升級都要，用得最多。", "不用特別刷，練等時就會一直掉。", { "Leather", "Scrap Metal" } },
+		{ "升級第一海的劍和槍，閻魔也要。", "夠升級你在用的那把就好。", { "Angel Wings" } },
+		{ "升級很多劍和槍，以後學「神人」拳法也要。", "可以存 20 個，之後用得到。", { "Magma Ore" } },
+		{ "升級一些劍和槍，以後學「神人」拳法也要。", "可以存 20 個，之後用得到。", { "Fish Tail" } },
+		{ "只有 4 把劍升級要用。", "沒有要升級那幾把就不用刷。", { "Radioactive Material" } },
+		{ "升級三把傳說劍，以後學「神人」拳法也要。", "可以存 10 個，之後用得到。", { "Mystic Droplet" } },
+		{ "跟詛咒船商人換左輪、面具、午夜之刃和食屍鬼種族。", "想要那幾樣才值得刷。", { "Ectoplasm" } },
+		{ "升級煉獄劍和幾把槍。", "拿到煉獄劍再刷。", { "Vampire Fang" } },
+		{ "升級閻魔、Tushita、雙刀這些頂級劍。", "有那些劍才值得刷。", { "Mini Tusk" } },
+		{ "升級黑刀這類頂級武器，以後學「神人」拳法也要。", "可以存 10 個，之後用得到。", { "Dragon Scale" } },
+		{ "幾乎用不到，沒有武器升級要它。", "不值得刷。", { "Gunpowder" } },
+		{ "做甜聖杯（叫出麵團王），也能升級兩把劍。", "想打麵團王才值得刷。", { "Conjured Cocoa" } },
+		{ "只有 2 把頂級劍升級要用。", "有那些劍才值得刷。", { "Demonic Wisp" } },
+	}
+	local gather = page:CreateSection({ Name = "材料", Key = "BF material", Size = 230, Side = "Right" })
+	S.hint(gather, "材料主要是拿去找鐵匠升級武器，升級後打人更痛。")
+	local labels, dirty = {}, true
 	for i, entry in ipairs(MATERIALS) do labels[i] = entry[1] end
-	gather:CreateDropdown({ Name = "材料", State = 1, Options = labels, Callback = function(i) cfg.MaterialIndex = i end })
+	gather:CreateDropdown({ Name = "材料", State = 1, Options = labels, Callback = function(i) cfg.MaterialIndex, dirty = i, true end })
+	local about = gather:CreateLabel({ Name = "材料說明", Text = "讀取中…" })
+	S.runner(gather, "刷材料", "Material")
+	S.loop(1, function()
+		if not dirty then return end
+		dirty = false
+		local index = cfg.MaterialIndex
+		local note, entry = NOTES[index], MATERIALS[index]
+		local ok, bag = pcall(S.inventory)
+		local have = {}
+		for _, id in ipairs(note[3]) do
+			local record = ok and bag[id]
+			have[#have + 1] = tostring(record and record.Quantity or 0)
+		end
+		local where = {}
+		for sea, name in ipairs({ "第一海", "第二海", "第三海" }) do
+			if entry[sea + 1] then where[#where + 1] = name end
+		end
+		about:Set("用途：" .. note[1] .. "\n值得刷嗎：" .. note[2] .. "\n你有幾個：" .. table.concat(have, "、") .. "\n哪裡打得到：" .. table.concat(where, "、"))
+	end)
+	S.loop(30, function() dirty = true end)
+
+	-- 手上的武器升級要什麼：只問伺服器，不會真的升級
+	local ZH = { Leather = "皮革", ["Scrap Metal"] = "廢鐵", ["Angel Wings"] = "天使之翼", ["Magma Ore"] = "岩漿礦", ["Fish Tail"] = "魚尾", ["Radioactive Material"] = "放射性材料",
+		["Mystic Droplet"] = "神秘水滴", Ectoplasm = "靈質", ["Vampire Fang"] = "吸血鬼獠牙", ["Mini Tusk"] = "迷你象牙", ["Dragon Scale"] = "龍鱗", ["Conjured Cocoa"] = "魔法可可",
+		["Demonic Wisp"] = "惡魔殘息", ["Dark Fragment"] = "黑暗碎片", Meteorite = "隕石", Bones = "骨頭", ["Blaze Ember"] = "烈焰餘燼", ["Azure Ember"] = "藍火" }
+	local smith = page:CreateSection({ Name = "鐵匠：升級武器", Key = "BF smith", Size = 150, Side = "Left" })
+	local need = smith:CreateLabel({ Name = "升級說明", Text = "讀取中…" })
+	smith:CreateButton({ Name = "飛去找鐵匠", Callback = function()
+		S.errand = { "Blacksmith", function() S.notify("到了。跟鐵匠說話，選 Sword（劍）或 Gun（槍）就能升級") end }
+	end })
+	S.loop(20, function()
+		local weapon
+		for _, holder in ipairs({ S.LP:FindFirstChild("Backpack") or false, S.LP.Character or false }) do
+			for _, item in ipairs(holder and holder:GetChildren() or {}) do
+				if item:IsA("Tool") and (item.ToolTip == "Sword" or not weapon and item.ToolTip == "Gun") then weapon = item end
+			end
+		end
+		if not weapon then need:Set("你身上沒有劍或槍。拳法和果實不能在這裡升級。") return end
+		local offer = S.net("RF/EnchantInvoke", "CheckUpgrades", weapon)
+		if type(offer) ~= "table" or type(offer.Required) ~= "table" then need:Set("你的武器：" .. (S.zhName and S.zhName[weapon.Name] or weapon.Name) .. "\n這把不能再升級了。") return end
+		local parts, enough = {}, true
+		for _, item in ipairs(offer.Required) do
+			local have, want = tonumber(item.Count) or 0, tonumber(item.Required) or 0
+			if have < want then enough = false end
+			parts[#parts + 1] = ("%s %d/%d"):format(ZH[item.Name] or tostring(item.Name), have, want)
+		end
+		local gain = type(offer.ResultStats) == "table" and type(offer.ResultStats.New) == "table" and offer.ResultStats.New[1]
+		need:Set("你的武器：" .. (S.zhName and S.zhName[weapon.Name] or weapon.Name) .. "\n升級要：" .. table.concat(parts, "、")
+			.. (gain and "\n升級後：" .. tostring(gain):gsub("(%S+) Damage", "傷害 %1") or "") .. "\n" .. (enough and "✔ 材料夠了，去找鐵匠" or "✘ 材料還不夠"))
+	end)
+
+	local bones = page:CreateSection({ Name = "骨頭（第三海）", Key = "BF material", Size = 90, Side = "Right" })
+	S.hint(bones, "骨頭可以拿去抽獎，會抽到經驗、錢或稀有道具。")
+	S.runner(bones, "刷骨頭", "Bones")
+	S.toggle(bones, "自動用骨頭抽獎", "BoneGacha")
 	return function() end
 end
 		end)(), window, S)
@@ -69031,6 +69224,7 @@ return function(window, S)
 	---- 介面 ----
 	local page = window:CreatePage({ Label = "副本", Icon = window.TabIcon and window.TabIcon("building-castle") or "" })
 	local raid = page:CreateSection({ Name = "果實副本", Key = "BF raid", Size = 230, Side = "Left" })
+	S.hint(raid, "打副本會拿到碎片，也能讓果實技能覺醒變強。要先有晶片才能進去。")
 	S.runner(raid, "自動打副本", "Raid")
 	local chips = { "火焰", "冰", "地震", "光", "黑暗", "蜘蛛", "岩漿", "大佛", "沙", "鳳凰（進階）", "麵團（進階）" }
 	raid:CreateDropdown({ Name = "晶片", State = 1, Options = chips, Callback = function(i) cfg.Chip = CHIPS[i] or "Flame" end })
@@ -69040,9 +69234,11 @@ return function(window, S)
 	S.toggle(raid, "自動按開始", "RaidStart")
 	S.toggle(raid, "打完自動覺醒", "Awaken")
 	local law = page:CreateSection({ Name = "Law 副本（第二海）", Key = "BF law", Size = 90, Side = "Right" })
+	S.hint(law, "打一隻叫 Law 的王。晶片一個 1,000 碎片。")
 	S.runner(law, "自動打 Law", "Law")
 	S.toggle(law, "自動買 Law 晶片（花碎片）", "LawBuy")
 	local cave = page:CreateSection({ Name = "洞窟地下城", Key = "BF cave", Size = 60, Side = "Right" })
+	S.hint(cave, "先自己走進地下城，再打開這個。")
 	S.runner(cave, "清怪、撿鑰匙、開門", "Cave")
 	return function() end
 end
@@ -69326,6 +69522,7 @@ return function(window, S)
 	---- 介面 ----
 	local page = window:CreatePage({ Label = "海上", Icon = window.TabIcon and window.TabIcon("sailboat") or "" })
 	local boat = page:CreateSection({ Name = "船", Key = "BF boat", Size = 130, Side = "Left" })
+	S.hint(boat, "這頁大多是第三海才玩得到的，新手可以先不看。")
 	local BOATS = { "Dinghy", "PirateSloop", "PirateBrigade", "PirateGrandBrigade", "MarineSloop", "MarineBrigade", "MarineGrandBrigade", "Miracle", "The Sentinel", "Guardian", "Lantern", "Sleigh", "Beast Hunter", "Brig" }
 	boat:CreateDropdown({ Name = "買哪種船", State = 1, Options = { "小艇（免費）", "海賊單桅船", "海賊雙桅船", "海賊大雙桅船", "海軍單桅船", "海軍雙桅船", "海軍大雙桅船", "奇蹟號", "哨兵號", "守護者號", "燈籠號", "雪橇", "獵獸號", "橫帆船" },
 		Callback = function(i) cfg.BoatName = BOATS[i] or "Dinghy" end })
@@ -69333,6 +69530,7 @@ return function(window, S)
 	S.runner(boat, "自動開船到海域", "Sail")
 	S.job(230, "Sail", function() patrol() return true end)
 	local event = page:CreateSection({ Name = "海上事件", Key = "BF sea", Size = 230, Side = "Left" })
+	S.hint(event, "開船出去會遇到的敵人，要先有船。")
 	S.runner(event, "自動打海上事件", "SeaEvent")
 	S.toggle(event, "打鯊魚、食人魚、魚人船員", "SeaFish")
 	S.toggle(event, "打海賊船、鬼船", "SeaShip")
@@ -69341,6 +69539,7 @@ return function(window, S)
 	event:CreateDropdown({ Name = "打船和海獸用", State = 1, Options = { "果實技能", "近戰技能", "劍技能", "槍技能" }, Callback = function(i) cfg.SeaWeapon = weapons[i] or "Blox Fruit" end })
 	S.slider(event, "停在目標上方", "SeaHeight", 20, 300, 5)
 	local find = page:CreateSection({ Name = "找島", Key = "BF find", Size = 130, Side = "Right" })
+	S.hint(find, "有些島不是一直都在，要開船出去才會遇到。")
 	local labels = {}
 	for i, entry in ipairs(ISLANDS) do labels[i] = entry[1] end
 	find:CreateDropdown({ Name = "哪座島", State = 1, Options = labels, Callback = function(i) cfg.FindWhat = ISLANDS[i][2] end })
@@ -69391,7 +69590,7 @@ return function(window, S)
 	end
 
 	---- 開第二海 ----
-	S.job(500, "NewWorld", function()
+	local function newWorld()
 		if SEA ~= 1 then return false end
 		if S.level() < 700 then S.once("new", "開第二海要 700 等") return false end
 		local state = progress("DressrosaQuestProgress")
@@ -69415,7 +69614,8 @@ return function(window, S)
 		call("TravelDressrosa")
 		task.wait(3)
 		return true
-	end)
+	end
+	S.job(500, "NewWorld", newWorld)
 
 	-- 競技場踏板要照 1 到 8 踩，亂了會全部重置。飛過去會半路誤碰，所以停在上方 30 格，一塊一塊遠端碰（實測有效）
 	function S.stepPlates() -- 回傳 true = 踩完一輪或還在路上，false = 找不到踏板
@@ -69436,7 +69636,8 @@ return function(window, S)
 	end
 
 	---- 開第三海 ----
-	S.job(510, "ThirdWorld", function()
+	local begunAt = -100
+	local function thirdWorld()
 		if SEA ~= 2 then return false end
 		if S.level() < 1500 then S.once("third", "開第三海要 1500 等") return false end
 		local state = progress("BartiloQuestProgress")
@@ -69457,14 +69658,44 @@ return function(window, S)
 			refresh("BartiloQuestProgress")
 			return ok
 		end
-		-- 之後要拿一顆百萬以上的果實給 Trevor；那是使用者自己的果實，不自動交
-		S.once("trevor", "下一步要給 Trevor 一顆 100 萬以上的果實，請自己去交；交完會繼續")
-		local boss = S.find({ "rip_indra", "Don Swan" })
-		if boss then return S.fight(boss) end
-		if progress("ZQuestProgress", "Check") == nil then
-			call("ZQuestProgress", "Begin")
-			refresh("ZQuestProgress")
+		-- 照遊戲對話：0 = 可以去打 rip_indra、1 = 打完了、沒有回答 = 還沒打倒 Don Swan
+		local gate = progress("ZQuestProgress", "Check")
+		if gate == 1 then
+			call("TravelZou")
+			task.wait(3)
+			return true
 		end
+		if gate == 0 then
+			local boss = S.find({ "rip_indra" })
+			if boss then return S.fight(boss) end
+			if os.clock() - begunAt > 20 then
+				begunAt = os.clock()
+				call("ZQuestProgress", "Begin")
+				refresh("ZQuestProgress")
+				task.wait(2)
+			end
+			return true
+		end
+		-- Trevor：0 = 給過果實了、1 = 還沒拿果實來、2 = 身上有他要的果實
+		local trevor = progress("TalkTrevor", "1")
+		if trevor == 0 then
+			local boss = S.find({ "Don Swan" })
+			if boss then return S.fight(boss) end
+			S.once("donswan", "等 Don Swan 重生，出來就去打")
+		elseif trevor == 2 and cfg.GiveFruit then
+			return talk("Trevor", "TalkTrevor", "3")
+		elseif trevor == 2 then
+			S.once("trevor2", "Trevor 要你身上那顆果實。願意給的話，打開「任務」分頁的「可以把身上的果實交給 Trevor」")
+		elseif trevor == 1 then
+			S.once("trevor1", "去第三海要給 Trevor 一顆 100 萬以上的果實，先從倉庫拿一顆到身上")
+		end
+		return false
+	end
+	S.job(510, "ThirdWorld", thirdWorld)
+	-- 「開始」分頁的開關：等級到了才動，還沒到就讓給自動練等
+	S.job(490, "AutoSea", function()
+		if SEA == 1 then return S.level() >= 700 and newWorld() or false end
+		if SEA == 2 then return S.level() >= 1500 and thirdWorld() or false end
 		return false
 	end)
 
@@ -69674,16 +69905,21 @@ return function(window, S)
 	local page = window:CreatePage({ Label = "任務", Icon = window.TabIcon and window.TabIcon("clipboard-list") or "" })
 	S.itemPage = page
 	local sea = page:CreateSection({ Name = "開新海", Key = "BF unlock", Size = 90, Side = "Left" })
+	S.hint(sea, "「開始」分頁的「等級夠了自動去下一海」會做一樣的事，開那個就好。")
 	S.runner(sea, "開第二海（700 等）", "NewWorld")
 	S.runner(sea, "開第三海（1500 等）", "ThirdWorld")
+	S.toggle(sea, "可以把身上的果實交給 Trevor", "GiveFruit")
+	S.hint(sea, "去第三海一定要交一顆 100 萬以上的果實，交了就拿不回來。")
 	local sword = page:CreateSection({ Name = "名劍與霸氣", Key = "BF sword", Size = 210, Side = "Left" })
+	S.hint(sword, "買不到、要解任務才有的好劍。每一把在不同的海。")
 	S.runner(sword, "Saber 劍（第一海）", "Saber")
 	S.runner(sword, "閻魔（30 菁英後）", "Yama")
 	S.runner(sword, "Tushita（拿到聖火炬後）", "Tushita")
 	S.runner(sword, "彩虹霸氣", "Rainbow")
 	S.toggle(sword, "傳說劍商人來了就買（花貝里）", "BuySword")
 	S.toggle(sword, "霸氣顏色商人來了就買（花碎片）", "BuyColor")
-	local race = page:CreateSection({ Name = "種族", Key = "BF race", Size = 170, Side = "Left" })
+	local race = page:CreateSection({ Name = "種族升級", Key = "BF race", Size = 170, Side = "Left" })
+	S.hint(race, "把你現在的種族變強。V2 要 50 萬、V3 要 200 萬，都在第二海做。")
 	S.runner(race, "種族 V2（三朵花）", "RaceV2")
 	S.runner(race, "種族 V3：自動接和交", "RaceV3")
 	race:CreateButton({ Name = "去時間神殿", Callback = function() call("RaceV4Progress", "Teleport") end })
@@ -69693,11 +69929,13 @@ return function(window, S)
 		if S.remotes:FindFirstChild("CommE") then S.remotes.CommE:FireServer("ActivateAbility") end
 	end })
 	local chest = page:CreateSection({ Name = "寶箱", Key = "BF chest", Size = 110, Side = "Right" })
+	S.hint(chest, "缺錢的時候開這個，會飛去撿島上的寶箱。")
 	S.runner(chest, "自動開寶箱", "Chest")
 	cfg.ChestStop = true
 	S.toggle(chest, "拿到聖杯或黑暗之拳就停", "ChestStop")
 	S.toggle(chest, "開完就換伺服器", "ChestHop")
 	local dojo = page:CreateSection({ Name = "道場與龍獵人（第三海）", Key = "BF dojo", Size = 110, Side = "Right" })
+	S.hint(dojo, "到第三海才用得到。")
 	-- 按鈕只登記要跑的腿，飛過去和送出都在工作裡做
 	S.job(20, "Errand", function()
 		local errand = S.errand
@@ -69750,6 +69988,7 @@ return function(window, S)
 
 	---- 世界分頁加一格：飛去 NPC ----
 	local people = S.world:CreateSection({ Name = "找 NPC", Key = "BF npc", Size = 110, Side = "Left" })
+	S.hint(people, "選名字，按「飛去這個 NPC」就會帶你過去。")
 	local function names()
 		local seen, list = {}, {}
 		for _, folder in ipairs({ workspace:FindFirstChild("NPCs") or false, game:GetService("ReplicatedStorage"):FindFirstChild("NPCs") or false }) do
@@ -70338,7 +70577,8 @@ return function(window, S)
 	end)
 
 	---- 選單 ----
-	local section = S.farm:CreateSection({ Name = "第一海特殊任務", Key = "BF moment", Size = 90, Side = "Left" })
+	local section = S.itemPage:CreateSection({ Name = "第一海特殊任務", Key = "BF moment", Size = 90, Side = "Left" })
+	S.hint(section, "每座島各有一個，解了給很多經驗。只有在第一海能解。")
 	S.runner(section, "自動解特殊任務（每個帳號一次，給大量經驗）", "Moment")
 	section:CreateButton({ Name = "看解了幾個", Callback = function()
 		task.spawn(function()
@@ -70487,6 +70727,7 @@ return function(window, S)
 
 	---- 介面 ----
 	local section = S.itemPage:CreateSection({ Name = "第二海隱藏任務", Key = "BF sea2", Size = 190, Side = "Right" })
+	S.hint(section, "解了會給好東西。等級還沒到的會自己等，直接開第一個就好。")
 	S.runner(section, "全部照等級自動解", "Sea2All")
 	for _, quest in ipairs(QUESTS) do S.runner(section, quest.name, quest.key) end
 	section:CreateButton({ Name = "看進度", Callback = function()
@@ -70507,6 +70748,84 @@ return function(window, S)
 end
 		end)(), window, S)
 		if ok then parts[#parts + 1] = result else warn("[PW] bf_sea2 沒有載入：" .. tostring(result)) end
+	end
+	do
+		local ok, result = pcall((function()
+-- 自動換種族：碎片夠了就換，換到想要的那個就停
+return function(window, S)
+	local cfg, call, LP = S.cfg, S.call, S.LP
+	local RACES = { -- 選單文字、遊戲裡的名字
+		{ "人類", "Human" }, { "兔子（跑得快）", "Mink" }, { "魚人（泡水不扣血）", "Fishman" }, { "天使（跳得高）", "Skypiea" },
+		{ "食屍鬼（要 100 靈質＋地獄火炬）", "Ghoul" }, { "生化人（要 2,500 碎片）", "Cyborg" },
+	}
+	local function plain(id)
+		for _, race in ipairs(RACES) do
+			if race[2] == id then return (race[1]:gsub("（.*", "")) end
+		end
+		return id
+	end
+	cfg.RaceWant, cfg.RaceTries = 1, 3
+	local tries = 0
+
+	local section = S.store:CreateSection({ Name = "自動換種族", Key = "BF autorace", Size = 190, Side = "Left" })
+	S.hint(section, "碎片夠了就自動換，換到你要的就停。現在的種族會被換掉。")
+	local labels = {}
+	for i, race in ipairs(RACES) do labels[i] = race[1] end
+	section:CreateDropdown({ Name = "想要哪個種族", State = 1, Options = labels, Callback = function(i) cfg.RaceWant = i end })
+	S.slider(section, "最多換幾次（一次 3,000 碎片）", "RaceTries", 1, 30)
+	S.toggle(section, "自動換種族（花碎片）", "AutoRace")
+	S.hint(section, "前四種是隨機抽的，可能要換好幾次。碎片打副本會給。")
+
+	S.loop(4, function()
+		if not cfg.AutoRace then tries = 0 return end
+		local want = RACES[cfg.RaceWant]
+		local data = LP:FindFirstChild("Data")
+		local race, fragments = data and data:FindFirstChild("Race"), data and data:FindFirstChild("Fragments")
+		if not want or not race or not fragments or race.Value == "" then return end
+		local function stop(message)
+			S.notify(message)
+			S.handles.AutoRace:Set(false)
+		end
+		local function lack(price)
+			if fragments.Value >= price then return false end
+			S.once("race" .. price, ("換種族要 %d 碎片，你有 %d。夠了會自己換"):format(price, fragments.Value))
+			return true
+		end
+		if race.Value == want[2] then stop("你現在就是" .. plain(want[2]) .. "，自動換種族停了") return end
+		if race:FindFirstChild("Evolved") then stop("你的種族已經升到 V2 以上，怕你白練，所以不自動換") return end
+		if S.SEA == 1 then S.once("racesea", "換種族的商人在第二海，到了會自己換") return end
+
+		if want[2] == "Ghoul" then
+			local offer = call("Ectoplasm", "BuyCheck", 4)
+			if offer == 1 then call("Ectoplasm", "Change", 4)
+			elseif offer == 3 then S.once("ghoul3", "食屍鬼：要先帶地獄火炬去詛咒船找商人")
+			elseif not offer then S.once("ghoul0", "食屍鬼：靈質不夠，要 100。夠了會自己換")
+			elseif offer == true then call("Ectoplasm", "Buy", 4) end
+			return
+		end
+		if want[2] == "Cyborg" then
+			if not call("CyborgTrainer", "Check") then S.once("cyborg", "生化人：條件還沒到，那邊還不肯換") return end
+			if not lack(2500) then call("CyborgTrainer", "Buy") end
+			return
+		end
+
+		if tries >= cfg.RaceTries then stop(("換了 %d 次還沒換到，先停。想繼續就再打開"):format(tries)) return end
+		if lack(3000) then return end
+		if not call("BlackbeardReward", "Reroll", "1") then S.once("reroll", "換種族的商人現在不肯換，等一下會再問") return end
+		if not cfg.AutoRace then return end
+		if call("BlackbeardReward", "Reroll", "2") ~= 1 then return end
+		tries += 1
+		local before = race.Value
+		for _ = 1, 15 do -- 種族更新會慢一點
+			if race.Value ~= before then break end
+			task.wait(0.2)
+		end
+		S.notify(("第 %d 次換到：%s"):format(tries, plain(race.Value)))
+	end)
+	return function() end
+end
+		end)(), window, S)
+		if ok then parts[#parts + 1] = result else warn("[PW] bf_race 沒有載入：" .. tostring(result)) end
 	end
 
 	if not SEA then once("sea", "不認得這個地圖，自動練等不能用") end
@@ -72652,6 +72971,137 @@ local EN = {
 	["✘ 還不能買：要先解任務"] = "✘ Not yet: do the quest first",
 	["✘ 還不能買：條件還沒到"] = "✘ Not yet: requirements not met",
 	["問不到，買之前先看遊戲裡的 NPC"] = "Unknown, check the NPC in game first",
+	["開始"] = "Start",
+	["地圖"] = "Map",
+	["打王與材料"] = "Bosses & materials",
+	["你現在到哪了"] = "Where you are",
+	["新手照這個開就好"] = "New here? Turn these on",
+	["先開「自動練等」，角色會自己接任務、打怪、升級。"] = "Turn on Auto level first. It takes quests, fights and levels up by itself.",
+	["等級夠了自動去下一海"] = "Go to the next sea when level is enough",
+	["700 等去第二海、1500 等去第三海，要解的任務會自己解。"] = "Sea 2 at level 700, sea 3 at 1500. The quests are done for you.",
+	["升級的點數要點哪裡"] = "Where to put stat points",
+	["用拳法就點近戰，用劍就點劍，用果實就點果實。怕死再加防禦。"] = "Fists: Melee. Sword: Sword. Fruit: Fruit. Add Defense if you die a lot.",
+	["順便開，沒有壞處"] = "Safe to leave on",
+	["兌換碼會給雙倍經驗，練等比較快。"] = "Codes give double XP, so you level faster.",
+	["撿到或抽到的果實收進倉庫，死掉、離開都不會不見。"] = "Fruits go to storage, so you keep them if you die or leave.",
+	["自己選要打什麼"] = "Pick what to fight",
+	["只想練等的話，用「開始」分頁的自動練等就好，這裡不用開。"] = "To just level up, use Auto level on the Start page instead.",
+	["近戰就是拳法。身上要有那一種才打得出來。"] = "Melee means fighting style. You must own the type you pick.",
+	["武裝色要先在商店買，開了比較痛，也打得到元素果實的敵人。"] = "Buy Aura in the shop first. It hits harder and hits elemental users.",
+	["怕死保護"] = "Stay alive",
+	["血太少就先飛到天上，回到八成血再下來打。"] = "Flies up when health is low and returns at 80%.",
+	["一次打很多隻"] = "Hit many at once",
+	["聚怪就是把旁邊的怪拉到一起，練等快很多。"] = "Pulls nearby enemies together, much faster leveling.",
+	["平常用普攻就夠了。技能會花能量，練到熟練度才會解鎖。"] = "Normal attacks are enough. Skills cost energy and unlock with mastery.",
+	["武器用越多熟練度越高，會解鎖新技能。用哪個打死怪，就加哪個。"] = "Mastery unlocks skills. The weapon that gets the kill gains it.",
+	["進階（看不懂就別動）"] = "Advanced (leave as is if unsure)",
+	["飛去某個島"] = "Fly to an island",
+	["選好島，再打開「飛去選的島」。到了會自己關掉。"] = "Pick an island, then turn on the fly switch. It turns off on arrival.",
+	["換海"] = "Change sea",
+	["去過的海才能直接去。第一次要先到 700 等或 1500 等解任務。"] = "Only works for seas you unlocked. The first time needs level 700 or 1500 and a quest.",
+	["吃了果實會有特殊能力，一次只能有一顆，再吃新的會蓋掉舊的。"] = "A fruit gives powers. You can only have one; a new one replaces it.",
+	["抽果要花錢，抽到哪顆看運氣。"] = "Rolling costs money and the fruit is random.",
+	["買東西"] = "Buy things",
+	["買東西（第一海）"] = "Buy things (sea 1)",
+	["買東西（第二海）"] = "Buy things (sea 2)",
+	["買東西（第三海）"] = "Buy things (sea 3)",
+	["先選哪一類，再選東西，看下面說明，最後按「買這個」。"] = "Pick a category, pick an item, read below, then press Buy.",
+	["自己有代碼就打在上面。要自動的話，「開始」分頁有開關。"] = "Type your own code here. The Start page has an auto switch.",
+	["人太多搶不到怪，或王不在，就換一個伺服器。"] = "Too crowded or no boss? Change server.",
+	["所有傷害 +5%，血量 +100。便宜，早點買。"] = "All damage +5%, health +100. Cheap, buy it early.",
+	["果實傷害 +10%，用果實打的人適合。"] = "Fruit damage +10%. Good for fruit users.",
+	["劍的傷害 +10%，用劍打的人適合。"] = "Sword damage +10%. Good for sword users.",
+	["用拳法打怪會回一點血，跑也比較快。"] = "Heals a little when you punch enemies, and you run faster.",
+	["聖誕糖果"] = "Christmas candy",
+	["雙倍經驗"] = "Double XP",
+	["15 分鐘內打怪經驗變兩倍。"] = "Double XP for 15 minutes.",
+	["重置點數"] = "Reset stats",
+	["糖果換種族"] = "Race reroll (candy)",
+	["隨機換一個種族，不用花碎片。現在的種族會被換掉。"] = "Random race without fragments. Replaces your race.",
+	["200 碎片"] = "200 fragments",
+	["500 碎片"] = "500 fragments",
+	["直接拿到 200 碎片。"] = "Gives 200 fragments.",
+	["直接拿到 500 碎片，比買 200 的划算。"] = "Gives 500 fragments, better value than 200.",
+	["精靈帽"] = "Elf Hat",
+	["聖誕帽"] = "Santa Hat",
+	["近戰傷害 +10%，跑得比較快。"] = "Melee damage +10%, faster running.",
+	["劍和果實傷害 +12.5%，血量 +400，跑得比較快。"] = "Sword and fruit damage +12.5%, health +400, faster running.",
+	["聖誕限定的船。"] = "A Christmas-only boat.",
+	["聖誕活動的東西。"] = "A Christmas event item.",
+	["自動換種族"] = "Auto race change",
+	["碎片夠了就自動換，換到你要的就停。現在的種族會被換掉。"] = "Rerolls when you have enough fragments and stops at the one you want. Replaces your race.",
+	["想要哪個種族"] = "Race you want",
+	["人類"] = "Human",
+	["兔子（跑得快）"] = "Rabbit (fast)",
+	["魚人（泡水不扣血）"] = "Shark (safe in water)",
+	["天使（跳得高）"] = "Angel (jumps high)",
+	["食屍鬼（要 100 靈質＋地獄火炬）"] = "Ghoul (100 ectoplasm + Hellfire Torch)",
+	["生化人（要 2,500 碎片）"] = "Cyborg (2,500 fragments)",
+	["最多換幾次（一次 3,000 碎片）"] = "Max rerolls (3,000 fragments each)",
+	["自動換種族（花碎片）"] = "Auto race change (uses fragments)",
+	["前四種是隨機抽的，可能要換好幾次。碎片打副本會給。"] = "The first four are random, it may take a few tries. Raids give fragments.",
+	["「開始」分頁的「等級夠了自動去下一海」會做一樣的事，開那個就好。"] = "The next-sea switch on the Start page does the same thing.",
+	["可以把身上的果實交給 Trevor"] = "Allow giving my held fruit to Trevor",
+	["去第三海一定要交一顆 100 萬以上的果實，交了就拿不回來。"] = "Sea 3 needs a fruit worth 1M+. You do not get it back.",
+	["買不到、要解任務才有的好劍。每一把在不同的海。"] = "Good swords you can only get from quests, in different seas.",
+	["種族升級"] = "Race upgrade",
+	["把你現在的種族變強。V2 要 50 萬、V3 要 200 萬，都在第二海做。"] = "Makes your race stronger. V2 costs 500K, V3 costs 2M, both in sea 2.",
+	["缺錢的時候開這個，會飛去撿島上的寶箱。"] = "Short on money? This flies to chests.",
+	["到第三海才用得到。"] = "Only useful in sea 3.",
+	["選名字，按「飛去這個 NPC」就會帶你過去。"] = "Pick a name and press Fly to this NPC.",
+	["每座島各有一個，解了給很多經驗。只有在第一海能解。"] = "One per island, lots of XP. Sea 1 only.",
+	["解了會給好東西。等級還沒到的會自己等，直接開第一個就好。"] = "Gives good items. Just turn on the first one; it waits for your level.",
+	["打副本會拿到碎片，也能讓果實技能覺醒變強。要先有晶片才能進去。"] = "Raids give fragments and awaken fruit skills. You need a chip to enter.",
+	["打一隻叫 Law 的王。晶片一個 1,000 碎片。"] = "Fights the boss Law. The chip costs 1,000 fragments.",
+	["先自己走進地下城，再打開這個。"] = "Walk into the dungeon first, then turn this on.",
+	["這頁大多是第三海才玩得到的，新手可以先不看。"] = "Most of this page is for sea 3. New players can skip it.",
+	["開船出去會遇到的敵人，要先有船。"] = "Enemies you meet while sailing. You need a boat.",
+	["有些島不是一直都在，要開船出去才會遇到。"] = "Some islands only appear while sailing.",
+	["王血很多，但會掉好武器和配件。等級差太多先別打。"] = "Bosses are tough but drop good items. Skip those far above your level.",
+	["過一段時間才會出現的敵人，後面有寫在哪個海。"] = "These appear from time to time. The sea is in the name.",
+	["要用特別的道具叫出來的王，新手先不用管。"] = "Bosses summoned with special items. Skip when new.",
+	["材料主要是拿去找鐵匠升級武器，升級後打人更痛。"] = "Materials are mostly for the Blacksmith: upgraded weapons hit harder.",
+	["幾乎每把武器升級都要，用得最多。"] = "Most weapon upgrades need these.",
+	["不用特別刷，練等時就會一直掉。"] = "No, they drop while you level.",
+	["升級第一海的劍和槍，閻魔也要。"] = "Upgrades sea 1 swords and guns, and Yama.",
+	["夠升級你在用的那把就好。"] = "Only enough for the weapon you use.",
+	["升級很多劍和槍，以後學「神人」拳法也要。"] = "Upgrades many weapons; also needed for Godhuman.",
+	["可以存 20 個，之後用得到。"] = "Save 20 for later.",
+	["升級一些劍和槍，以後學「神人」拳法也要。"] = "Upgrades some weapons; also needed for Godhuman.",
+	["只有 4 把劍升級要用。"] = "Only 4 swords need it.",
+	["沒有要升級那幾把就不用刷。"] = "Not unless you upgrade those.",
+	["升級三把傳說劍，以後學「神人」拳法也要。"] = "Upgrades the three legendary swords; also needed for Godhuman.",
+	["可以存 10 個，之後用得到。"] = "Save 10 for later.",
+	["跟詛咒船商人換左輪、面具、午夜之刃和食屍鬼種族。"] = "Trade on the Cursed Ship for the revolver, mask, Midnight Blade and Ghoul race.",
+	["想要那幾樣才值得刷。"] = "Only if you want those.",
+	["升級煉獄劍和幾把槍。"] = "Upgrades Rengoku and some guns.",
+	["拿到煉獄劍再刷。"] = "Wait until you have Rengoku.",
+	["升級閻魔、Tushita、雙刀這些頂級劍。"] = "Upgrades top swords like Yama, Tushita and CDK.",
+	["有那些劍才值得刷。"] = "Only if you own those swords.",
+	["升級黑刀這類頂級武器，以後學「神人」拳法也要。"] = "Upgrades top weapons like Dark Blade; also needed for Godhuman.",
+	["幾乎用不到，沒有武器升級要它。"] = "Almost useless, no weapon upgrade needs it.",
+	["不值得刷。"] = "Not worth it.",
+	["做甜聖杯（叫出麵團王），也能升級兩把劍。"] = "Makes the Sweet Chalice (summons Dough King); also upgrades two swords.",
+	["想打麵團王才值得刷。"] = "Only if you want Dough King.",
+	["只有 2 把頂級劍升級要用。"] = "Only 2 top swords need it.",
+	["鐵匠：升級武器"] = "Blacksmith: weapon upgrade",
+	["飛去找鐵匠"] = "Fly to the Blacksmith",
+	["你身上沒有劍或槍。拳法和果實不能在這裡升級。"] = "No sword or gun on you. Fists and fruits cannot be upgraded here.",
+	["這把不能再升級了。"] = "This one cannot be upgraded further.",
+	["✔ 材料夠了，去找鐵匠"] = "✔ Enough materials, go to the Blacksmith",
+	["✘ 材料還不夠"] = "✘ Not enough materials yet",
+	["骨頭（第三海）"] = "Bones (sea 3)",
+	["骨頭可以拿去抽獎，會抽到經驗、錢或稀有道具。"] = "Bones are for a lucky draw: XP, money or rare items.",
+	["這是最後一個海了，繼續練等、打王就好"] = "This is the last sea. Keep leveling and fighting bosses.",
+	["可以去第三海了，打開下面的「等級夠了自動去下一海」"] = "Ready for sea 3, turn on the next-sea switch below",
+	["可以去第二海了，打開下面的「等級夠了自動去下一海」"] = "Ready for sea 2, turn on the next-sea switch below",
+	["第一海"] = "Sea 1",
+	["第二海"] = "Sea 2",
+	["第三海"] = "Sea 3",
+	["第一海、第二海"] = "Sea 1, sea 2",
+	["第一海、第三海"] = "Sea 1, sea 3",
+	["第一海、第二海、第三海"] = "All seas",
+	["第二海、第三海"] = "Sea 2, sea 3",
 }
 -- 原本就是英文的字，中文模式要翻回來
 local ZH = { ["Menu key"] = "選單按鍵", ["Color"] = "顏色", ["Input"] = "色碼", ["Animation"] = "動畫", ["None"] = "無", ["Rainbow"] = "彩虹", ["Speed"] = "速度", ["Mode"] = "模式", ["Toggle"] = "切換", ["Key: None"] = "按鍵：無", ["Key: ..."] = "按鍵：…", ["Search"] = "搜尋", ["Clear Search"] = "清除搜尋", ["Loading catalog"] = "讀取中", ["No items available"] = "沒有項目", ["This catalog does not have any items yet."] = "這個分類目前沒有東西。", ["No matches"] = "找不到", ["Try a different search."] = "換個關鍵字試試。" }
@@ -72663,6 +73113,8 @@ local PREFIX = {
 	["已刪除 "] = "Deleted ",
 	["已自動載入 "] = "Auto loaded ",
 	["這是什麼："] = "What it is: ", ["價錢："] = "Price: ", ["條件："] = "Needs: ", ["現在："] = "Now: ",
+	["等級："] = "Level: ", ["錢："] = "Money: ", ["碎片："] = "Fragments: ", ["下一步："] = "Next: ", ["用途："] = "Used for: ", ["值得刷嗎："] = "Worth farming? ",
+	["你有幾個："] = "You have: ", ["哪裡打得到："] = "Drops in: ", ["你的武器："] = "Your weapon: ", ["升級要："] = "Upgrade needs: ", ["升級後："] = "After upgrade: ",
 }
 
 return function(menuGui, otherGuis)
