@@ -8857,7 +8857,7 @@ return function(base, buildKH, mode)
 					end
 					sync()
 					local add = multi and section.AddMultiDropdown or section.AddDropdown
-					control = add(section, { Label = p.Name, Options = table.clone(labels), Default = picked(), OnChanged = changed })
+					control = add(section, { Label = p.Name, Options = table.clone(labels), Default = picked(), OnChanged = changed, Width = p.Width })
 					show()
 					Content.Callback(Content.State)
 					Content.Control = control
@@ -26204,7 +26204,7 @@ textButton.Size = UDim2.fromOffset(0, v123.Row.ControlHeight)
 textButton.ClipsDescendants = true
 textButton.AutomaticSize = Enum.AutomaticSize.X
 else
-textButton.Size = UDim2.fromOffset(137, 24)
+textButton.Size = UDim2.fromOffset(arg.Width or 137, 24)
 end
 
 textButton.Parent = parent
@@ -26351,6 +26351,7 @@ Search = arg4.Search == true,
 Inline = arg4.Inline == true,
 CloseOnSelect = arg4.CloseOnSelect == true,
 MaxWidth = arg4.MaxWidth or 300,
+Width = arg4.Width,
 Options = table.clone(arg4.Options or {}),
 _labelByValue = arg4.Labels or {},
 Value = arg6,
@@ -26366,7 +26367,7 @@ _parentOverlay = nil,
 }, index2)
 
 fn37(obj)
-local n = 138
+local n = (obj.Width or 137) + 1
 
 if obj.Inline then
 n = nil
@@ -67391,15 +67392,32 @@ return function(window)
 		end
 		return true
 	end
+	local stuckFruit = {} -- 到了旁邊卻撿不起來的
 	local function findFruit()
 		for _, item in ipairs(workspace:GetChildren()) do
-			if (item:IsA("Tool") or item:IsA("Model")) and item.Name:find("Fruit", 1, true) and not item:FindFirstChildOfClass("Humanoid") then
-				local handle = item:FindFirstChild("Handle") or item:FindFirstChildWhichIsA("BasePart", true)
-				if handle then return handle, item end
+			if (item:IsA("Tool") or item:IsA("Model")) and item.Name:find("Fruit", 1, true) and not stuckFruit[item] then
+				-- 真的果實都有 Handle；場景裡有個叫 Fruit1 的展示人偶，沒有 Handle
+				local handle = item:FindFirstChild("Handle")
+				if handle and handle:IsA("BasePart") then return handle, item end
 			end
 		end
 	end
-	local function npcPosition(name) -- 同名的有好幾個，挑最近的
+	-- 遊戲只把附近的 NPC 放進場景；遠的要問牠自己的名單（far），整個海的都在裡面
+	local farAt = {}
+	local function farPositions(name)
+		local known = farAt[name]
+		if known and os.clock() - known.at < 10 then return known end
+		known = { at = os.clock() }
+		farAt[name] = known
+		pcall(isolated, function()
+			for _, npc in ipairs(require(ReplicatedStorage.NPCManager).getNPCsByName(name)) do
+				local instance = npc._modelState and npc._modelState._instance
+				if instance then known[#known + 1] = instance:GetPivot().Position end
+			end
+		end)
+		return known
+	end
+	local function npcPosition(name, far) -- 同名的有好幾個，挑最近的
 		local _, root = body()
 		local best, bestDistance = nil, math.huge
 		for _, folder in ipairs({ workspace:FindFirstChild("NPCs") or false, ReplicatedStorage:FindFirstChild("NPCs") or false }) do
@@ -67411,11 +67429,16 @@ return function(window)
 				end
 			end
 		end
+		if best or not far then return best end
+		for _, position in ipairs(farPositions(name)) do
+			local distance = root and (position - root.Position).Magnitude or 0
+			if distance < bestDistance then best, bestDistance = position, distance end
+		end
 		return best
 	end
 	-- 飛到 NPC 旁：true 到了、false 還在路上、nil 這個海沒有
 	local function visit(name)
-		local position = npcPosition(name)
+		local position = npcPosition(name, true)
 		if not position then
 			once("npc" .. name, "這個海找不到 NPC：" .. name)
 			return nil
@@ -67470,12 +67493,16 @@ return function(window)
 		local place = origin and origin:FindFirstChild("Locations") and cfg.Island and origin.Locations:FindFirstChild(cfg.Island)
 		return place and place.CFrame.Position
 	end
-	local travelToggle, hideAt, buying
+	local travelToggle, hideAt, buying, purchase
+	local fruitSince = {}
 	job(250, "Fruit", function()
-		local handle = findFruit()
+		local handle, item = findFruit()
 		if not handle then return false end
 		once(handle, "找到果實：" .. handle.Parent.Name)
-		travel(handle.CFrame, 3)
+		if travel(handle.CFrame, 3) then
+			fruitSince[item] = fruitSince[item] or os.clock()
+			if os.clock() - fruitSince[item] > 6 then stuckFruit[item] = true end
+		end
 		return true
 	end)
 	local function storeFruits() -- 把身上的果實收進倉庫
@@ -67503,7 +67530,7 @@ return function(window)
 		if os.time() < gachaWait then return false end
 		local beli = LP:FindFirstChild("Data") and LP.Data:FindFirstChild("Beli")
 		if beli and beli.Value < gachaPrice then return false end
-		local position = npcPosition(GACHA_NPC) or GACHA_AT[SEA]
+		local position = npcPosition(GACHA_NPC, true) or GACHA_AT[SEA]
 		if not position then
 			tell("這個海的抽果 NPC 位置還沒查到，走到牠附近就會自己抽")
 			return false
@@ -67578,13 +67605,13 @@ return function(window)
 		end
 		if buying then
 			local entry = buying
-			local position = npcPosition(entry[4])
+			local position = npcPosition(entry[4], true)
 			if not position then
 				buying = nil
-				notify("這個海找不到賣「" .. entry[1] .. "」的 NPC")
+				notify("這個海沒有教「" .. entry[1]:match("^(%S+)") .. "」的師傅")
 			elseif travel(CFrame.new(position + Vector3.new(0, 3, 3)), 6) then
 				buying = nil
-				notify("購買 " .. entry[1] .. "：" .. tostring((call(entry[2], entry[3]))))
+				purchase(entry)
 			end
 			return
 		end
@@ -67808,22 +67835,53 @@ return function(window)
 	toggle(fruit, "自動收進倉庫", "Store")
 
 	local shop = world:CreateSection({ Name = "商店", Key = "BF shop", Size = 150, Side = "Right" })
+	-- 顯示文字、封包、參數、師傅（武術要站在師傅旁邊才買得到）、貝里、碎片；價錢抄自遊戲裡 NPC 的對話
 	local ITEMS = {
-		{ "武裝色", "BuyHaki", "Buso" }, { "空中跳", "BuyHaki", "Geppo" }, { "剃", "BuyHaki", "Soru" }, { "見聞色", "KenTalk", "Buy" },
-		-- 武術要站在師傅旁邊才買得到，第四格是師傅的名字
-		{ "黑腳", "BuyBlackLeg", nil, "Dark Step Teacher" }, { "電擊", "BuyElectro", nil, "Mad Scientist" },
-		{ "魚人空手道", "BuyFishmanKarate", nil, "Water Kung-fu Teacher" }, { "超人", "BuySuperhuman", nil, "Martial Arts Master" },
-		{ "死亡腳", "BuyDeathStep", nil, "Phoeyu, the Reformed" }, { "鯊魚空手道", "BuySharkmanKarate", nil, "Sharkman Teacher" },
-		{ "電爪", "BuyElectricClaw", nil, "Previous Hero" }, { "龍爪", "BuyDragonTalon", nil, "Uzoth" },
-		{ "神人", "BuyGodhuman", nil, "Ancient Monk" }, { "血色藝術", "BuySanguineArt", nil, "Shafi" },
+		{ "空中跳 $1萬", "BuyHaki", "Geppo", nil, 10000 }, { "武裝色 $2.5萬", "BuyHaki", "Buso", nil, 25000 },
+		{ "剃 $10萬", "BuyHaki", "Soru", nil, 100000 }, { "見聞色 $75萬", "KenTalk", "Buy", nil, 750000 },
+		{ "黑腳 $15萬", "BuyBlackLeg", nil, "Dark Step Teacher", 150000 }, { "電擊 $50萬", "BuyElectro", nil, "Mad Scientist", 500000 },
+		{ "魚人空手道 $75萬", "BuyFishmanKarate", nil, "Water Kung-fu Teacher", 750000 }, { "超人 $300萬", "BuySuperhuman", nil, "Martial Arts Master", 3000000 },
+		{ "死亡腳 $250萬+5千碎片", "BuyDeathStep", nil, "Phoeyu, the Reformed", 2500000, 5000 },
+		{ "鯊魚空手道 $250萬+5千碎片", "BuySharkmanKarate", nil, "Sharkman Teacher", 2500000, 5000 },
+		{ "電爪 $300萬+5千碎片", "BuyElectricClaw", nil, "Previous Hero", 3000000, 5000 },
+		{ "龍爪 $300萬+5千碎片", "BuyDragonTalon", nil, "Uzoth", 3000000, 5000 },
+		{ "神人 $500萬+5千碎片", "BuyGodhuman", nil, "Ancient Monk", 5000000, 5000 },
+		{ "血色藝術 $500萬+5千碎片", "BuySanguineArt", nil, "Shafi", 5000000, 5000 },
 	}
 	local item, labels = 1, {}
 	for i, entry in ipairs(ITEMS) do labels[i] = entry[1] end
-	shop:CreateDropdown({ Name = "商品", State = 1, Options = labels, NoSave = true, Callback = function(i) item = i end })
+	local function money(name)
+		local value = LP:FindFirstChild("Data") and LP.Data:FindFirstChild(name)
+		return value and value.Value or 0
+	end
+	local function comma(n)
+		local text = ("%d"):format(n):reverse():gsub("(%d%d%d)", "%1,"):reverse()
+		return (text:gsub("^,", ""))
+	end
+	local function short(entry) -- 錢不夠的話，差在哪裡
+		local beli, fragments = money("Beli"), money("Fragments")
+		if beli < entry[5] then return ("錢不夠，要 $%s，你有 $%s"):format(comma(entry[5]), comma(beli)) end
+		if fragments < (entry[6] or 0) then return ("碎片不夠，要 %s，你有 %s"):format(comma(entry[6]), comma(fragments)) end
+	end
+	function purchase(entry)
+		local name = entry[1]:match("^(%S+)")
+		local result = call(entry[2], entry[3])
+		local good = result == (entry[2] == "KenTalk" and 0 or 1)
+		notify(name .. "：" .. (good and "買到了" or result == 2 and "你已經會了" or type(result) == "string" and "師傅說「" .. result .. "」"
+			or short(entry) or entry[2] == "KenTalk" and "NPC 不肯教，等級或條件還沒到" or result == 3 and "師傅說條件還沒到"
+			or "伺服器不賣（回傳 " .. tostring(result) .. "）"))
+	end
+	shop:CreateDropdown({ Name = "商品", Width = 178, State = 1, Options = labels, NoSave = true, Callback = function(i) item = i end })
 	shop:CreateButton({ Name = "購買（武術會先飛到師傅旁）", Confirm = true, Callback = function()
 		local entry = ITEMS[item]
-		if entry[4] then buying = entry return end
-		notify("購買 " .. entry[1] .. "：" .. tostring((call(entry[2], entry[3]))))
+		if not entry[4] then purchase(entry) return end
+		local name = entry[1]:match("^(%S+)")
+		-- 多帶一個 true 是只問不買：1 = 已經學過（換回來不用錢）、3 或一句話 = 條件還沒到
+		local state = call(entry[2], true)
+		local why = state ~= 1 and (type(state) == "string" and "條件還沒到，師傅說「" .. state .. "」" or state == 3 and "條件還沒到，師傅不肯教" or short(entry))
+		if why then notify(name .. "：" .. why) return end
+		buying = entry
+		notify(name .. "：飛去找師傅")
 	end })
 	local code = ""
 	shop:CreateTextbox({ Name = "兌換碼", State = "", NoSave = true, Callback = function(text) code = text end })
@@ -70994,6 +71052,20 @@ local EN = {
 	["點射間隔 (毫秒)"] = "Tap Interval (ms)",
 	["龍爪"] = "Dragon Talon",
 	["龍鱗"] = "Dragon Scale",
+	["空中跳 $1萬"] = "Air Jump $10K",
+	["武裝色 $2.5萬"] = "Aura $25K",
+	["剃 $10萬"] = "Flash Step $100K",
+	["見聞色 $75萬"] = "Instinct $750K",
+	["黑腳 $15萬"] = "Dark Step $150K",
+	["電擊 $50萬"] = "Electric $500K",
+	["魚人空手道 $75萬"] = "Water Kung-fu $750K",
+	["超人 $300萬"] = "Superhuman $3M",
+	["死亡腳 $250萬+5千碎片"] = "Death Step $2.5M+5K frags",
+	["鯊魚空手道 $250萬+5千碎片"] = "Sharkman $2.5M+5K frags",
+	["電爪 $300萬+5千碎片"] = "Electric Claw $3M+5K frags",
+	["龍爪 $300萬+5千碎片"] = "Dragon Talon $3M+5K frags",
+	["神人 $500萬+5千碎片"] = "Godhuman $5M+5K frags",
+	["血色藝術 $500萬+5千碎片"] = "Sanguine Art $5M+5K frags",
 }
 -- 原本就是英文的字，中文模式要翻回來
 local ZH = { ["Menu key"] = "選單按鍵", ["Color"] = "顏色", ["Input"] = "色碼", ["Animation"] = "動畫", ["None"] = "無", ["Rainbow"] = "彩虹", ["Speed"] = "速度", ["Mode"] = "模式", ["Toggle"] = "切換", ["Key: None"] = "按鍵：無", ["Key: ..."] = "按鍵：…", ["Search"] = "搜尋", ["Clear Search"] = "清除搜尋", ["Loading catalog"] = "讀取中", ["No items available"] = "沒有項目", ["This catalog does not have any items yet."] = "這個分類目前沒有東西。", ["No matches"] = "找不到", ["Try a different search."] = "換個關鍵字試試。" }
