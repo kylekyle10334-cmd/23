@@ -66681,7 +66681,7 @@ return function(window)
 		Weapon = "Melee", Attack = true, Interval = 0.15, Reach = 60, Height = 20,
 		Bring = true, BringCrowd = false, BringCount = 5, BringRange = 250, GroupSkill = true, SkillHeight = 8, Sweep = false, Speed = 190, Buso = true, Ability = false,
 		Retreat = true, RetreatHp = 35, Stats = false, StatPicks = { "Melee" }, Gacha = false,
-		Fruit = false, Store = false, Travel = false, Island = nil, AntiAfk = true,
+		Fruit = false, Store = false, Codes = false, Travel = false, Island = nil, AntiAfk = true,
 		Aura = false, UseSkill = false, KeyZ = true, KeyX = true, KeyC = true, KeyV = true, KeyF = false, Hold = 0.2,
 		Mastery = false, MasteryWeapon = "Blox Fruit", MasteryHp = 30, Awake = false, Ken = false,
 	}
@@ -67890,6 +67890,65 @@ return function(window)
 		local ok, result = pcall(remotes.Redeem.InvokeServer, remotes.Redeem, code)
 		notify("兌換結果：" .. tostring(ok and result or "失敗"))
 	end })
+	toggle(shop, "自動兌換碼（會上網查）", "Codes")
+	-- 遊戲裡沒有代碼清單，只能去讀公開的攻略頁（只下載網頁，不送任何資料出去），再一個一個問伺服器
+	local PAGES = {
+		{ url = "https://beebom.com/roblox-blox-fruits-codes", from = 'id="h-all-new-blox-fruits-codes"', to = 'id="h-expired-blox-fruits-codes"',
+			row = "<tr[^>]*>(.-)</tr>", split = "<td[^>]*>(.-)</td>%s*<td[^>]*>(.-)</td>" },
+		{ url = "https://allthings.how/blox-fruits-codes/", from = 'id="working-blox-fruits-codes"', to = "<h2",
+			row = "<li[^>]*>(.-)</li>", split = "^%s*<code[^>]*>(.-)</code>(.*)$" },
+	}
+	local function readPage(page)
+		local ok, html = pcall(function() return game:HttpGet(page.url) end)
+		local start = ok and type(html) == "string" and html:find(page.from, 1, true)
+		local finish = start and html:find(page.to, start + #page.from, true)
+		local list = {}
+		if not finish then return list end
+		for row in html:sub(start, finish - 1):gmatch(page.row) do
+			local name, reward = row:match(page.split)
+			name = name and name:gsub("<[^>]+>", ""):match("^%s*(.-)%s*$")
+			if name and #name >= 3 and #name <= 40 and not name:find("[^%w_]") and #list < 100 then
+				list[#list + 1] = { name, reward:gsub("<[^>]+>", " "):lower() }
+			end
+		end
+		return list
+	end
+	local sent, nextLook = {}, 0
+	loop(3, function()
+		if not cfg.Codes or os.clock() < nextLook or not remotes:FindFirstChild("Redeem") then return end
+		if not body() then return end -- 還在選隊伍、還沒生出來
+		local list = {}
+		for _, page in ipairs(PAGES) do
+			if #list == 0 then list = readPage(page) end
+		end
+		if #list == 0 then
+			nextLook = os.clock() + 300
+			notify("查不到兌換碼清單，五分鐘後再試")
+			return
+		end
+		nextLook = os.clock() + 1800
+		local won, used, dead, kept = 0, 0, 0, 0
+		for _, entry in ipairs(list) do
+			local key = entry[1]:upper()
+			if not (cfg.Codes and alive) then nextLook = 0 return end
+			if not sent[key] then
+				-- 重置能力點的不送：會把點好的能力全部退回
+				if key:find("RESET") or entry[2]:find("reset") or entry[2]:find("refund") then
+					sent[key] = true
+					kept += 1
+				else
+					local ok, result = pcall(remotes.Redeem.InvokeServer, remotes.Redeem, entry[1])
+					local text = tostring(ok and result or ""):lower()
+					sent[key] = ok or nil -- 連線出錯的下次再送
+					if text:find("success") then won += 1 elseif text:find("already") then used += 1 else dead += 1 end
+					task.wait(1)
+				end
+			end
+		end
+		if won + used + dead + kept > 0 then
+			notify(("兌換碼：成功 %d 個、用過 %d 個、沒收 %d 個，留著 %d 個重置能力點的沒用"):format(won, used, dead, kept))
+		end
+	end)
 
 	local server = world:CreateSection({ Name = "伺服器", Key = "BF server", Size = 270, Side = "Right" })
 	toggle(server, "防止閒置被踢", "AntiAfk")
