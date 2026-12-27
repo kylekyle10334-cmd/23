@@ -66678,8 +66678,8 @@ return function(window)
 	local cfg = {
 		Level = false, Near = false, NearRange = 300, Mob = false, MobName = nil,
 		Weapon = "Melee", Attack = true, Interval = 0.15, Reach = 60, Height = 20,
-		Bring = true, BringCount = 3, Speed = 190, Buso = true, Ability = false,
-		Retreat = true, RetreatHp = 35, Stats = false, Stat = "Melee",
+		Bring = true, BringCrowd = false, BringCount = 5, BringRange = 250, GroupSkill = true, SkillHeight = 8, Sweep = false, Speed = 190, Buso = true, Ability = false,
+		Retreat = true, RetreatHp = 35, Stats = false, StatPicks = { "Melee" }, Gacha = false,
 		Fruit = false, Store = false, Travel = false, Island = nil, AntiAfk = true,
 		Aura = false, UseSkill = false, KeyZ = true, KeyX = true, KeyC = true, KeyV = true, KeyF = false, Hold = 0.2,
 		Mastery = false, MasteryWeapon = "Blox Fruit", MasteryHp = 30, Awake = false, Ken = false,
@@ -66715,6 +66715,7 @@ return function(window)
 		return ok and result or nil, ok
 	end
 	local quests, guide, combat, registerAttack, registerHit
+	local sweeps = {} -- 普攻有範圍段的武器：{ hit = 第幾段, count = 共幾段 }
 	-- 身上的任務：遊戲不讓我們直接讀，只能聽它每次更新時送來的內容（沒任務時是 nil）
 	local quest
 	local questEvent = remotes:FindFirstChild("QuestUpdate")
@@ -66732,6 +66733,16 @@ return function(window)
 			end)
 		end
 		if not combat then pcall(function() combat = require(ReplicatedStorage.Modules.CombatUtil) end) end
+		if not next(sweeps) then
+			pcall(function() -- 哪些武器的哪一段普攻是伺服器自己算範圍的（鐵錘第 3 段之類）
+				for name, data in pairs(require(ReplicatedStorage.Modules.WeaponData)) do
+					local basic = type(data) == "table" and type(data.Moveset) == "table" and data.Moveset.Basic
+					for index, swing in ipairs(type(basic) == "table" and basic or {}) do
+						if type(swing) == "table" and swing.AOEDelay then sweeps[name] = { hit = index, count = #basic } end
+					end
+				end
+			end)
+		end
 	end
 
 	local function body()
@@ -66746,11 +66757,12 @@ return function(window)
 	local function livingRoot(model)
 		local humanoid = model:FindFirstChildOfClass("Humanoid")
 		local root = model:FindFirstChild("HumanoidRootPart")
-		if humanoid and root and humanoid.Health > 0 then return root, humanoid end
+		-- 位置壞掉（NaN）或被彈到天邊的怪不能用，跟著牠會連自己都壞掉
+		if humanoid and root and humanoid.Health > 0 and math.abs(root.Position.Y) < 1e5 then return root, humanoid end
 	end
 
 	---- 移動：每幀往目標推，途中關碰撞、停掉重力 ----
-	local goal, collided, float = nil, {}, nil
+	local goal, collided, float, lastGood = nil, {}, nil, nil
 	local function release()
 		goal = nil
 		if float then float:Destroy() float = nil end
@@ -66782,6 +66794,13 @@ return function(window)
 			float.Velocity = Vector3.zero
 			float.Parent = root
 		end
+		if root.Position.Y == root.Position.Y then
+			lastGood = root.Position
+		elseif lastGood then -- 自己的位置壞掉了：放回上一個好的位置
+			root.CFrame = CFrame.new(lastGood)
+		end
+		root.AssemblyAngularVelocity = Vector3.zero
+		if goal.Position ~= goal.Position then return end
 		local offset = goal.Position - root.Position
 		local step = cfg.Speed * math.min(dt, 0.1)
 		if offset.Magnitude <= step then
@@ -66995,24 +67014,92 @@ return function(window)
 		end
 		return false
 	end
-	-- 只拉自己有控制權的怪；旁邊有別人就不拉
-	local function gather(target)
-		if not cfg.Bring then return end
-		local center = target.HumanoidRootPart.CFrame
-		if othersNear(center.Position) then return end
-		local moved = 1
-		for _, model in ipairs(enemies(plain(target.Name))) do
-			if moved >= cfg.BringCount then break end
-			local root = model.HumanoidRootPart
-			local distance = (root.Position - center.Position).Magnitude
-			if model ~= target and distance > 6 and distance <= 250 and (not isnetworkowner or isnetworkowner(root)) then
-				root.CanCollide = false
-				root.CFrame = center
-				moved += 1
-			elseif model ~= target and distance <= 6 then
-				moved += 1
+	-- 聚怪：只拉得動「我們有控制權」的怪。控制權看模擬範圍，平常只有約 40 格；
+	-- 把它拉到最大，實測 170 格外的也拿得到。2.5 秒還沒拿到的才飛到牠頭上拿。旁邊有別人就不拉。
+	local oldRadius
+	local function widen(value)
+		if not sethiddenproperty then return end
+		pcall(function()
+			if not oldRadius and gethiddenproperty then oldRadius = gethiddenproperty(LP, "SimulationRadius") end
+			sethiddenproperty(LP, "SimulationRadius", value)
+		end)
+	end
+	local camp = { center = nil, name = nil, at = 0, skip = setmetatable({}, { __mode = "k" }) }
+	-- 疊在同一點的怪會互相推擠、彈飛到地圖外，所以拉過來的要定住並關掉碰撞
+	local held = {}
+	local function letGo(model)
+		if held[model] then held[model]:Destroy() held[model] = nil end
+	end
+	local function pin(model, root)
+		if held[model] and held[model].Parent == root then return end
+		letGo(model)
+		local force = Instance.new("BodyVelocity")
+		force.Name = "PW_Hold"
+		force.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+		force.Velocity = Vector3.zero
+		force.Parent = root
+		held[model] = force
+	end
+	connect(RunService.Stepped, function()
+		for model in pairs(held) do
+			if os.clock() - camp.at > 1 or not model.Parent or not livingRoot(model) then
+				letGo(model)
+			else
+				for _, part in ipairs(model:GetDescendants()) do
+					if part:IsA("BasePart") then part.CanCollide = false end
+				end
 			end
 		end
+	end)
+	local function gather(target)
+		local center = target.HumanoidRootPart.CFrame
+		if not cfg.Bring or not cfg.BringCrowd and othersNear(center.Position) then camp.center = nil return 1, nil end
+		local name = plain(target.Name)
+		-- 換一群、或離太久了，才重新決定聚在哪
+		if camp.name ~= name or not camp.center or os.clock() - camp.at > 3 or (camp.center.Position - center.Position).Magnitude > cfg.BringRange then
+			camp.name, camp.center = name, center
+			table.clear(camp.skip)
+		end
+		camp.at = os.clock()
+		center = camp.center
+		widen(math.huge)
+		local count, far, farDistance = 0, nil, math.huge
+		local list = enemies(name)
+		table.sort(list, function(a, b)
+			return (a.HumanoidRootPart.Position - center.Position).Magnitude < (b.HumanoidRootPart.Position - center.Position).Magnitude
+		end)
+		for _, model in ipairs(list) do
+			if count >= cfg.BringCount then break end
+			local root = model.HumanoidRootPart
+			local distance = (root.Position - center.Position).Magnitude
+			if distance > cfg.BringRange then break end
+			if not isnetworkowner or isnetworkowner(root) then
+				pin(model, root)
+				if distance > 3 then root.CFrame = center end
+				root.AssemblyLinearVelocity = Vector3.zero
+				count += 1
+			elseif distance <= 8 then
+				count += 1
+			else
+				camp.skip[model] = camp.skip[model] or os.clock() + 2.5
+				if camp.skip[model] < os.clock() and distance < farDistance then far, farDistance = model, distance end
+			end
+		end
+		if count >= cfg.BringCount then far = nil end
+		return count, far
+	end
+	-- 飛到遠的那隻頭上拿控制權；拿到或試太久就結束
+	local fetching, fetchAt = nil, 0
+	local function fetch(model)
+		local root = livingRoot(model)
+		if not root then fetching = nil return false end
+		if fetching ~= model then fetching, fetchAt = model, os.clock() end
+		if os.clock() - fetchAt > 4 then -- 4 秒還拿不到就先放過牠 20 秒
+			camp.skip[model], fetching = os.clock() + 20, nil
+			return false
+		end
+		travel(CFrame.new(root.Position + Vector3.new(0, 12, 0)), 5)
+		return true
 	end
 	local function tool(name) -- 身上有沒有這個道具
 		local character = LP.Character
@@ -67024,19 +67111,29 @@ return function(window)
 		if item and humanoid and item.Parent == LP.Backpack then humanoid:EquipTool(item) end
 		return item
 	end
+	local function sweepOf(item) -- 這把武器的範圍段，沒有就是 nil
+		return item and sweeps[(item.Name:gsub("%s", ""):lower())]
+	end
 	local function equip(weapon)
 		weapon = weapon or cfg.Weapon
 		local character, _, humanoid = body()
 		if not character then return end
+		local wanted -- 開了「普攻打整群」就優先拿有範圍的那把
+		for _, holder in ipairs(cfg.Sweep and { character, LP.Backpack } or {}) do
+			for _, item in ipairs(holder:GetChildren()) do
+				if not wanted and item:IsA("Tool") and item.ToolTip == weapon and sweepOf(item) then wanted = item end
+			end
+		end
 		for _, holder in ipairs({ character, LP.Backpack }) do
 			for _, tool in ipairs(holder:GetChildren()) do
-				if tool:IsA("Tool") and tool.ToolTip == weapon then
+				if tool:IsA("Tool") and tool.ToolTip == weapon and (not wanted or tool == wanted) then
 					if holder ~= character then humanoid:EquipTool(tool) end
 					return tool
 				end
 			end
 		end
 	end
+	local sweeping, sweepAt, sweepIndex = false, 0, 0 -- 正貼在怪堆前面揮、上一下的時間、揮到第幾段
 	local HIT_PARTS = { "UpperTorso", "LowerTorso", "Head", "RightUpperArm", "LeftUpperArm", "RightUpperLeg", "LeftUpperLeg" }
 	local function strike()
 		if not registerHit then return end
@@ -67060,6 +67157,16 @@ return function(window)
 			end
 		end
 		if #hits == 0 then return end
+		local sweep = sweeping and sweepOf(character:FindFirstChildOfClass("Tool"))
+		if sweep then
+			-- 伺服器會檢查段數要照順序來，太快也不算；範圍那段不用送打到誰
+			if os.clock() - sweepAt < 0.4 then return end
+			sweepIndex = os.clock() - sweepAt < 1 and sweepIndex % sweep.count + 1 or 1
+			sweepAt = os.clock()
+			registerAttack:FireServer(0.4, sweepIndex)
+			if sweepIndex ~= sweep.hit then registerHit:FireServer(table.remove(hits, 1)[2], hits) end
+			return
+		end
 		registerAttack:FireServer(0)
 		registerHit:FireServer(table.remove(hits, 1)[2], hits)
 	end
@@ -67114,6 +67221,9 @@ return function(window)
 	---- 掛機流程 ----
 	local spotIndex, spotAt, lastClaim, blind, blindUntil, claimedAt = {}, 0, 0, nil, 0, nil
 	local fightAt = -100
+	local SWEEP_HEIGHT = 0 -- 範圍普攻的高度差：5 格以上就完全打不到
+	local sweepReady = false
+	local burstAt, diving = -100, false -- 上次下去放技能的時間、這輪技能是不是下去放的
 	local retreating, warned = false, {}
 	local function once(key, message)
 		if warned[key] then return end
@@ -67128,9 +67238,32 @@ return function(window)
 		local finishing = cfg.Mastery and humanoid.Health / math.max(humanoid.MaxHealth, 1) * 100 <= cfg.MasteryHp
 		S.finishing = finishing
 		equip(finishing and cfg.MasteryWeapon or nil)
-		if travel(CFrame.new(root.Position + Vector3.new(0, cfg.Height, 0)), 25) then
-			gather(target)
-			if cfg.UseSkill or finishing then
+		local together, far = 1, nil
+		if not finishing and (camp.center and os.clock() - camp.at < 3 or (root.Position - LP.Character.HumanoidRootPart.Position).Magnitude <= cfg.Height + 30) then
+			together, far = gather(target)
+			if far and fetch(far) then return true end
+		end
+		-- 普攻一拳伺服器只算一隻，技能才會一次打到好幾隻，而且要站近
+		-- 低處會被圍毆，所以只在放技能時下去，放完就回到高處；血不夠多就不下去
+		local _, _, mine = body()
+		local healthy = mine and mine.Health / math.max(mine.MaxHealth, 1) * 100 > (cfg.Retreat and cfg.RetreatHp + 20 or 0)
+		local grouped = cfg.UseSkill and cfg.GroupSkill -- 「打怪時放技能」沒開就一個技能都不放
+		local burst = grouped and together >= 2 and (diving and casting or not casting and healthy and os.clock() - burstAt > 5)
+		if not casting then diving = false end
+		local height = burst and math.min(cfg.Height, cfg.SkillHeight) or cfg.Height
+		-- 拿著有範圍普攻的武器、又聚了一堆：站到怪堆前面、面向牠們揮
+		-- 貼地會被整群圍毆（實測 1 秒可以掉一半血），所以血剩 75% 就先升上去，回到 95% 才再下來
+		local percent = mine and mine.Health / math.max(mine.MaxHealth, 1) * 100 or 0
+		sweepReady = percent > (sweepReady and 75 or 95)
+		sweeping = cfg.Sweep and not finishing and together >= 2 and sweepReady and sweepOf(LP.Character:FindFirstChildOfClass("Tool")) ~= nil
+		if sweeping and not burst then
+			travel(CFrame.lookAt(root.Position + Vector3.new(0, SWEEP_HEIGHT, 5), root.Position + Vector3.new(0, SWEEP_HEIGHT, 0)), 6)
+			return true
+		end
+		-- 偏開一點：站在正上方放技能，遊戲算衝刺方向會除以 0，把自己的位置弄壞
+		if travel(CFrame.new(root.Position + Vector3.new(2, height, 2)), burst and 6 or 25) then
+			if burst and not casting then burstAt, diving = os.clock(), true end
+			if finishing or burst or cfg.UseSkill and not grouped then
 				skills(function()
 					local now = livingRoot(target)
 					return now and now.Position
@@ -67144,7 +67277,7 @@ return function(window)
 		fightAt = os.clock()
 		S.finishing = false
 		equip(cfg.SeaWeapon)
-		if travel(CFrame.new(part.Position + Vector3.new(0, height or 60, 0)), 40) then
+		if travel(CFrame.new(part.Position + Vector3.new(2, height or 60, 2)), 40) then
 			skills(function() return part.Parent and part.Position end)
 		end
 		return true
@@ -67313,6 +67446,77 @@ return function(window)
 		travel(handle.CFrame, 3)
 		return true
 	end)
+	local function storeFruits() -- 把身上的果實收進倉庫
+		for _, holder in ipairs({ LP.Backpack, LP.Character }) do
+			for _, item in ipairs(holder and holder:GetChildren() or {}) do
+				local original = item:IsA("Tool") and item:GetAttribute("OriginalName")
+				if original and item.Name:find("Fruit", 1, true) then call("StoreFruit", original, item) end
+			end
+		end
+	end
+	-- 抽果：伺服器只認站在 NPC 旁邊的人，價錢和冷卻也要到了才看得到
+	local GACHA_NPC = "Blox Fruit Gacha"
+	local GACHA_AT = { Vector3.new(-1005.4, 8.4, 1725.7) } -- 太遠時 NPC 不會載入，先飛去這裡（第一海 Middle Town）
+	local gachaWait, gachaPrice, gachaTold = 0, 0, nil -- 下次可以抽的時間、上次看到的價錢
+	local function gacha(context)
+		local remote = ReplicatedStorage.Modules.Net:FindFirstChild("RF/GachaNetworkRF")
+		if not remote then return false end
+		local ok, result, detail = pcall(remote.InvokeServer, remote, { Context = context, BoxName = "ZiolesGacha", SpokeNPC = GACHA_NPC })
+		return ok and result, detail
+	end
+	local function tell(message) -- 一樣的話不重複講
+		if gachaTold ~= message then gachaTold = message notify(message) end
+	end
+	job(240, "Gacha", function()
+		if os.time() < gachaWait then return false end
+		local beli = LP:FindFirstChild("Data") and LP.Data:FindFirstChild("Beli")
+		if beli and beli.Value < gachaPrice then return false end
+		local position = npcPosition(GACHA_NPC) or GACHA_AT[SEA]
+		if not position then
+			tell("這個海的抽果 NPC 位置還沒查到，走到牠附近就會自己抽")
+			return false
+		end
+		if not travel(CFrame.new(position + Vector3.new(0, 3, 3)), 6) then return true end
+		gachaWait = os.time() + 60 -- 有任何意外就一分鐘後再試
+		local info = gacha("Check")
+		if type(info) ~= "table" then return false end
+		local price, level, cooldown = info.Price or {}, info.Level or {}, info.Cooldown or {}
+		if cooldown.RequirementMet == false and tonumber(cooldown.TimeEnds) then
+			gachaWait = cooldown.TimeEnds + 5
+			tell(("抽果冷卻中，%d 分鐘後再來抽"):format(math.ceil((gachaWait - os.time()) / 60)))
+			return false
+		elseif level.RequirementMet == false then
+			gachaWait = os.time() + 1800
+			tell("等級不夠，還不能抽果：需要 " .. tostring(level.Value) .. " 等")
+			return false
+		elseif price.RequirementMet == false and not info.RequirementsMet then
+			gachaPrice = tonumber(price.Value) or 0
+			tell("錢不夠抽果：需要 " .. tostring(price.Value))
+			return false
+		end
+		local before = {}
+		for _, item in ipairs(LP.Backpack:GetChildren()) do before[item] = true end
+		local won, detail = gacha("Purchase")
+		if not won then
+			tell("沒抽成功：" .. tostring(type(detail) == "table" and detail.ErrorMessage or info.ErrorMessage or "伺服器沒回答"))
+			return false
+		end
+		gachaPrice, gachaTold = 0, nil
+		local name
+		for _ = 1, 20 do
+			for _, item in ipairs(LP.Backpack:GetChildren()) do
+				if not before[item] and item.Name:find("Fruit", 1, true) then name = item.Name end
+			end
+			if name then break end
+			task.wait(0.25)
+		end
+		notify("抽到了：" .. (name or "（沒看到果實進背包）"))
+		storeFruits() -- 果實拿在身上離開伺服器就沒了
+		local again = gacha("Check")
+		local ends = type(again) == "table" and again.Cooldown and tonumber(again.Cooldown.TimeEnds)
+		gachaWait = ends and ends > os.time() and ends + 5 or os.time() + 7200
+		return false
+	end)
 	job(800, "Mob", function()
 		if not cfg.MobName then return false end
 		local busy = hunt(cfg.MobName)
@@ -67386,6 +67590,35 @@ return function(window)
 			end
 		end)
 	end
+	-- 把點數分給勾選的項目：每一點都給目前最低的那項，最後會一樣高
+	local statFull = {} -- 點不進去的（點滿了）先跳過一分鐘
+	local function spendPoints(data, points)
+		local stats = data:FindFirstChild("Stats")
+		local picks = {}
+		for order, name in ipairs(cfg.StatPicks) do
+			local stat = stats and stats:FindFirstChild(name)
+			local value = stat and stat:FindFirstChild("Level")
+			if os.clock() - (statFull[name] or -60) >= 60 then
+				picks[#picks + 1] = { name = name, order = order, level = value and value.Value or 0, add = 0 }
+			end
+		end
+		if #picks == 0 then return end
+		for _ = 1, points do
+			local lowest = picks[1]
+			for _, pick in ipairs(picks) do
+				if pick.level + pick.add < lowest.level + lowest.add then lowest = pick end
+			end
+			lowest.add += 1
+		end
+		for _, pick in ipairs(picks) do
+			if pick.add > 0 then
+				local before = data.Points.Value
+				call("AddPoint", pick.name, pick.add)
+				task.wait(0.3)
+				if data.Points.Value >= before then statFull[pick.name] = os.clock() end
+			end
+		end
+	end
 	isolated(loadModules)
 	loop(0.1, step)
 	loop(function() return cfg.Interval end, function()
@@ -67408,16 +67641,9 @@ return function(window)
 		if cfg.Stats then
 			local data = LP:FindFirstChild("Data")
 			local points = data and data:FindFirstChild("Points")
-			if points and points.Value > 0 then call("AddPoint", cfg.Stat, points.Value) end
+			if points and points.Value > 0 then spendPoints(data, points.Value) end
 		end
-		if cfg.Store then
-			for _, holder in ipairs({ LP.Backpack, character }) do
-				for _, tool in ipairs(holder:GetChildren()) do
-					local original = tool:IsA("Tool") and tool:GetAttribute("OriginalName")
-					if original and tool.Name:find("Fruit", 1, true) then call("StoreFruit", original, tool) end
-				end
-			end
-		end
+		if cfg.Store then storeFruits() end
 	end)
 	connect(LP.Idled, function()
 		if not cfg.AntiAfk then return end
@@ -67487,9 +67713,13 @@ return function(window)
 	toggle(grow, "自動點能力值", "Stats")
 	do
 		local stats = { "Melee", "Defense", "Sword", "Gun", "Demon Fruit" }
-		grow:CreateDropdown({ Name = "點哪一項", State = 1, Options = { "近戰", "防禦", "劍", "槍", "果實" }, Callback = function(i) cfg.Stat = stats[i] or "Melee" end })
+		grow:CreateMultibox({ Name = "點哪幾項（可多選）", State = { 1 }, Options = { "近戰", "防禦", "劍", "槍", "果實" }, Callback = function(list)
+			local picks = {}
+			for _, i in ipairs(list) do picks[#picks + 1] = stats[i] end
+			cfg.StatPicks = picks
+		end })
 	end
-	local combatUI = farm:CreateSection({ Name = "打怪設定", Key = "BF fight", Size = 390, Side = "Right" })
+	local combatUI = farm:CreateSection({ Name = "打怪設定", Key = "BF fight", Size = 480, Side = "Right" })
 	do
 		local weapons = { "Melee", "Sword", "Blox Fruit" }
 		combatUI:CreateDropdown({ Name = "用什麼打", State = 1, Options = { "近戰", "劍", "果實" }, Callback = function(i) cfg.Weapon = weapons[i] or "Melee" end })
@@ -67498,8 +67728,11 @@ return function(window)
 	slider(combatUI, "攻擊間隔 (秒)", "Interval", 0.1, 1, 0.05)
 	slider(combatUI, "攻擊距離", "Reach", 20, 80)
 	slider(combatUI, "站在怪上方", "Height", 5, 50)
+	toggle(combatUI, "普攻打整群（要用鐵錘這類武器）", "Sweep")
 	toggle(combatUI, "聚怪", "Bring")
+	toggle(combatUI, "旁邊有別的玩家也聚怪", "BringCrowd")
 	slider(combatUI, "聚怪數量", "BringCount", 2, 6)
+	slider(combatUI, "聚怪範圍", "BringRange", 50, 400, 10)
 	toggle(combatUI, "自動開武裝色", "Buso")
 	toggle(combatUI, "自動開見聞色", "Ken")
 	toggle(combatUI, "自動開種族能力", "Ability")
@@ -67507,8 +67740,10 @@ return function(window)
 	toggle(combatUI, "血少往上躲", "Retreat")
 	slider(combatUI, "血量低於 %", "RetreatHp", 5, 80)
 
-	local magic = farm:CreateSection({ Name = "技能", Key = "BF skill", Size = 250, Side = "Left" })
+	local magic = farm:CreateSection({ Name = "技能", Key = "BF skill", Size = 310, Side = "Left" })
 	toggle(magic, "打怪時放技能", "UseSkill")
+	toggle(magic, "聚到 2 隻以上才放（下去放完就上來）", "GroupSkill")
+	slider(magic, "放技能時站多高", "SkillHeight", 3, 30)
 	for _, key in ipairs({ "Z", "X", "C", "V", "F" }) do toggle(magic, "用 " .. key .. " 技能", "Key" .. key) end
 	slider(magic, "按住幾秒", "Hold", 0.05, 3, 0.05)
 	local mastery = farm:CreateSection({ Name = "熟練度", Key = "BF mastery", Size = 130, Side = "Right" })
@@ -67535,7 +67770,8 @@ return function(window)
 			call(info[2])
 		end })
 	end
-	local fruit = world:CreateSection({ Name = "果實", Key = "BF fruit", Size = 90, Side = "Left" })
+	local fruit = world:CreateSection({ Name = "果實", Key = "BF fruit", Size = 120, Side = "Left" })
+	runner(fruit, "自動抽果（冷卻好就去，抽到收倉庫）", "Gacha")
 	runner(fruit, "自動撿地上的果實", "Fruit")
 	toggle(fruit, "自動收進倉庫", "Store")
 
@@ -68773,6 +69009,8 @@ end
 		for _, connection in ipairs(connections) do connection:Disconnect() end
 		for _, unload in ipairs(parts) do pcall(unload) end
 		if restoreMouse then restoreMouse() end
+		if oldRadius then widen(oldRadius) end
+		for model in pairs(held) do letGo(model) end
 		release()
 	end
 end
@@ -70714,7 +70952,13 @@ local EN = {
 	["黑暗"] = "Dark",
 	["黑腳"] = "Black Leg",
 	["黑鬍子（第二海）"] = "Darkbeard (Sea 2)",
-	["點哪一項"] = "Stat",
+	["點哪幾項（可多選）"] = "Stats (Multi-select)",
+	["旁邊有別的玩家也聚怪"] = "Bring Mobs Even Near Other Players",
+	["普攻打整群（要用鐵錘這類武器）"] = "Sweep Whole Group (Iron Mace etc.)",
+	["聚怪範圍"] = "Bring Range",
+	["聚到 2 隻以上才放（下去放完就上來）"] = "Only When 2+ Gathered (Dive, Then Back Up)",
+	["放技能時站多高"] = "Height When Using Skills",
+	["自動抽果（冷卻好就去，抽到收倉庫）"] = "Auto Fruit Gacha (When Ready, Then Store)",
 	["點射間隔 (毫秒)"] = "Tap Interval (ms)",
 	["龍爪"] = "Dragon Talon",
 	["龍鱗"] = "Dragon Scale",
