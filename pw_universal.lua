@@ -67517,6 +67517,17 @@ return function(window)
 	local GACHA_NPC = "Blox Fruit Gacha"
 	local GACHA_AT = { Vector3.new(-1005.4, 8.4, 1725.7) } -- 太遠時 NPC 不會載入，先飛去這裡（第一海 Middle Town）
 	local gachaWait, gachaPrice, gachaTold = 0, 0, nil -- 下次可以抽的時間、上次看到的價錢
+	-- 冷卻存成檔案（每個帳號一份）：重新載入或換伺服器後才不會忘記、白飛一趟去問
+	local gachaFile = "pw_bf_gacha_" .. LP.UserId .. ".txt"
+	pcall(function()
+		local wait, price = readfile(gachaFile):match("^(%d+) (%d+)$")
+		wait = tonumber(wait)
+		if wait <= os.time() + 7300 then gachaWait, gachaPrice = wait, tonumber(price) end -- 冷卻最長兩小時，超過的是壞掉的紀錄
+	end)
+	local function rememberGacha(wait, price)
+		gachaWait, gachaPrice = math.floor(wait), math.floor(tonumber(price) or gachaPrice)
+		pcall(function() writefile(gachaFile, ("%d %d"):format(gachaWait, gachaPrice)) end)
+	end
 	local function gacha(context)
 		local remote = ReplicatedStorage.Modules.Net:FindFirstChild("RF/GachaNetworkRF")
 		if not remote then return false end
@@ -67541,7 +67552,7 @@ return function(window)
 		if type(info) ~= "table" then return false end
 		local price, level, cooldown = info.Price or {}, info.Level or {}, info.Cooldown or {}
 		if cooldown.RequirementMet == false and tonumber(cooldown.TimeEnds) then
-			gachaWait = cooldown.TimeEnds + 5
+			rememberGacha(cooldown.TimeEnds + 5, price.Value)
 			tell(("抽果冷卻中，%d 分鐘後再來抽"):format(math.ceil((gachaWait - os.time()) / 60)))
 			return false
 		elseif level.RequirementMet == false then
@@ -67549,7 +67560,7 @@ return function(window)
 			tell("等級不夠，還不能抽果：需要 " .. tostring(level.Value) .. " 等")
 			return false
 		elseif price.RequirementMet == false and not info.RequirementsMet then
-			gachaPrice = tonumber(price.Value) or 0
+			rememberGacha(gachaWait, price.Value)
 			tell("錢不夠抽果：需要 " .. tostring(price.Value))
 			return false
 		end
@@ -67560,7 +67571,7 @@ return function(window)
 			tell("沒抽成功：" .. tostring(type(detail) == "table" and detail.ErrorMessage or info.ErrorMessage or "伺服器沒回答"))
 			return false
 		end
-		gachaPrice, gachaTold = 0, nil
+		gachaTold = nil
 		local name
 		for _ = 1, 20 do
 			for _, item in ipairs(LP.Backpack:GetChildren()) do
@@ -67573,7 +67584,7 @@ return function(window)
 		storeFruits() -- 果實拿在身上離開伺服器就沒了
 		local again = gacha("Check")
 		local ends = type(again) == "table" and again.Cooldown and tonumber(again.Cooldown.TimeEnds)
-		gachaWait = ends and ends > os.time() and ends + 5 or os.time() + 7200
+		rememberGacha(ends and ends > os.time() and ends + 5 or os.time() + 7200, price.Value)
 		return false
 	end)
 	job(800, "Mob", function()
