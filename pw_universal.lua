@@ -3170,6 +3170,21 @@ return function(base, buildVader)
 					return register("Textbox", p, Content)
 				end
 
+				-- 一段會自動換行的說明文字，Set 可以改字
+				function Section:CreateLabel(p)
+					local text = lib:create("TextLabel", {
+						Parent = section.holder, BackgroundTransparency = 1, Size = UDim2.new(1, -26, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+						FontFace = lib.font, TextSize = 12, TextColor3 = Color3.fromRGB(170, 170, 170), TextWrapped = true,
+						TextXAlignment = Enum.TextXAlignment.Left, Text = p.Text or "",
+					})
+					local Content = { Name = p.Name, State = p.Text or "", Control = text }
+					function Content:Set(value)
+						Content.State = value
+						text.Text = value
+					end
+					return Content
+				end
+
 				-- Confirm = true 時要連按兩次
 				function Section:CreateButton(p)
 					local control, armed = nil, 0
@@ -8962,6 +8977,19 @@ return function(base, buildKH, mode)
 					Content.Callback(Content.State)
 					Content.Control = control
 					return register("Textbox", p, Content)
+				end
+
+				-- 一段會自動換行的說明文字，Set 可以改字
+				function Section:CreateLabel(p)
+					local Content = { Name = p.Name, State = p.Text or "" }
+					local control = section:AddLabel({ Label = Content.State, TextSize = 14 })
+					function Content:Set(text)
+						if text == Content.State then return end
+						Content.State = text
+						control:SetLabel(text)
+					end
+					Content.Control = control
+					return Content
 				end
 
 				-- Confirm = true 時要連按兩次（KH 按鈕本身就有這個）
@@ -68155,58 +68183,99 @@ return function(window)
 	toggle(fruit, "不要跳出果實展示畫面", "NoPopup")
 
 	do -- 商店（獨立一塊：Lua 同一層最多 200 個變數）
-		local shop = world:CreateSection({ Name = "商店" .. (({ "（第一海）", "（第二海）", "（第三海）" })[SEA] or ""), Key = "BF shop", Size = 180, Side = "Right" })
-		-- 顯示文字、封包、參數、師傅（武術先直接送封包買，不收才飛去師傅旁邊）、貝里、碎片；價錢抄自遊戲的 NPC 對話和價目表
+		local shop = world:CreateSection({ Name = "商店" .. (({ "（第一海）", "（第二海）", "（第三海）" })[SEA] or ""), Key = "BF shop", Size = 300, Side = "Right" })
+		-- 名稱、封包、參數、師傅（武術先直接送封包買，不收才飛去師傅旁邊）、貝里、碎片；價錢抄自遊戲的 NPC 對話和價目表
 		-- npc = 遠端買沒反應時飛去找誰；near = 一定要在 NPC 旁邊買；need = 條件沒到時要怎麼做
 		local SHELF = {
 			{
-				{ "空中跳 $1萬", "BuyHaki", "Geppo", nil, 10000 }, { "武裝色 $2.5萬", "BuyHaki", "Buso", nil, 25000 },
-				{ "瞬步（剃） $10萬", "BuyHaki", "Soru", nil, 100000 }, { "見聞色 $75萬", "KenTalk", "Buy", nil, 750000 },
-				{ "黑腳 $15萬", "BuyBlackLeg", nil, "Dark Step Teacher", 150000 }, { "電擊 $50萬", "BuyElectro", nil, "Mad Scientist", 500000 },
-				{ "魚人空手道 $75萬", "BuyFishmanKarate", nil, "Water Kung-fu Teacher", 750000 },
-				{ "武士刀 $1千", "BuyItem", "Katana", nil, 1000, npc = "Sword Dealer" }, { "短彎刀 $1千", "BuyItem", "Cutlass", nil, 1000, npc = "Sword Dealer" },
-				{ "雙武士刀 $1.2萬", "BuyItem", "Dual Katana", nil, 12000, npc = "Sword Dealer of the West" }, { "鐵錘 $2.5萬", "BuyItem", "Iron Mace", nil, 25000, npc = "Sword Dealer of the West" },
-				{ "三刀流 $6萬", "BuyItem", "Triple Katana", nil, 60000, npc = "Sword Dealer of the East" }, { "鐵管 $10萬", "BuyItem", "Pipe", nil, 100000, npc = "Sword Dealer of the East" },
-				{ "雙頭刀 $40萬", "BuyItem", "Dual-Headed Blade", nil, 400000, npc = "Master Sword Dealer" }, { "薙刀 $100萬", "BuyItem", "Bisento", nil, 1000000, npc = "Master Sword Dealer" },
-				{ "彈弓 $5千", "BuyItem", "Slingshot", nil, 5000, npc = "Weapon Dealer" }, { "火槍 $8千", "BuyItem", "Musket", nil, 8000, npc = "Weapon Dealer" },
-				{ "燧發槍 $1.05萬", "BuyItem", "Flintlock", nil, 10500, npc = "Weapon Dealer" }, { "精製彈弓 $3萬", "BuyItem", "Refined Slingshot", nil, 30000, npc = "Advanced Weapon Dealer" },
-				{ "雙燧發槍 $6.5萬", "BuyItem", "Dual Flintlock", nil, 65000, npc = "Advanced Weapon Dealer" }, { "大砲 $10萬", "BuyItem", "Cannon", nil, 100000, npc = "Advanced Weapon Dealer" },
-				{ "黑披風 $5萬", "BuyItem", "Black Cape", nil, 50000, npc = "Parlus" }, { "勾玉戒指 $50萬", "BuyItem", "Tomoe Ring", nil, 500000, npc = "Yoshi" },
-				{ "劍士帽 $15萬", "BuyItem", "Swordsman Hat", nil, 150000, npc = "Hasan", need = "要先去沙漠金字塔救 Hasan" },
-				{ "小艇（免費）", "BuyBoat", "Dinghy", nil, 0, npc = "Boat Dealer", near = true }, { "單桅船 $300", "BuyBoat", "Sloop", nil, 0, npc = "Boat Dealer", near = true },
-				{ "雙桅船 $1千", "BuyBoat", "Brigade", nil, 0, npc = "Boat Dealer", near = true }, { "大雙桅船 $4千", "BuyBoat", "GrandBrigade", nil, 0, npc = "Boat Dealer", near = true },
+				{ "空中跳", "BuyHaki", "Geppo", nil, 10000 }, { "武裝色", "BuyHaki", "Buso", nil, 25000 },
+				{ "瞬步（剃）", "BuyHaki", "Soru", nil, 100000 }, { "見聞色", "KenTalk", "Buy", nil, 750000 },
+				{ "黑腳", "BuyBlackLeg", nil, "Dark Step Teacher", 150000 }, { "電擊", "BuyElectro", nil, "Mad Scientist", 500000 },
+				{ "魚人空手道", "BuyFishmanKarate", nil, "Water Kung-fu Teacher", 750000 },
+				{ "武士刀", "BuyItem", "Katana", nil, 1000, npc = "Sword Dealer" }, { "短彎刀", "BuyItem", "Cutlass", nil, 1000, npc = "Sword Dealer" },
+				{ "雙武士刀", "BuyItem", "Dual Katana", nil, 12000, npc = "Sword Dealer of the West" }, { "鐵錘", "BuyItem", "Iron Mace", nil, 25000, npc = "Sword Dealer of the West" },
+				{ "三刀流", "BuyItem", "Triple Katana", nil, 60000, npc = "Sword Dealer of the East" }, { "鐵管", "BuyItem", "Pipe", nil, 100000, npc = "Sword Dealer of the East" },
+				{ "雙頭刀", "BuyItem", "Dual-Headed Blade", nil, 400000, npc = "Master Sword Dealer" }, { "薙刀", "BuyItem", "Bisento", nil, 1000000, npc = "Master Sword Dealer" },
+				{ "彈弓", "BuyItem", "Slingshot", nil, 5000, npc = "Weapon Dealer" }, { "火槍", "BuyItem", "Musket", nil, 8000, npc = "Weapon Dealer" },
+				{ "燧發槍", "BuyItem", "Flintlock", nil, 10500, npc = "Weapon Dealer" }, { "精製彈弓", "BuyItem", "Refined Slingshot", nil, 30000, npc = "Advanced Weapon Dealer" },
+				{ "雙燧發槍", "BuyItem", "Dual Flintlock", nil, 65000, npc = "Advanced Weapon Dealer" }, { "大砲", "BuyItem", "Cannon", nil, 100000, npc = "Advanced Weapon Dealer" },
+				{ "黑披風", "BuyItem", "Black Cape", nil, 50000, npc = "Parlus" }, { "勾玉戒指", "BuyItem", "Tomoe Ring", nil, 500000, npc = "Yoshi" },
+				{ "劍士帽", "BuyItem", "Swordsman Hat", nil, 150000, npc = "Hasan", need = "要先去沙漠金字塔救 Hasan" },
+				{ "小艇", "BuyBoat", "Dinghy", nil, 0, npc = "Boat Dealer", near = true }, { "單桅船", "BuyBoat", "Sloop", nil, 300, npc = "Boat Dealer", near = true },
+				{ "雙桅船", "BuyBoat", "Brigade", nil, 1000, npc = "Boat Dealer", near = true }, { "大雙桅船", "BuyBoat", "GrandBrigade", nil, 4000, npc = "Boat Dealer", near = true },
 			},
 			{
 				-- talk：先問（ask）再買（buy）的 NPC；own 是「已經有了」的回覆。價錢和回覆都是從遊戲對話讀來的
-				{ "黑腳 $15萬", "BuyBlackLeg", nil, "Dark Step Teacher", 150000 }, { "電擊 $50萬", "BuyElectro", nil, "Mad Scientist", 500000 },
-				{ "魚人空手道 $75萬", "BuyFishmanKarate", nil, "Water Kung-fu Teacher", 750000 },
-				{ "龍息 1.5千碎片", talk = true, ask = { "BlackbeardReward", "DragonClaw", "1" }, buy = { "BlackbeardReward", "DragonClaw", "2" }, reuse = 1, npc = "Sabi", 0, 1500 },
-				{ "超人 $300萬", "BuySuperhuman", nil, "Martial Arts Master", 3000000 },
-				{ "死亡腳 $250萬+5千碎片", "BuyDeathStep", nil, "Phoeyu, the Reformed", 2500000, 5000 },
-				{ "鯊魚空手道 $250萬+5千碎片", "BuySharkmanKarate", nil, "Sharkman Teacher", 2500000, 5000 },
-				{ "傳說劍 $200萬（商人不一定在）", talk = true, ask = { "LegendarySwordDealer", "1" }, buy = { "LegendarySwordDealer", "2" }, named = true, npc = "Legendary Sword Dealer", 2000000, need = "商人現在不在這個伺服器" },
-				{ "真三刀流 $200萬", talk = true, ask = { "MysteriousMan", "1" }, buy = { "MysteriousMan", "2" }, own = -1, npc = "Mysterious Man", 2000000, need = "要先把三把傳說劍都練滿" },
-				{ "雷神棍二型 5千碎片", talk = true, ask = { "ThunderGodTalk", true }, buy = { "ThunderGodTalk" }, own = 2, npc = "Thunder God", 0, 5000, need = "要先把雷神棍一型和雷電果實的技能全部解開" },
-				{ "超級彈弓 1.5千碎片", talk = true, ask = { "BlackbeardReward", "Slingshot", "1" }, buy = { "BlackbeardReward", "Slingshot", "2" }, own = 1, npc = "The Strongest God", 0, 1500 },
-				{ "霸氣顏色（每次賣的不同）", talk = true, ask = { "ColorsDealer", "1" }, buy = { "ColorsDealer", "2" }, named = true, weak = 1, npc = "Barista Cousin", 0, need = "現在沒有在賣" },
-				{ "怪異左輪 25 靈質", ghost = 1, "Bizarre Revolver", 25 }, { "食屍鬼面具 50 靈質", ghost = 2, "Ghoul Mask", 50 },
-			{ "午夜之刃 100 靈質", ghost = 3, "Midnight Blade", 100 }, { "食屍鬼種族 100 靈質", ghost = 4, "Ghoul Race", 100, need = "NPC 還不肯換，要先帶地獄火炬去找他" },
-			{ "生化人種族 2.5千碎片", talk = true, ask = { "CyborgTrainer", "Check" }, buy = { "CyborgTrainer", "Buy" }, own = 2, 0, 2500 },
-				{ "隨機換種族 3千碎片", talk = true, ask = { "BlackbeardReward", "Reroll", "1" }, buy = { "BlackbeardReward", "Reroll", "2" }, npc = "tort", 0, 3000 },
-				{ "重置能力點 2.5千碎片", talk = true, ask = { "BlackbeardReward", "Refund", "1" }, buy = { "BlackbeardReward", "Refund", "2" }, npc = "Plokster", 0, 2500 },
-				{ "Cyborg 的船 1.5千碎片", talk = true, ask = { "BlackbeardReward", "Ship", "1" }, buy = { "BlackbeardReward", "Ship", "2" }, own = 1, npc = "Cyborg", 0, 1500 },
-				{ "船團人數 +1 2千碎片", talk = true, ask = { "BlackbeardReward", "MaxMembers", "1" }, buy = { "BlackbeardReward", "MaxMembers", "2" }, npc = "Crew Captain", 0, 2000, need = "要是船團的團長" },
-				{ "小艇（免費）", "BuyBoat", "Dinghy", nil, 0, npc = "Boat Dealer", near = true }, { "單桅船 $300", "BuyBoat", "Sloop", nil, 0, npc = "Boat Dealer", near = true },
-				{ "雙桅船 $1千", "BuyBoat", "Brigade", nil, 0, npc = "Boat Dealer", near = true }, { "大雙桅船 $4千", "BuyBoat", "GrandBrigade", nil, 0, npc = "Boat Dealer", near = true },
-				{ "守護者號 $5千（要先解鎖）", "BuyBoat", "Guardian", nil, 0, npc = "Boat Dealer", near = true },
+				{ "黑腳", "BuyBlackLeg", nil, "Dark Step Teacher", 150000 }, { "電擊", "BuyElectro", nil, "Mad Scientist", 500000 },
+				{ "魚人空手道", "BuyFishmanKarate", nil, "Water Kung-fu Teacher", 750000 },
+				{ "龍息", talk = true, ask = { "BlackbeardReward", "DragonClaw", "1" }, buy = { "BlackbeardReward", "DragonClaw", "2" }, reuse = 1, npc = "Sabi", 0, 1500 },
+				{ "超人", "BuySuperhuman", nil, "Martial Arts Master", 3000000 },
+				{ "死亡腳", "BuyDeathStep", nil, "Phoeyu, the Reformed", 2500000, 5000 },
+				{ "鯊魚空手道", "BuySharkmanKarate", nil, "Sharkman Teacher", 2500000, 5000 },
+				{ "傳說劍", talk = true, ask = { "LegendarySwordDealer", "1" }, buy = { "LegendarySwordDealer", "2" }, named = true, npc = "Legendary Sword Dealer", 2000000, need = "商人現在不在這個伺服器" },
+				{ "真三刀流", talk = true, ask = { "MysteriousMan", "1" }, buy = { "MysteriousMan", "2" }, own = -1, npc = "Mysterious Man", 2000000, need = "要先把三把傳說劍都練滿" },
+				{ "雷神棍二型", talk = true, ask = { "ThunderGodTalk", true }, buy = { "ThunderGodTalk" }, own = 2, npc = "Thunder God", 0, 5000, need = "要先把雷神棍一型和雷電果實的技能全部解開" },
+				{ "超級彈弓", talk = true, ask = { "BlackbeardReward", "Slingshot", "1" }, buy = { "BlackbeardReward", "Slingshot", "2" }, own = 1, npc = "The Strongest God", 0, 1500 },
+				{ "霸氣顏色", talk = true, ask = { "ColorsDealer", "1" }, buy = { "ColorsDealer", "2" }, named = true, weak = 1, npc = "Barista Cousin", 0, need = "現在沒有在賣" },
+				{ "怪異左輪", ghost = 1, "Bizarre Revolver", 25 }, { "食屍鬼面具", ghost = 2, "Ghoul Mask", 50 },
+			{ "午夜之刃", ghost = 3, "Midnight Blade", 100 }, { "食屍鬼種族", ghost = 4, "Ghoul Race", 100, need = "NPC 還不肯換，要先帶地獄火炬去找他" },
+			{ "生化人種族", talk = true, ask = { "CyborgTrainer", "Check" }, buy = { "CyborgTrainer", "Buy" }, own = 2, 0, 2500 },
+				{ "隨機換種族", talk = true, ask = { "BlackbeardReward", "Reroll", "1" }, buy = { "BlackbeardReward", "Reroll", "2" }, npc = "tort", 0, 3000 },
+				{ "重置能力點", talk = true, ask = { "BlackbeardReward", "Refund", "1" }, buy = { "BlackbeardReward", "Refund", "2" }, npc = "Plokster", 0, 2500 },
+				{ "Cyborg 的船", talk = true, ask = { "BlackbeardReward", "Ship", "1" }, buy = { "BlackbeardReward", "Ship", "2" }, own = 1, npc = "Cyborg", 0, 1500 },
+				{ "船團人數 +1", talk = true, ask = { "BlackbeardReward", "MaxMembers", "1" }, buy = { "BlackbeardReward", "MaxMembers", "2" }, npc = "Crew Captain", 0, 2000, need = "要是船團的團長" },
+				{ "小艇", "BuyBoat", "Dinghy", nil, 0, npc = "Boat Dealer", near = true }, { "單桅船", "BuyBoat", "Sloop", nil, 300, npc = "Boat Dealer", near = true },
+				{ "雙桅船", "BuyBoat", "Brigade", nil, 1000, npc = "Boat Dealer", near = true }, { "大雙桅船", "BuyBoat", "GrandBrigade", nil, 4000, npc = "Boat Dealer", near = true },
+				{ "守護者號", "BuyBoat", "Guardian", nil, 5000, npc = "Boat Dealer", near = true },
 			},
 			{
-				{ "電爪 $300萬+5千碎片", "BuyElectricClaw", nil, "Previous Hero", 3000000, 5000 },
-				{ "龍爪 $300萬+5千碎片", "BuyDragonTalon", nil, "Uzoth", 3000000, 5000 },
-				{ "神人 $500萬+5千碎片", "BuyGodhuman", nil, "Ancient Monk", 5000000, 5000 },
-				{ "血色藝術 $500萬+5千碎片", "BuySanguineArt", nil, "Shafi", 5000000, 5000 },
+				{ "電爪", "BuyElectricClaw", nil, "Previous Hero", 3000000, 5000 },
+				{ "龍爪", "BuyDragonTalon", nil, "Uzoth", 3000000, 5000 },
+				{ "神人", "BuyGodhuman", nil, "Ancient Monk", 5000000, 5000 },
+				{ "血色藝術", "BuySanguineArt", nil, "Shafi", 5000000, 5000 },
 			},
 		}
+		-- 給新手看的：分類、這是什麼、還要什麼條件
+		local INFO = {
+			["空中跳"] = { "能力", "在空中還能再跳，可以連跳好幾下。" },
+			["武裝色"] = { "能力", "身體變黑變硬，打人比較痛，也打得到會元素化的敵人。" },
+			["瞬步（剃）"] = { "能力", "一瞬間往前衝一段，用來追人或逃跑。" },
+			["見聞色"] = { "能力", "自動閃掉幾次攻擊，也看得到附近的人在哪。", "等級不夠的話 NPC 不會教" },
+			["黑腳"] = { "拳法", "用腳踢的近戰，第一個便宜又好用的拳法。" },
+			["電擊"] = { "拳法", "帶電的近戰，速度快。", "要先在第一海解「閃電」任務" },
+			["魚人空手道"] = { "拳法", "用水攻擊的近戰，第一海最貴的拳法。", "要先在第一海解「折射光」謎題" },
+			["龍息"] = { "拳法", "噴火的近戰，也是學「超人」要用到的其中一種。" },
+			["超人"] = { "拳法", "第二海很強的近戰。", "黑腳、電擊、魚人空手道、龍息都要先練到熟練度 300" },
+			["死亡腳"] = { "拳法", "黑腳的加強版。", "黑腳熟練度 400，還要用圖書館鑰匙開門" },
+			["鯊魚空手道"] = { "拳法", "魚人空手道的加強版。", "魚人空手道熟練度 400，還要把水鑰匙給老師" },
+			["電爪"] = { "拳法", "電擊的加強版。", "電擊熟練度 400，還要解老師的任務" },
+			["龍爪"] = { "拳法", "龍息的加強版。", "龍息熟練度 400，還要一個火焰精華" },
+			["神人"] = { "拳法", "最強的拳法之一。", "前面幾種加強版拳法都練到 400，還要一些材料" },
+			["血色藝術"] = { "拳法", "會吸血的近戰。", "要利維坦心臟和其他材料" },
+			["武士刀"] = { "劍", "最便宜的入門劍。" }, ["短彎刀"] = { "劍", "入門劍，和武士刀差不多。" },
+			["雙武士刀"] = { "劍", "兩把刀，比入門劍強一點。" }, ["鐵錘"] = { "劍", "普攻一下能打到 3 隻，清怪很好用。" },
+			["三刀流"] = { "劍", "三把刀，第一海前期的劍。" }, ["鐵管"] = { "劍", "鐵水管，第一海中期的劍。" },
+			["雙頭刀"] = { "劍", "兩頭都有刀刃的長柄武器。" }, ["薙刀"] = { "劍", "大型長柄刀，普攻一下能打到 4 隻。" },
+			["傳說劍"] = { "劍", "三把傳說劍的其中一把，賣哪一把看運氣。三把都收齊練滿，就能換「真三刀流」。", "商人不一定在，要等他出現" },
+			["真三刀流"] = { "劍", "用三把傳說劍換來的強力劍。", "三把傳說劍都要先練滿" },
+			["雷神棍二型"] = { "劍", "雷神棍的加強版。", "雷神棍一型和雷電果實的技能要全部解開" },
+			["午夜之刃"] = { "劍", "詛咒船商人賣的劍。" },
+			["彈弓"] = { "槍", "最便宜的遠距離武器。" }, ["火槍"] = { "槍", "入門長槍。" }, ["燧發槍"] = { "槍", "入門手槍。" },
+			["精製彈弓"] = { "槍", "彈弓的加強版。" }, ["雙燧發槍"] = { "槍", "一次拿兩把手槍。" }, ["大砲"] = { "槍", "一發範圍大的重武器。" },
+			["超級彈弓"] = { "槍", "第二海的彈弓，比第一海的都強。" }, ["怪異左輪"] = { "槍", "詛咒船商人賣的左輪手槍。" },
+			["黑披風"] = { "配件", "穿在身上，加一點能力。" }, ["勾玉戒指"] = { "配件", "戴在身上，加一點能力。" },
+			["劍士帽"] = { "配件", "戴在頭上，用劍的人適合。", "要先去沙漠金字塔救 Hasan" }, ["食屍鬼面具"] = { "配件", "戴在臉上，加一點能力。" },
+			["食屍鬼種族"] = { "種族", "把你的種族換成食屍鬼，晚上會變強。現在的種族會被換掉。", "要先帶地獄火炬去找他" },
+			["生化人種族"] = { "種族", "把你的種族換成生化人，比較耐打。現在的種族會被換掉。", "條件沒到 NPC 不會賣" },
+			["隨機換種族"] = { "種族", "隨機換一個種族，換到哪個看運氣。現在的種族會被換掉。" },
+			["重置能力點"] = { "其他", "把點過的能力點全部拿回來，可以重新點。" },
+			["霸氣顏色"] = { "其他", "只改武裝色的顏色，不會變強。每次賣的顏色不一樣，價錢問不到。", "商人不一定有在賣" },
+			["船團人數 +1"] = { "其他", "讓你的船團可以多收一個人。", "你要是船團的團長" },
+			["小艇"] = { "船", "免費的小船，過海用。" }, ["單桅船"] = { "船", "比小艇大一點的船。" },
+			["雙桅船"] = { "船", "中型船，比較耐打。" }, ["大雙桅船"] = { "船", "大型船，最耐打、能坐比較多人。" },
+			["Cyborg 的船"] = { "船", "解鎖一種特別的船，解鎖後再去船商那裡買來開。" }, ["守護者號"] = { "船", "特別的船。", "要先解鎖才買得到" },
+		}
+		local KINDS = { "拳法", "劍", "槍", "能力", "配件", "種族", "船", "其他" }
 		local ITEMS = {} -- 只放現在這個海的；認不出是哪個海就全部放
 		for sea, list in ipairs(SHELF) do
 			if not SEA or sea == SEA then table.move(list, 1, #list, #ITEMS + 1, ITEMS) end
@@ -68215,8 +68284,13 @@ return function(window)
 			BuyItem = { [0] = "錢不夠", [2] = "你已經有了", [3] = "等級不夠" },
 			BuyBoat = { [0] = "錢不夠", [2] = "船的出生點被擋住，等一下再買", [3] = "要有遊戲通行證", [4] = "這艘船還沒解鎖" },
 		}
-		local item, labels = 1, {}
-		for i, entry in ipairs(ITEMS) do labels[i] = entry[1] end
+		local current, shownList, dirty = ITEMS[1], {}, true -- 現在選的商品、清單上那一類的商品、要不要重新問伺服器
+		local kinds = {}
+		for _, kind in ipairs(KINDS) do
+			for _, entry in ipairs(ITEMS) do
+				if INFO[entry[1]][1] == kind then kinds[#kinds + 1] = kind break end
+			end
+		end
 		local BOAT_TEAM = { Sloop = true, Brigade = true, GrandBrigade = true } -- 這三種船海賊和海軍各有一款
 		local function money(name)
 			local value = LP:FindFirstChild("Data") and LP.Data:FindFirstChild(name)
@@ -68232,8 +68306,11 @@ return function(window)
 			if beli < entry[5] then return ("錢不夠，要 $%s，你有 $%s"):format(comma(entry[5]), comma(beli)) end
 			if fragments < (entry[6] or 0) then return ("碎片不夠，要 %s，你有 %s"):format(comma(entry[6]), comma(fragments)) end
 		end
+		local talkBuy
 		function purchase(entry, arrived)
 			local name = label(entry)
+			dirty = true
+			if entry.talk then talkBuy(entry, arrived) return end
 			local arg = entry[3]
 			if entry[2] == "BuyBoat" and BOAT_TEAM[arg] then arg = (LP.Team and LP.Team.Name == "Marines" and "Marine" or "Pirate") .. arg end
 			local result = call(entry[2], arg)
@@ -68248,11 +68325,30 @@ return function(window)
 				return
 			end
 			local good = result == (entry[2] == "KenTalk" and 0 or 1)
-			notify(name .. "：" .. (good and "買到了" or result == 2 and "你已經會了" or result == 4 and "還在戰鬥中，等幾秒再按一次" or type(result) == "string" and "師傅說「" .. result .. "」"
+			notify(name .. "：" .. (good and (entry.known and "換好了" or "買到了") or result == 2 and "你現在就是用這個" or result == 4 and "還在戰鬥中，等幾秒再按一次" or type(result) == "string" and "師傅說「" .. result .. "」"
 				or short(entry) or entry[2] == "KenTalk" and "NPC 不肯教，等級或條件還沒到" or result == 3 and "師傅說條件還沒到"
 				or "伺服器不賣（回傳 " .. tostring(result) .. "）"))
 		end
-		shop:CreateDropdown({ Name = "商品", Width = 178, State = 1, Options = labels, NoSave = true, Callback = function(i) item = i end })
+		local function listOf(kind)
+			local names = {}
+			shownList = {}
+			for _, entry in ipairs(ITEMS) do
+				if INFO[entry[1]][1] == kind then shownList[#shownList + 1], names[#names + 1] = entry, entry[1] end
+			end
+			return names
+		end
+		local goods
+		shop:CreateDropdown({ Name = "想買哪一類", Width = 178, State = 1, Options = kinds, NoSave = true, Callback = function(i)
+			local names = listOf(kinds[i])
+			if goods then
+				goods.Options = names
+				goods:Set(1)
+			end
+		end })
+		goods = shop:CreateDropdown({ Name = "選一個", Width = 178, State = 1, Options = listOf(kinds[1]), NoSave = true, Callback = function(i)
+			current, dirty = shownList[i] or current, true
+		end })
+		local about = shop:CreateLabel({ Name = "商品說明", Text = "讀取中…" })
 		local function order(entry, known) -- 直接送封包買；剛打完怪會被擋（回 4），等一下再送
 			local name, result = entry[1]:match("^(%S+)"), nil
 			for _ = 1, 10 do
@@ -68260,15 +68356,16 @@ return function(window)
 				if result ~= 4 then break end
 				task.wait(3)
 			end
-			if result == 1 or result == 2 then
-				notify(name .. "：" .. (result == 2 and "你已經會了" or known and "換好了" or "買到了"))
+			if result == 1 then
+				notify(name .. "：" .. (known and "換好了" or "買到了"))
 				return
 			end
-			buying = entry
-			notify(name .. "：遠端買不了，飛去找師傅")
+			entry.known = known
+			buying = entry -- 學過的在遠端送只會回 2、不會真的換（實測），一定要站在師傅旁邊
+			notify(name .. "：" .. (known and "飛去師傅那裡換，不用花錢" or "遠端買不了，飛去找師傅"))
 		end
 		-- 要先跟 NPC 問過才賣的（碎片商人、傳說劍、霸氣顏色…）。遠端問和站在旁邊問結果一樣（實測），不用飛過去
-		local function talkBuy(entry)
+		function talkBuy(entry, arrived)
 			local name = label(entry)
 			local offer, heard = call(table.unpack(entry.ask))
 			if not heard then notify(name .. "：伺服器沒回答") return end
@@ -68284,6 +68381,11 @@ return function(window)
 				result = call(table.unpack(entry.buy))
 				if result ~= 4 then break end -- 4 = 還在戰鬥中，等一下再送
 				task.wait(3)
+			end
+			if again and result == 2 and not arrived then -- 換拳法要站在旁邊
+				buying = entry
+				notify(name .. "：飛去師傅那裡換，不用花錢")
+				return
 			end
 			notify(name .. "：" .. (result == 1 and (again and "換好了" or "買到了") or result == 0 and "錢或碎片不夠" or result == 2 and "你已經有了" or result == 4 and "還在戰鬥中，等幾秒再按一次"
 				or type(result) == "string" and "NPC 說「" .. result .. "」" or entry.need or "條件還沒到，NPC 不肯賣"))
@@ -68302,8 +68404,9 @@ return function(window)
 				notify(name .. "：" .. (result == 1 and "換到了" or result == 2 and "你已經有了" or "沒換成"))
 			end
 		end
-		shop:CreateButton({ Name = "購買", Confirm = true, Callback = function()
-			local entry = ITEMS[item]
+		shop:CreateButton({ Name = "買這個／換成這個", Confirm = true, Callback = function()
+			local entry = current
+			dirty = true
 			if entry.ghost then ghostBuy(entry) return end
 			if entry.talk then talkBuy(entry) return end
 			if entry.near or entry.npc then
@@ -68320,7 +68423,7 @@ return function(window)
 			-- 電擊和魚人空手道沒解任務時，伺服器一樣回「可以賣」，要另外問
 			if state ~= 1 and S.locked and S.locked(entry[2]) then
 				local poor = short(entry)
-				if poor then notify(name .. "：" .. poor .. "。想先把任務解掉就按「只解任務，不買」") return end
+				if poor then notify(name .. "：" .. poor .. "。想先把任務解掉就按「先幫我解任務（不花錢）」") return end
 				S.unlock(entry[2], function() task.spawn(order, entry, false) end)
 				return
 			end
@@ -68328,21 +68431,77 @@ return function(window)
 			if why then notify(name .. "：" .. why) return end
 			order(entry, state == 1)
 		end })
-		shop:CreateButton({ Name = "只解任務，不買", Callback = function()
-			local entry = ITEMS[item]
+		-- 說明文字：這是什麼、多少錢、現在能不能買。條件只問不買，選了新的或買完才重問
+		local TOOLS = { BuyBlackLeg = "Black Leg", BuyElectro = "Electro", BuyFishmanKarate = "Fishman Karate", BuySuperhuman = "Superhuman", BuyDeathStep = "Death Step",
+			BuySharkmanKarate = "Sharkman Karate", BuyElectricClaw = "Electric Claw", BuyDragonTalon = "Dragon Talon", BuyGodhuman = "Godhuman", BuySanguineArt = "Sanguine Art" }
+		local function verdict(entry) -- 現在能不能買
+			local poor = not entry.ghost and short(entry)
+			if entry.ghost then
+				local offer = call("Ectoplasm", "BuyCheck", entry.ghost)
+				if offer == 0 or offer == 2 then return "✔ 你已經有了" end
+				if offer == 3 then return "✘ 還不能買：條件還沒到" end
+				local have = tonumber((call("Ectoplasm", "Check"))) or 0
+				return have >= entry[3] and "✔ 可以買" or ("✘ 還不能買：靈質不夠，你有 " .. have)
+			end
+			if entry.talk then
+				local offer = call(table.unpack(entry.ask))
+				if entry.own and offer == entry.own then return "✔ 你已經有了" end
+				if entry.reuse and offer == entry.reuse then return "✔ 你學過了，換回來不用錢" end
+				if poor then return "✘ 還不能買：" .. poor end
+				if offer == nil or offer == false then return "✘ 還不能買：" .. (INFO[entry[1]][3] or "條件還沒到") end
+				return "✔ 可以買" .. (entry.named and "，現在賣的是「" .. tostring(offer) .. "」" or "")
+			end
+			if TOOLS[entry[2]] then
+				if tool(TOOLS[entry[2]]) then return "✔ 你現在就是用這個" end
+				local state = call(entry[2], true)
+				if state == 1 then return "✔ 你學過了，換回來不用錢" end
+				if S.locked and S.locked(entry[2]) then return "✘ 還不能買：要先解任務" end
+				if type(state) == "string" or state == 3 then return "✘ 還不能買：條件還沒到" end
+			elseif entry[2] == "BuyItem" then
+				local ok, bag = pcall(S.inventory)
+				local owned = ok and bag[entry[3]]
+				if owned and owned.IsOwned then return "✔ 你已經有了" end
+			end
+			return poor and "✘ 還不能買：" .. poor or "✔ 錢夠，可以買"
+		end
+		local function price(entry)
+			local parts = {}
+			local beli, fragments = entry[5], entry[6]
+			if entry.talk then beli, fragments = entry[2], entry[3] end
+			if entry.ghost then return entry[3] .. " 靈質（打詛咒船的怪會掉）" end
+			if beli > 0 then parts[1] = "$" .. comma(beli) .. "（遊戲的錢）" end
+			if (fragments or 0) > 0 then parts[#parts + 1] = comma(fragments) .. " 碎片（打副本會給）" end
+			return #parts > 0 and table.concat(parts, " ＋ ") or entry[1] == "霸氣顏色" and "問不到，買之前先看遊戲裡的 NPC" or "免費"
+		end
+		loop(0.5, function()
+			local entry = current
+			if not dirty or not entry then return end
+			dirty = false
+			local info = INFO[entry[1]]
+			local text = "這是什麼：" .. info[2] .. "\n價錢：" .. price(entry) .. (info[3] and "\n條件：" .. info[3] or "")
+			about:Set(text .. "\n現在：查詢中…")
+			local answer = verdict(entry)
+			if entry == current then about:Set(text .. "\n現在：" .. answer) end
+		end)
+		loop(30, function() dirty = true end) -- 錢會一直變
+		shop:CreateButton({ Name = "先幫我解任務（不花錢）", Callback = function()
+			local entry = current
 			local name = entry[1]:match("^(%S+)")
 			if not entry.talk and S.locked and S.locked(entry[2]) then S.unlock(entry[2]) return end
 			local state = entry[4] and call(entry[2], true)
 			notify(name .. "：" .. ((type(state) == "string" or state == 3) and "條件還沒到，這個還沒有自動解" or "不用解任務，或已經解過了"))
 		end })
+	end
+	do -- 兌換碼
 		local code = ""
-		shop:CreateTextbox({ Name = "兌換碼", State = "", NoSave = true, Callback = function(text) code = text end })
-		shop:CreateButton({ Name = "兌換", Callback = function()
+		local gift = world:CreateSection({ Name = "兌換碼", Key = "BF shop", Size = 130, Side = "Right" })
+		gift:CreateTextbox({ Name = "兌換碼", State = "", NoSave = true, Callback = function(text) code = text end })
+		gift:CreateButton({ Name = "兌換", Callback = function()
 			if code == "" or not remotes:FindFirstChild("Redeem") then return end
 			local ok, result = pcall(remotes.Redeem.InvokeServer, remotes.Redeem, code)
 			notify("兌換結果：" .. tostring(ok and result or "失敗"))
 		end })
-		toggle(shop, "自動兌換碼（會上網查）", "Codes")
+		toggle(gift, "自動兌換碼（會上網查）", "Codes")
 		-- 遊戲裡沒有代碼清單，只能去讀公開的攻略頁（只下載網頁，不送任何資料出去），再一個一個問伺服器
 		local PAGES = {
 			{ url = "https://beebom.com/roblox-blox-fruits-codes", from = 'id="h-all-new-blox-fruits-codes"', to = 'id="h-expired-blox-fruits-codes"',
@@ -71755,7 +71914,6 @@ local EN = {
 	["命中機率 (%)"] = "Hit Chance (%)",
 	["哨兵號"] = "The Sentinel",
 	["哪座島"] = "Which island",
-	["商品"] = "Item",
 	["商店"] = "Shop",
 	["啟動方式"] = "Activation",
 	["啟用改皮"] = "Enable Skin Changer",
@@ -71806,7 +71964,6 @@ local EN = {
 	["寵物這個稀有度以上不賣"] = "Keep Pet Rarity",
 	["寶箱"] = "Chests",
 	["對拼時連按"] = "Spam during clashes",
-	["小艇（免費）"] = "Dinghy (free)",
 	["岩漿"] = "Magma",
 	["岩漿礦"] = "Magma Ore",
 	["島"] = "Island",
@@ -72098,7 +72255,6 @@ local EN = {
 	["自動換最強隊伍"] = "Equip Best Team",
 	["自動撿地上的果實"] = "Auto Pick Up Fruit",
 	["自動收進倉庫"] = "Auto Store Fruit",
-	["只解任務，不買"] = "Do Unlock Quest Only",
 	["不要跳出果實展示畫面"] = "Hide Fruit Reveal Popup",
 	["自動格擋"] = "Auto Parry",
 	["自動用骨頭抽獎"] = "Auto spend bones",
@@ -72170,7 +72326,6 @@ local EN = {
 	["貼合身體"] = "Fit Body",
 	["貼身距離 (格)"] = "Point-blank range (studs)",
 	["賣裝備"] = "Sell Gear",
-	["購買"] = "Buy",
 	["走位"] = "Movement",
 	["走近到 (格)"] = "Stop within (studs)",
 	["走速"] = "Walk Speed",
@@ -72312,40 +72467,6 @@ local EN = {
 	["點射間隔 (毫秒)"] = "Tap Interval (ms)",
 	["龍爪"] = "Dragon Talon",
 	["龍鱗"] = "Dragon Scale",
-	["空中跳 $1萬"] = "Air Jump $10K",
-	["武裝色 $2.5萬"] = "Aura $25K",
-	["瞬步（剃） $10萬"] = "Flash Step $100K",
-	["見聞色 $75萬"] = "Instinct $750K",
-	["黑腳 $15萬"] = "Dark Step $150K",
-	["電擊 $50萬"] = "Electric $500K",
-	["魚人空手道 $75萬"] = "Water Kung-fu $750K",
-	["超人 $300萬"] = "Superhuman $3M",
-	["死亡腳 $250萬+5千碎片"] = "Death Step $2.5M+5K frags",
-	["鯊魚空手道 $250萬+5千碎片"] = "Sharkman $2.5M+5K frags",
-	["電爪 $300萬+5千碎片"] = "Electric Claw $3M+5K frags",
-	["龍爪 $300萬+5千碎片"] = "Dragon Talon $3M+5K frags",
-	["神人 $500萬+5千碎片"] = "Godhuman $5M+5K frags",
-	["血色藝術 $500萬+5千碎片"] = "Sanguine Art $5M+5K frags",
-	["武士刀 $1千"] = "Katana $1,000",
-	["短彎刀 $1千"] = "Cutlass $1,000",
-	["雙武士刀 $1.2萬"] = "Dual Katana $12,000",
-	["鐵錘 $2.5萬"] = "Iron Mace $25,000",
-	["三刀流 $6萬"] = "Triple Katana $60,000",
-	["鐵管 $10萬"] = "Pipe $100,000",
-	["雙頭刀 $40萬"] = "Dual-Headed Blade $400,000",
-	["薙刀 $100萬"] = "Bisento $1,000,000",
-	["彈弓 $5千"] = "Slingshot $5,000",
-	["火槍 $8千"] = "Musket $8,000",
-	["燧發槍 $1.05萬"] = "Flintlock $10,500",
-	["精製彈弓 $3萬"] = "Refined Slingshot $30,000",
-	["雙燧發槍 $6.5萬"] = "Dual Flintlock $65,000",
-	["大砲 $10萬"] = "Cannon $100,000",
-	["黑披風 $5萬"] = "Black Cape $50,000",
-	["勾玉戒指 $50萬"] = "Tomoe Ring $500,000",
-	["劍士帽 $15萬"] = "Swordsman Hat $150,000",
-	["單桅船 $300"] = "Sloop $300",
-	["雙桅船 $1千"] = "Brigade $1,000",
-	["大雙桅船 $4千"] = "Grand Brigade $4,000",
 	["火箭 Rocket $5000"] = "Rocket $5,000",
 	["旋轉 Spin $7500"] = "Spin $7,500",
 	["刀刃 Blade $3萬"] = "Blade $30,000",
@@ -72397,22 +72518,6 @@ local EN = {
 	["自動解特殊任務（每個帳號一次，給大量經驗）"] = "Auto Special Quests (once per account, big EXP)",
 	["看解了幾個"] = "Show Progress",
 	["??? 密室（種族 V3 的 Arowe）"] = "??? Secret Room (Arowe, Race V3)",
-	["龍息 1.5千碎片"] = "Dragon Breath ƒ1,500",
-	["傳說劍 $200萬（商人不一定在）"] = "Legendary Sword $2,000,000 (dealer not always here)",
-	["真三刀流 $200萬"] = "True Triple Katana $2,000,000",
-	["雷神棍二型 5千碎片"] = "Pole (2nd Form) ƒ5,000",
-	["超級彈弓 1.5千碎片"] = "Strongest God's Slingshot ƒ1,500",
-	["霸氣顏色（每次賣的不同）"] = "Aura Color (stock changes)",
-	["生化人種族 2.5千碎片"] = "Cyborg Race ƒ2,500",
-	["隨機換種族 3千碎片"] = "Reroll Race ƒ3,000",
-	["重置能力點 2.5千碎片"] = "Refund Stats ƒ2,500",
-	["船團人數 +1 2千碎片"] = "Crew Capacity +1 ƒ2,000",
-	["Cyborg 的船 1.5千碎片"] = "Cyborg's Ship ƒ1,500",
-	["守護者號 $5千（要先解鎖）"] = "Guardian $5,000 (must be unlocked)",
-	["怪異左輪 25 靈質"] = "Bizarre Revolver 25 Ectoplasm",
-	["食屍鬼面具 50 靈質"] = "Ghoul Mask 50 Ectoplasm",
-	["午夜之刃 100 靈質"] = "Midnight Blade 100 Ectoplasm",
-	["食屍鬼種族 100 靈質"] = "Ghoul Race 100 Ectoplasm",
 	["第二海隱藏任務"] = "Second Sea hidden quests",
 	["全部照等級自動解"] = "Solve all by level",
 	["競技場 Bartilo（戰士頭盔）"] = "Colosseum Bartilo (Warrior Helmet)",
@@ -72420,6 +72525,133 @@ local EN = {
 	["死亡腳的圖書館鑰匙"] = "Death Step Library Key",
 	["鯊魚空手道的水鑰匙"] = "Sharkman Karate Water Key",
 	["看進度"] = "Show progress",
+	["瞬步（剃）"] = "Flash Step",
+	["武士刀"] = "Katana",
+	["短彎刀"] = "Cutlass",
+	["雙武士刀"] = "Dual Katana",
+	["鐵錘"] = "Iron Mace",
+	["三刀流"] = "Triple Katana",
+	["鐵管"] = "Pipe",
+	["雙頭刀"] = "Dual-Headed Blade",
+	["薙刀"] = "Bisento",
+	["彈弓"] = "Slingshot",
+	["火槍"] = "Musket",
+	["燧發槍"] = "Flintlock",
+	["精製彈弓"] = "Refined Slingshot",
+	["雙燧發槍"] = "Dual Flintlock",
+	["大砲"] = "Cannon",
+	["黑披風"] = "Black Cape",
+	["勾玉戒指"] = "Tomoe Ring",
+	["劍士帽"] = "Swordsman Hat",
+	["小艇"] = "Dinghy",
+	["單桅船"] = "Sloop",
+	["雙桅船"] = "Brigade",
+	["大雙桅船"] = "Grand Brigade",
+	["龍息"] = "Dragon Breath",
+	["傳說劍"] = "Legendary Sword",
+	["真三刀流"] = "True Triple Katana",
+	["雷神棍二型"] = "Pole (2nd Form)",
+	["超級彈弓"] = "Strongest God's Slingshot",
+	["霸氣顏色"] = "Aura Color",
+	["怪異左輪"] = "Bizarre Revolver",
+	["食屍鬼面具"] = "Ghoul Mask",
+	["午夜之刃"] = "Midnight Blade",
+	["食屍鬼種族"] = "Ghoul Race",
+	["生化人種族"] = "Cyborg Race",
+	["隨機換種族"] = "Reroll Race",
+	["重置能力點"] = "Refund Stats",
+	["Cyborg 的船"] = "Cyborg's Ship",
+	["船團人數 +1"] = "Crew Capacity +1",
+	["拳法"] = "Fighting style",
+	["能力"] = "Ability",
+	["配件"] = "Accessory",
+	["其他"] = "Other",
+	["想買哪一類"] = "Type",
+	["選一個"] = "Item",
+	["商品說明"] = "About",
+	["讀取中…"] = "Loading…",
+	["買這個／換成這個"] = "Buy / switch to this",
+	["先幫我解任務（不花錢）"] = "Do the quest first (free)",
+	["在空中還能再跳，可以連跳好幾下。"] = "Jump again in the air, several times.",
+	["身體變黑變硬，打人比較痛，也打得到會元素化的敵人。"] = "Hardens your body: more damage, and hits Elemental users.",
+	["一瞬間往前衝一段，用來追人或逃跑。"] = "A quick dash to chase or escape.",
+	["自動閃掉幾次攻擊，也看得到附近的人在哪。"] = "Dodges a few attacks and shows nearby players.",
+	["等級不夠的話 NPC 不會教"] = "The NPC won't teach you at a low level",
+	["用腳踢的近戰，第一個便宜又好用的拳法。"] = "Kicking style. Cheap and good to start with.",
+	["帶電的近戰，速度快。"] = "Fast electric style.",
+	["要先在第一海解「閃電」任務"] = "Do the lightning quest in the First Sea first",
+	["用水攻擊的近戰，第一海最貴的拳法。"] = "Water style, the most expensive one in the First Sea.",
+	["要先在第一海解「折射光」謎題"] = "Solve the light puzzle in the First Sea first",
+	["噴火的近戰，也是學「超人」要用到的其中一種。"] = "Fire style, also needed to learn Superhuman.",
+	["第二海很強的近戰。"] = "A strong Second Sea style.",
+	["黑腳、電擊、魚人空手道、龍息都要先練到熟練度 300"] = "300 mastery on Black Leg, Electro, Fishman Karate and Dragon Breath",
+	["黑腳的加強版。"] = "Upgraded Black Leg.",
+	["黑腳熟練度 400，還要用圖書館鑰匙開門"] = "400 Black Leg mastery and open the door with the Library Key",
+	["魚人空手道的加強版。"] = "Upgraded Fishman Karate.",
+	["魚人空手道熟練度 400，還要把水鑰匙給老師"] = "400 Fishman Karate mastery and give the Water Key to the teacher",
+	["電擊的加強版。"] = "Upgraded Electro.",
+	["電擊熟練度 400，還要解老師的任務"] = "400 Electro mastery and the teacher's quest",
+	["龍息的加強版。"] = "Upgraded Dragon Breath.",
+	["龍息熟練度 400，還要一個火焰精華"] = "400 Dragon Breath mastery and a Fire Essence",
+	["最強的拳法之一。"] = "One of the strongest styles.",
+	["前面幾種加強版拳法都練到 400，還要一些材料"] = "400 mastery on all upgraded styles, plus materials",
+	["會吸血的近戰。"] = "A style that steals health.",
+	["要利維坦心臟和其他材料"] = "Needs a Leviathan Heart and other materials",
+	["最便宜的入門劍。"] = "The cheapest starter sword.",
+	["入門劍，和武士刀差不多。"] = "Starter sword, similar to the Katana.",
+	["兩把刀，比入門劍強一點。"] = "Two blades, a bit better than the starters.",
+	["普攻一下能打到 3 隻，清怪很好用。"] = "Each swing hits up to 3 enemies. Good for farming.",
+	["三把刀，第一海前期的劍。"] = "Three blades, early First Sea.",
+	["鐵水管，第一海中期的劍。"] = "A pipe, mid First Sea.",
+	["兩頭都有刀刃的長柄武器。"] = "A pole with a blade on both ends.",
+	["大型長柄刀，普攻一下能打到 4 隻。"] = "A big polearm. Each swing hits up to 4 enemies.",
+	["三把傳說劍的其中一把，賣哪一把看運氣。三把都收齊練滿，就能換「真三刀流」。"] = "One of the three legendary swords, picked at random. Master all three to get True Triple Katana.",
+	["商人不一定在，要等他出現"] = "The dealer is not always here",
+	["用三把傳說劍換來的強力劍。"] = "A powerful sword made from the three legendary swords.",
+	["三把傳說劍都要先練滿"] = "Master all three legendary swords first",
+	["雷神棍的加強版。"] = "Upgraded Pole.",
+	["雷神棍一型和雷電果實的技能要全部解開"] = "Unlock every Pole (1st Form) and Rumble skill",
+	["詛咒船商人賣的劍。"] = "A sword sold on the Cursed Ship.",
+	["最便宜的遠距離武器。"] = "The cheapest ranged weapon.",
+	["入門長槍。"] = "Starter rifle.",
+	["入門手槍。"] = "Starter pistol.",
+	["彈弓的加強版。"] = "Upgraded Slingshot.",
+	["一次拿兩把手槍。"] = "Two pistols at once.",
+	["一發範圍大的重武器。"] = "A heavy weapon with a big blast.",
+	["第二海的彈弓，比第一海的都強。"] = "A Second Sea slingshot, better than the First Sea ones.",
+	["詛咒船商人賣的左輪手槍。"] = "A revolver sold on the Cursed Ship.",
+	["穿在身上，加一點能力。"] = "Wear it for a small stat boost.",
+	["戴在身上，加一點能力。"] = "Wear it for a small stat boost.",
+	["戴在臉上，加一點能力。"] = "Wear it for a small stat boost.",
+	["戴在頭上，用劍的人適合。"] = "A hat for sword users.",
+	["要先去沙漠金字塔救 Hasan"] = "Rescue Hasan in the desert pyramid first",
+	["把你的種族換成食屍鬼，晚上會變強。現在的種族會被換掉。"] = "Turns you into a Ghoul, stronger at night. Replaces your race.",
+	["要先帶地獄火炬去找他"] = "Bring him a Hellfire Torch first",
+	["把你的種族換成生化人，比較耐打。現在的種族會被換掉。"] = "Turns you into a Cyborg, which is tougher. Replaces your race.",
+	["條件沒到 NPC 不會賣"] = "The NPC won't sell until you qualify",
+	["隨機換一個種族，換到哪個看運氣。現在的種族會被換掉。"] = "Gives you a random race. Replaces your race.",
+	["把點過的能力點全部拿回來，可以重新點。"] = "Gives back all stat points so you can spend them again.",
+	["只改武裝色的顏色，不會變強。每次賣的顏色不一樣，價錢問不到。"] = "Only changes your aura color. Stock changes; price unknown.",
+	["商人不一定有在賣"] = "Not always in stock",
+	["讓你的船團可以多收一個人。"] = "One more member slot in your crew.",
+	["你要是船團的團長"] = "You must be the crew captain",
+	["免費的小船，過海用。"] = "A free small boat.",
+	["比小艇大一點的船。"] = "A bit bigger than the Dinghy.",
+	["中型船，比較耐打。"] = "Medium boat, tougher.",
+	["大型船，最耐打、能坐比較多人。"] = "Large boat, toughest, more seats.",
+	["解鎖一種特別的船，解鎖後再去船商那裡買來開。"] = "Unlocks a special boat; then buy it from a boat dealer.",
+	["特別的船。"] = "A special boat.",
+	["要先解鎖才買得到"] = "Must be unlocked first",
+	["免費"] = "Free",
+	["查詢中…"] = "Checking…",
+	["✔ 你已經有了"] = "✔ You already own it",
+	["✔ 可以買"] = "✔ You can buy it",
+	["✔ 錢夠，可以買"] = "✔ You can afford it",
+	["✔ 你學過了，換回來不用錢"] = "✔ Already learned, switching is free",
+	["✔ 你現在就是用這個"] = "✔ You are using this now",
+	["✘ 還不能買：要先解任務"] = "✘ Not yet: do the quest first",
+	["✘ 還不能買：條件還沒到"] = "✘ Not yet: requirements not met",
+	["問不到，買之前先看遊戲裡的 NPC"] = "Unknown, check the NPC in game first",
 }
 -- 原本就是英文的字，中文模式要翻回來
 local ZH = { ["Menu key"] = "選單按鍵", ["Color"] = "顏色", ["Input"] = "色碼", ["Animation"] = "動畫", ["None"] = "無", ["Rainbow"] = "彩虹", ["Speed"] = "速度", ["Mode"] = "模式", ["Toggle"] = "切換", ["Key: None"] = "按鍵：無", ["Key: ..."] = "按鍵：…", ["Search"] = "搜尋", ["Clear Search"] = "清除搜尋", ["Loading catalog"] = "讀取中", ["No items available"] = "沒有項目", ["This catalog does not have any items yet."] = "這個分類目前沒有東西。", ["No matches"] = "找不到", ["Try a different search."] = "換個關鍵字試試。" }
@@ -72430,6 +72662,7 @@ local PREFIX = {
 	["已儲存 "] = "Saved ",
 	["已刪除 "] = "Deleted ",
 	["已自動載入 "] = "Auto loaded ",
+	["這是什麼："] = "What it is: ", ["價錢："] = "Price: ", ["條件："] = "Needs: ", ["現在："] = "Now: ",
 }
 
 return function(menuGui, otherGuis)
@@ -72437,7 +72670,8 @@ return function(menuGui, otherGuis)
 	local items = {}
 	local rootConnections = {}
 
-	local function translate(text)
+	local translate
+	function translate(text)
 		local dictionary = language == "en" and EN or ZH
 		if dictionary[text] then return dictionary[text] end
 		if language == "zh" then
@@ -72449,8 +72683,16 @@ return function(menuGui, otherGuis)
 		local head, tail = text:match("^(.-)(<font.*)$")
 		if head and dictionary[head] then return dictionary[head] .. tail end
 		if language == "en" then
+			if text:find("\n", 1, true) then -- 多行說明：一行一行翻
+				local lines = string.split(text, "\n")
+				for i, line in ipairs(lines) do lines[i] = translate(line) end
+				return table.concat(lines, "\n")
+			end
 			for prefix, english in pairs(PREFIX) do
-				if text:sub(1, #prefix) == prefix then return english .. text:sub(#prefix + 1) end
+				if text:sub(1, #prefix) == prefix then
+					local rest = text:sub(#prefix + 1)
+					return english .. (EN[rest] or rest)
+				end
 			end
 			-- 多選下拉選單把選項用逗號串在一起
 			if text:find(", ", 1, true) then
