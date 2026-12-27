@@ -414,7 +414,7 @@ function library:CreatePage(Properties)
 			BorderColor3 = Color3.fromRGB(0, 0, 0),
 			BorderSizePixel = 0,
 			Parent = Page.Window["TabsHolder"],
-			Size = UDim2.new(1, 0, 1 / 12, -5)
+			Size = UDim2.new(1, 0, 1 / (game.GameId == 10774764208 and 14 or 12), -5)
 		})
 		-- //
 		local Page_Tab_Border = utility:RenderObject("Frame", {
@@ -53941,8 +53941,10 @@ return function(window)
 		for _, item in ipairs(character:GetChildren()) do
 			if look.spoofed[item] then item:Destroy() end
 		end
-		for item in pairs(look.stashed) do
-			if item:IsA("Accessory") then attach(item, character) else item.Parent = character end
+		for item in pairs(look.stashed) do -- 遊戲可能已經把原本的飾品刪掉，刪掉的放不回去，跳過就好
+			pcall(function()
+				if item:IsA("Accessory") then attach(item, character) else item.Parent = character end
+			end)
 		end
 		for part, color in pairs(look.colors) do
 			if part.Parent then part.Color = color end
@@ -53950,7 +53952,7 @@ return function(window)
 		for _, item in ipairs(look.decorAdded) do item:Destroy() end
 		local head = character:FindFirstChild("Head")
 		if head and head:IsA("BasePart") then
-			for item in pairs(look.decorStashed) do item.Parent = head end
+			for item in pairs(look.decorStashed) do pcall(function() item.Parent = head end) end
 			if look.head then
 				head.Transparency = look.head.Transparency
 				if head:IsA("MeshPart") and look.head.MeshId then
@@ -55931,9 +55933,12 @@ local PW_GAME = (function()
 -- 依遊戲增減分頁。用 GameId 認，同一個遊戲的大廳、教學、各地圖都算
 -- hide 裡的名字：aim 戰鬥、movement 移動、character 角色、esp 透視、hud HUD、skins 改皮
 -- add 裡的是只有那個遊戲才多出來的分頁：bladeball 格擋、bladeskin 改皮 (Blade Ball 版)
+-- apl 是 Anime Pixel Legends 的三個分頁，bloxfruits 是 Blox Fruits 的兩個分頁
 -- 改皮分頁不用寫在這裡：skins.lua 的 GAMES 表裡有的遊戲才會出現
 return {
 	[4777817887] = { name = "Blade Ball", hide = { aim = true }, add = { bladeball = true, bladeskin = true } }, -- 丟球格擋，槍械自瞄用不到
+	[10774764208] = { name = "Anime Pixel Legends", hide = { aim = true }, add = { apl = true } }, -- 掛機收集遊戲，沒有瞄準
+	[994732206] = { name = "Blox Fruits", hide = { aim = true }, add = { bloxfruits = true } }, -- 刷怪遊戲，槍械自瞄用不到
 }
 end)()[game.GameId]
 if PW_GAME then print("[PW] 偵測到遊戲：" .. PW_GAME.name) end
@@ -60718,7 +60723,7 @@ return function(window)
 
 	-- 選單只留 提前時間 和 貼身距離；其他選項改成內建，值用使用者實戰覺得穩的那組 (2026-12-20)
 	-- Ping/Spike/Predict/Anticipate 內建關閉 (程式還在，只是不開)
-	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 390, Range = 18, Ping = true, Spike = false, Retry = 100, Clash = true, StopTyping = false, Predict = false, Anticipate = false, Rearm = true, RearmRange = 150, RearmSpeed = 700, Keep = false, KeepRange = 25, Approach = false, ApproachRange = 12, Curve = false, CurveAngle = 45, CurveHeight = 0, EmptyHop = false, EmptySeconds = 20 }
+	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 390, Range = 18, Ping = true, Spike = false, Retry = 100, Clash = true, StopTyping = true, Predict = false, Anticipate = false, Rearm = true, RearmRange = 150, RearmSpeed = 700, Keep = false, KeepRange = 25, Approach = false, ApproachRange = 12, Curve = false, CurveAngle = 45, CurveHeight = 0, EmptyHop = false, EmptySeconds = 20 }
 	local aliveName = "Alive"
 	local pre = setmetatable({}, { __mode = "k" }) -- [球] = 這一趟已經預先按過的時間
 	local connections = {}
@@ -60730,6 +60735,7 @@ return function(window)
 	local clash = setmetatable({}, { __mode = "k" }) -- [球] = 對拼中，這一輪開始連按的時間
 	local nextSpam = 0
 	local lastPressAt = 0
+	local aligned = setmetatable({}, { __mode = "k" }) -- [球] = 從什麼時候起一直直直朝我飛 (遠處曲線球用)
 	local lastOpenAt = -10 -- 上一次看到格擋打開 (Parrying 變 true) 的時間
 	local wasParrying, holdUntil = false, 0 -- 格擋窗口沒彈到東西就收掉時，先等成功通知 (通知比窗口晚約 0.1 秒到)
 	local lastApproachSpeed = 0 -- 最近一顆衝我來的球的相對速度 (補按只在球夠快時才做)
@@ -60884,7 +60890,11 @@ return function(window)
 	end
 
 	-- 打字中按鍵會被當成打字。球快到時先跳出輸入框，要隔一下下遊戲才收得到按鍵
+	-- 球打走後跳回原本的輸入框讓你接著打 (打到一半的字還在)
+	-- (實測 2026-12-21 23:19 死亡：打字時也格擋在精簡選單後變成關的，打字中整趟沒按)
 	local releasedAt = 0
+	local returnBox, returnFrom = nil, 0
+	local boxNote = function() end -- 記錄對戰開著時換成紀錄用的函式
 	-- 游標還停在這個選單自己的輸入框 (例如改皮的搜尋框) 時，遊戲收不到 F，球到了也不打 (實測 2026-12-20 就這樣死了一次)。
 	-- 選單自己的輸入框一律放開；聊天這類別人的輸入框仍照「打字時也格擋」的設定
 	local function inMenu(box)
@@ -60894,8 +60904,37 @@ return function(window)
 	local function leaveTyping()
 		local box = UIS:GetFocusedTextBox()
 		if box and (cfg.StopTyping or inMenu(box)) then
+			returnBox, returnFrom = box, os.clock()
 			box:ReleaseFocus(false)
 			releasedAt = os.clock()
+			boxNote("box out " .. box:GetFullName())
+		end
+	end
+	local function ballOnMe()
+		local character = LP.Character
+		local playing = character and character.Parent == workspace:FindFirstChild(aliveName)
+		for _, folderName in ipairs({ "Balls", "TrainingBalls" }) do
+			local folder = (playing or folderName == "TrainingBalls") and workspace:FindFirstChild(folderName)
+			if folder then
+				for _, ball in ipairs(folder:GetChildren()) do
+					if ball:GetAttribute("realBall") and ball:GetAttribute("target") == LP.Name then return true end
+				end
+			end
+		end
+		return false
+	end
+	-- 球不追我滿 1 秒才跳回去：馬上跳回去的話，球立刻彈回來又要再跳出、多等 0.1 秒
+	local function returnTyping(now)
+		local box = returnBox
+		if not box then return end
+		-- 你自己又點進某個輸入框了就不動它
+		if UIS:GetFocusedTextBox() then returnBox = nil return end
+		if ballOnMe() then returnFrom = now return end
+		if now - returnFrom < 1 then return end
+		returnBox = nil
+		if box.Parent then
+			pcall(function() box:CaptureFocus() end)
+			boxNote("box back " .. tostring(UIS:GetFocusedTextBox() == box))
 		end
 	end
 	local function canPress()
@@ -60959,6 +60998,7 @@ return function(window)
 				local frozen = frozenFor(ball, velocity.Magnitude, now)
 				if ball:GetAttribute("target") ~= LP.Name then
 					fired[ball], mine[ball], parried[ball], clash[ball] = nil, false, nil, nil
+					aligned[ball] = nil
 					-- 預判返彈：我剛打出去的球，追的人離球很近，它馬上會彈回來，
 					-- 球回來的時間比「通知我換目標 + 我的按鍵送到伺服器」還短 (實測 0.07 到 0.3 秒回來，
 					-- 等通知再按會輸)。球一飛出去就先把格擋打開，格擋能撐 0.5 秒以上，球回來時剛好接住
@@ -61059,6 +61099,15 @@ return function(window)
 					-- (實測 2026-12-21：球速 31 的球在 15.9 格打中，提前 0.51 秒要到 15.8 格才按，整趟沒按；
 					--  更早的紀錄也有兩次同樣的死法)。球速 100 以下、直直朝你來的球：先扣掉 16 格，
 					-- 扣掉的格數見下面，剩 0.3 秒時按 (格擋開著約 0.5 秒，按在中間，前後都留餘地)
+					-- 遠處的曲線球繞圈時會有一瞬間朝著我，照那一瞬間算「0.5 秒內到」就按，空揮被鎖 (實測 2026-12-21
+					-- 21:07 和 22:52 兩次死亡：球在 143 到 178 格外就按了)。所以 60 格外的球要連續 0.08 秒直直朝我來
+					-- (25 度內) 才算數；照目前速度 0.15 秒內就到的不等
+					if distance > 0.1 and velocity.Magnitude > 1 and velocity:Dot(offset.Unit) >= velocity.Magnitude * 0.9 then
+						aligned[ball] = aligned[ball] or now
+					else
+						aligned[ball] = nil
+					end
+					local steady = aligned[ball] ~= nil and now - aligned[ball] >= 0.08
 					-- within-begin
 					-- 2026-12-21 晚：球速 27 的球在畫面上 23 格就打中，扣 16 格太晚，改扣 20 格。
 					-- 「直直朝你來」要看球自己的方向：用相對速度的話，你橫著走 (自動拉開) 就不算慢球，也會太晚
@@ -61073,6 +61122,7 @@ return function(window)
 							return closing > 1 and reach / closing <= seconds
 						end
 						return settled and closing > 1 and closing >= speed * 0.5 and reach / closing <= seconds
+							and (reach <= 60 or reach / closing <= 0.15 or steady)
 					end
 					-- within-end
 					-- 提早 0.25 秒跳出輸入框，到該按的時候才來得及
@@ -61122,6 +61172,7 @@ return function(window)
 		if cfg.DashNoCooldown then clearDash() end
 		-- 關著自動格擋時也照收，一打開就知道平常的延遲
 		samplePing()
+		returnTyping(os.clock())
 		-- 沒開「打字時也格擋」的話，打字中一律不按
 		local typing = UIS:GetFocusedTextBox()
 		if not cfg.On or (typing and not cfg.StopTyping and not inMenu(typing)) then return end
@@ -61457,7 +61508,7 @@ return function(window)
 	-- 換伺服器、被踢、閃退之後前面的段都還在。拿來查「為什麼沒打」，平常不用開
 	local recorder = { M = nil }
 	-- build.py 換成這個檔案內容的雜湊，紀錄裡才知道是哪一版打的
-	local VERSION = "50a3bb0b"
+	local VERSION = "63befa52"
 	-- 兩種延遲 (毫秒)：GetNetworkPing 很平滑，Data Ping 看得出突然飆高
 	local function pings()
 		local ok, data = pcall(function()
@@ -61489,6 +61540,7 @@ return function(window)
 			if kind == "death" or kind == "success" or kind:sub(1, 1) == "F" then e.ping, e.dping = pings() end
 			M.events[#M.events + 1] = e
 		end
+		boxNote = note
 		local function finish(ball, why)
 			local tr = cur[ball]
 			if not tr then return end
@@ -61958,6 +62010,6775 @@ end
 end)()
 local unload_bladeskin = (PW_GAME and PW_GAME.add and PW_GAME.add.bladeskin) and port_bladeskin(window) or function() end
 
+-- apl 分頁
+local port_apl = (function()
+-- Anime Pixel Legends 分頁：遊戲邏輯在 apl_core.lua（apl_extract.py 產生），這裡只負責接到選單
+-- 沒有 webhook、沒有回報；唯一對外的連線是「自動兌換碼」去讀公開的兌換碼網頁
+return function(window)
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local LP = game:GetService("Players").LocalPlayer
+	local loadCore = (function()
+		return function()
+-- 由 apl_extract.py 產生，不要手改
+local factories: any = {}
+local cache: any = {}
+local function import(name: string): any
+ if cache[name] == nil then cache[name] = factories[name]() end
+ return cache[name]
+end
+
+-- Source: modules/apl/Dashboard.luau | SHA-256 69b300038c8c66cff2af3a78e53570af5107afefbbc78dd54de6da313eba90a3
+factories["Dashboard"] = function()
+local Dashboard: any = {}
+
+local function numberText(value: any): string
+	if type(value) ~= "number" or value ~= value or math.abs(value) == math.huge then
+		return "--"
+	end
+	local amount, suffix = math.abs(value), ""
+	for _, unit: any in ipairs({ { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "K" } }) do
+		if amount >= unit[1] then
+			amount, suffix = amount / unit[1], unit[2]
+			break
+		end
+	end
+	local text = if suffix == "" then string.format("%.0f", amount) else string.format("%.1f", amount):gsub("%.0$", "")
+	return (if value < 0 then "-" else "") .. text .. suffix
+end
+
+function Dashboard.Snapshot(runtime: any): any
+	local data = runtime:NativeData() or {}
+	local baseline = runtime.Baseline or {}
+	local mode = runtime:ObserveMode()
+	local names: any = {
+		story = "Story",
+		raid = "Raid",
+		wb = "World Boss",
+		guild = "Guild Boss",
+		rush = "Boss Rush",
+		elem = "Elemental Rush",
+		dungeon = "Dungeon",
+	}
+	local currentMode = names[mode or ""]
+		or (if data.auto == true or runtime.Options.auto then "Main Battle" else "Idle")
+	local counters = runtime.Integrations and runtime.Integrations.Counters or {}
+	local elapsed = math.max(0, math.floor(os.clock() - (runtime.StartedAt or os.clock())))
+	local function change(key: string): string
+		local current, initial = tonumber(data[key]), tonumber(baseline[key])
+		if not current or not initial then
+			return "這次的變化"
+		end
+		local delta = current - initial
+		return (if delta >= 0 then "+" else "") .. numberText(delta) .. "（這次）"
+	end
+	local status = if runtime.Ledger.Pending and runtime.Ledger.Pending.State == "Unknown"
+		then "Waiting for native request confirmation."
+		else tostring(runtime.Status[mode or "battle"] or "Automation continues while rendering is paused.")
+	return {
+		Mode = currentMode,
+		Elapsed = string.format("%02d:%02d:%02d", elapsed // 3600, elapsed // 60 % 60, elapsed % 60),
+		Gems = numberText(data.gems),
+		GemsChange = change("gems"),
+		Ore = numberText(data.ore),
+		OreChange = change("ore"),
+		Crest = numberText(data.crestTokens),
+		Wave = numberText(data.wave),
+		BestWave = numberText(data.best),
+		Level = numberText(data.level),
+		Summons = numberText(counters.Summons or 0),
+		Status = string.sub(status:gsub("[\r\n]+", " "), 1, 170),
+	}
+end
+
+function Dashboard.new(runtime: any, actions: any): any
+	local colors: any = {
+		Back = Color3.fromRGB(6, 6, 6),
+		Panel = Color3.fromRGB(12, 12, 13),
+		Card = Color3.fromRGB(19, 20, 21),
+		Border = Color3.fromRGB(38, 40, 42),
+		Text = Color3.fromRGB(235, 235, 235),
+		Muted = Color3.fromRGB(140, 140, 144),
+		Amber = runtime.Window.Accent,
+	}
+	local connections: any, labels: any = {}, {}
+	local disposed = false
+	local function ui(class: string, parent: any, props: any): any
+		local item: any = Instance.new(class)
+		for key, value in pairs(props) do
+			item[key] = value
+		end
+		item.Parent = parent
+		return item
+	end
+	local function round(item: any, radius: number)
+		ui("UICorner", item, { CornerRadius = UDim.new(0, radius) })
+	end
+	local function label(
+		parent: any,
+		key: string,
+		text: string,
+		x: number,
+		y: number,
+		w: any,
+		h: number,
+		size: number,
+		color: any
+	): any
+		local item = ui("TextLabel", parent, {
+			Name = key,
+			Text = text,
+			Position = UDim2.fromOffset(x, y),
+			Size = w or UDim2.new(1, -32, 0, h),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Font = Enum.Font.Gotham,
+			TextSize = size,
+			TextColor3 = color,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextWrapped = true,
+		})
+		labels[key] = item
+		return item
+	end
+	local screen = ui("ScreenGui", runtime.Player:WaitForChild("PlayerGui"), {
+		Name = "PW_APLFarming",
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		DisplayOrder = 99,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		Enabled = false,
+	})
+	local back = ui(
+		"Frame",
+		screen,
+		{ Name = "DarkBackground", Size = UDim2.fromScale(1, 1), BackgroundColor3 = colors.Back, BorderSizePixel = 0 }
+	)
+	local panel = ui("Frame", back, {
+		Name = "Dashboard",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(560, 510),
+		BackgroundColor3 = colors.Panel,
+		BorderSizePixel = 0,
+	})
+	round(panel, 8)
+	ui("UIStroke", panel, { Color = colors.Border, Thickness = 1 })
+	local scale = ui("UIScale", panel, { Scale = 1 })
+	local brand = label(panel, "Brand", "PuppyWare", 24, 19, nil, 22, 11, colors.Amber)
+	brand.Font = Enum.Font.GothamBold
+	local title = label(panel, "Title", "Anime Pixel Legends", 24, 46, nil, 36, 26, colors.Text)
+	title.Font = Enum.Font.GothamBold
+	label(panel, "Mode", "Starting...", 24, 88, nil, 24, 13, colors.Amber)
+	label(panel, "Elapsed", "00:00:00", 408, 20, UDim2.fromOffset(128, 22), 22, 12, colors.Muted)
+	local specs: any = {
+		{ "Gems", "寶石", "GemsChange" },
+		{ "Ore", "礦石", "OreChange" },
+		{ "Crest", "紋章代幣", nil },
+		{ "Wave", "波數", "BestWave" },
+		{ "Level", "等級", nil },
+		{ "Summons", "已召喚", nil },
+	}
+	for index, spec: any in ipairs(specs) do
+		local column = (index - 1) % 2
+		local row = math.floor((index - 1) / 2)
+		local card = ui("Frame", panel, {
+			Name = spec[1] .. "Card",
+			Position = UDim2.fromOffset(24 + column * 262, 126 + row * 84),
+			Size = UDim2.fromOffset(250, 74),
+			BackgroundColor3 = colors.Card,
+			BorderSizePixel = 0,
+		})
+		round(card, 6)
+		label(card, spec[1] .. "Caption", spec[2], 12, 7, nil, 16, 10, colors.Muted)
+		local value = label(card, spec[1], "--", 12, 25, UDim2.fromOffset(224, 25), 25, 23, colors.Text)
+		value.Font = Enum.Font.GothamBold
+		if spec[3] then
+			label(card, spec[3], "", 12, 51, UDim2.fromOffset(224, 16), 16, 10, colors.Muted)
+		end
+	end
+	label(panel, "Status", "", 24, 383, UDim2.fromOffset(512, 42), 42, 11, colors.Muted)
+	local function button(name: string, x: number, width: number, primary: boolean, callback: any)
+		local item = ui("TextButton", panel, {
+			Name = name,
+			Text = name,
+			Position = UDim2.fromOffset(x, 443),
+			Size = UDim2.fromOffset(width, 42),
+			BackgroundColor3 = if primary then colors.Amber else colors.Card,
+			TextColor3 = if primary then colors.Back else colors.Text,
+			BorderSizePixel = 0,
+			Font = Enum.Font.GothamBold,
+			TextSize = 12,
+			AutoButtonColor = false,
+		})
+		round(item, 6)
+		local connection: any = item.Activated:Connect(function()
+			if not disposed then
+				callback()
+			end
+		end)
+		table.insert(connections, connection)
+	end
+	button("恢復畫面", 24, 250, true, actions.Restore)
+	button("開啟選單", 286, 250, false, actions.OpenHub)
+	local function resize()
+		local viewport = back.AbsoluteSize
+		if viewport.X > 0 and viewport.Y > 0 then
+			scale.Scale = math.clamp(math.min((viewport.X - 32) / 560, (viewport.Y - 64) / 510), 0.1, 1)
+		end
+	end
+	local resized: any = back:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
+	table.insert(connections, resized)
+	resize()
+	local self: any = { Screen = screen }
+	function self.SetEnabled(self: any, enabled: boolean)
+		if not disposed then
+			screen.Enabled = enabled
+			if enabled then
+				resize()
+			end
+		end
+	end
+	function self.Draw(self: any, values: any)
+		if disposed then
+			return
+		end
+		for key, value in pairs(values) do
+			local item = labels[key]
+			local display = if key == "Mode"
+				then "目前：" .. value .. "　|　畫面已暫停"
+				elseif key == "BestWave" then "最佳波數：" .. value
+				else value
+			if item and item.Text ~= display then
+				item.Text = display
+			end
+		end
+	end
+	function self.Destroy(self: any)
+		if disposed then
+			return
+		end
+		disposed = true
+		for _, connection in ipairs(connections) do
+			connection:Disconnect()
+		end
+		table.clear(connections)
+		screen:Destroy()
+	end
+	return self
+end
+return Dashboard
+
+end
+
+-- Source: modules/apl/Codes.luau | SHA-256 d961f00e15164b2274129b26820d61ff5544a031ae4de6f46941dd1ae3125b21
+factories["Codes"] = function()
+local Codes: any = {}
+
+local function decode(value: string): string
+	return (value:gsub("&amp;", "&"):gsub("&quot;", '"'):gsub("&#39;", "'"):gsub("&nbsp;", " "))
+end
+
+function Codes.Parse(html: string): any
+	if #html > 2000000 then
+		return {}
+	end
+	local lower = string.lower(html)
+	local start = string.find(lower, 'id="h-all-new-anime-pixel-legends-codes"', 1, true)
+		or string.find(lower, ">all new anime pixel legends codes<", 1, true)
+	if not start then
+		return {}
+	end
+	local finish = string.find(lower, 'id="h-expired-anime-pixel-legends-codes"', start, true)
+	if not finish then
+		return {}
+	end
+	local section = string.sub(html, start, finish - 1)
+	local found: any, seen: any = {}, {}
+	for item in section:gmatch("<li[^>]*>(.-)</li>") do
+		local code = item:match('data%-copy%-text="([^"]+)"')
+			or item:match("data%-copy%-text='([^']+)'")
+			or item:match("<strong[^>]*>([^<]+)</strong>")
+		if code then
+			code = decode(code):match("^%s*(.-)%s*$") or ""
+			local plain = decode(item:gsub("<[^>]+>", " ")):lower()
+			local level = tonumber(plain:match("requires%s+level%s+(%d+)")) or 0
+			if #code >= 2 and #code <= 64 and not code:find("[^%w%s_!%-]") and not seen[code:upper()] then
+				seen[code:upper()] = true
+				table.insert(found, { Code = code, MinLevel = level })
+				if #found >= 200 then
+					break
+				end
+			end
+		end
+	end
+	return found
+end
+
+return Codes
+
+end
+
+-- Source: modules/apl/Rendering.luau | SHA-256 f13f8f49f5a1c8b4a32b102a54dbdae45912c1f24e89d276cd24a9079f3b588e
+factories["Rendering"] = function()
+local Rendering: any = {}
+local Dashboard: any = import("Dashboard")
+
+function Rendering.new(runtime: any): any
+	local service: any = game:GetService("RunService")
+	local env: any = (getfenv :: any)(0)
+	local shared: any = if type(env.getgenv) == "function" then (env.getgenv :: any)() else env
+	local self: any = { Disabled = false, Original = true, Backend = nil, Hidden = {}, Connections = {} }
+	local playerGui: any = runtime.Player:WaitForChild("PlayerGui")
+	local function hideGameScreen(gui: any)
+		if self.Disabled and gui:IsA("ScreenGui") and gui.Name == "RollBrawl" then
+			if self.Hidden[gui] == nil then
+				self.Hidden[gui] = gui.Enabled
+			end
+			gui.Enabled = false
+		end
+	end
+	local function restoreScreens()
+		for gui, enabled in pairs(self.Hidden) do
+			pcall(function()
+				if gui.Parent and gui.Enabled == false then
+					gui.Enabled = enabled
+				end
+			end)
+		end
+		table.clear(self.Hidden)
+	end
+	local screenAdded: any = playerGui.ChildAdded:Connect(hideGameScreen)
+	table.insert(self.Connections, screenAdded)
+	local function read(): boolean?
+		local ok, value = pcall(function()
+			return service:Is3dRenderingEnabled()
+		end)
+		return if ok and type(value) == "boolean" then value else nil
+	end
+	local candidates: any = {}
+	for _, name in ipairs({ "setrendering", "setrenderingenabled" }) do
+		local callback: any = env[name] or shared[name]
+		if type(callback) == "function" then
+			table.insert(candidates, function(enabled: boolean)
+				(callback :: any)(enabled)
+			end)
+		end
+	end
+	table.insert(candidates, function(enabled: boolean)
+		service:Set3dRenderingEnabled(enabled)
+	end)
+	function self.SetDisabled(self: any, disabled: boolean): (boolean, string?)
+		if runtime.Closed then
+			return false, "APL has stopped."
+		end
+		if disabled == self.Disabled then
+			return true, nil
+		end
+		if disabled and not self.Dashboard then
+			self.Dashboard = Dashboard.new(runtime, {
+				Restore = function()
+					self:SetDisabled(false)
+				end,
+				OpenHub = function()
+					runtime.Window:SetVisible(true)
+				end,
+			})
+		end
+		local before = read()
+		if disabled then
+			self.Original = if before == nil then true else before
+		end
+		for _, callback in ipairs(if self.Backend then { self.Backend } else candidates) do
+			local target = if disabled then false else self.Original
+			local ok = pcall(callback, target)
+			local observed = read()
+			if ok and (observed == nil or observed == target) then
+				self.Backend, self.Disabled = callback, disabled
+				if disabled then
+					for _, gui in ipairs(playerGui:GetChildren()) do
+						hideGameScreen(gui)
+					end
+					self.Dashboard:SetEnabled(true)
+					self:UpdateDashboard()
+					runtime.Window:SetVisible(false)
+				else
+					restoreScreens()
+					if self.Dashboard then
+						self.Dashboard:SetEnabled(false)
+					end
+					runtime.Window:SetVisible(true)
+				end
+				if self.OnChanged then
+					(self.OnChanged :: any)(disabled)
+				end
+				return true, nil
+			end
+		end
+		return false, "Your executor could not change 3D rendering."
+	end
+	function self.UpdateDashboard(self: any)
+		if self.Disabled and self.Dashboard then
+			self.Dashboard:Draw(Dashboard.Snapshot(runtime))
+		end
+	end
+	function self.Destroy(self: any)
+		if self.Disabled and self.Backend then
+			local current = read()
+			if current == nil or current == false then
+				pcall(self.Backend, self.Original)
+			end
+		end
+		self.Disabled = false
+		if self.Dashboard then
+			self.Dashboard:Destroy()
+			self.Dashboard = nil
+		end
+		restoreScreens()
+		for _, connection in ipairs(self.Connections) do
+			connection:Disconnect()
+		end
+		table.clear(self.Connections)
+	end
+	return self
+end
+
+return Rendering
+
+end
+
+-- Source: modules/apl/Integrations.luau | SHA-256 b363c6b0185c15a56dc6ccd4b1a4da371138ba2a802f5620f326fc7200ddc564
+factories["Integrations"] = function()
+local Integrations: any = {}
+local Codes: any = import("Codes")
+local CODE_URL = "https://beebom.com/anime-pixel-legends-codes/"
+
+function Integrations.new(runtime: any): any
+	local self: any = {
+		Closed = false,
+		CodeMessage = "Codes have not been fetched.",
+		CodeCache = {},
+		NextCodeFetch = 0,
+		CodeRetry = {},
+		FetchBusy = false,
+		Counters = { Summons = 0, Codes = 0, Rewards = 0 },
+	}
+	function self.FetchCodes(self: any, force: boolean?): any
+		if self.Closed or runtime.Closed then
+			return {}
+		end
+		if self.FetchBusy or (not force and os.clock() < self.NextCodeFetch) then
+			return self.CodeCache
+		end
+		self.FetchBusy = true
+		local epoch = runtime.Epoch
+		self.NextCodeFetch = os.clock() + 60
+		local ok, body = pcall(function()
+			return game:HttpGet(CODE_URL)
+		end)
+		self.FetchBusy = false
+		if self.Closed or runtime.Closed or runtime.Epoch ~= epoch then
+			return {}
+		end
+		if not ok or type(body) ~= "string" then
+			self.CodeMessage = "Couldn't fetch codes; retrying in a minute."
+			return self.CodeCache
+		end
+		local parsed = Codes.Parse(body)
+		if #parsed == 0 then
+			self.CodeMessage = "No active codes found on the source page."
+			return self.CodeCache
+		end
+		self.CodeCache, self.NextCodeFetch = parsed, os.clock() + 900
+		self.CodeMessage = tostring(#parsed) .. " online codes loaded."
+		return parsed
+	end
+	function self.RedeemCodes(self: any)
+		local fetched: any = self:FetchCodes(false)
+		local entries: any = table.clone(fetched)
+		local seen: any = {}
+		for _, entry in ipairs(entries) do
+			seen[entry.Code:upper()] = true
+		end
+		for code in tostring(runtime.Options.codeList or ""):gmatch("[^,\r\n]+") do
+			code = code:match("^%s*(.-)%s*$") or ""
+			if #code >= 2 and #code <= 64 and not seen[code:upper()] then
+				table.insert(entries, { Code = code, MinLevel = 0 })
+				seen[code:upper()] = true
+			end
+		end
+		local redeemed, waiting = 0, 0
+		for _, entry in ipairs(entries) do
+			if self.Closed or runtime.Closed or not runtime.Options.codes then
+				break
+			end
+			local data = runtime:Data()
+			if not data then
+				self.CodeMessage = "Waiting for game data."
+				return
+			end
+			local retry = self.CodeRetry[entry.Code]
+			local level = tonumber(data.level) or 0
+			if level < entry.MinLevel or (retry and (level < retry.Level or os.clock() < retry.At)) then
+				waiting += 1
+			elseif not runtime.Ledger.Codes[entry.Code] then
+				local result, reason = runtime:Call("Code", entry.Code)
+				if type(result) ~= "table" then
+					self.CodeMessage = reason or "Waiting for the game."
+					return
+				end
+				if result.ok then
+					redeemed += 1
+				else
+					local message = string.lower(tostring(result.msg or result.err or result.reason or ""))
+					local required = tonumber(message:match("level[^%d]*(%d+)"))
+					if not runtime.Ledger.Codes[entry.Code] then
+						self.CodeRetry[entry.Code] = { Level = required or level, At = os.clock() + 60 }
+						waiting += 1
+					end
+				end
+			end
+		end
+		self.CodeMessage = if #entries == 0
+			then self.CodeMessage
+			else tostring(redeemed) .. " redeemed; " .. tostring(waiting) .. " waiting for level or retry."
+	end
+	function self.OnResult(self: any, name: string, arguments: any, result: any)
+		if not result.ok then
+			return
+		end
+		if name == "Roll" then
+			self.Counters.Summons += if type(result.results) == "table" then #result.results else arguments[1]
+		elseif name == "Code" then
+			self.Counters.Codes += 1
+		elseif name == "Claim" then
+			self.Counters.Rewards += 1
+		end
+	end
+	function self.Stop(self: any)
+		self.FetchBusy = false
+	end
+	function self.Destroy(self: any)
+		self.Closed = true
+		self.CodeCache = {}
+	end
+	return self
+end
+return Integrations
+
+end
+
+-- Source: modules/apl/Runtime.luau | SHA-256 8e5dc8c68d6c1961c3e10c9a309ecb9d0c26ee264c7cce9db8be41af1c1f9a2e
+factories["Runtime"] = function()
+local Runtime: any = {}
+
+local function copy(value: any, seenArg: any?): any
+	if type(value) ~= "table" then
+		return value
+	end
+	local seen: any = seenArg or {}
+	if seen[value] then
+		return seen[value]
+	end
+	local result: any = {}
+	seen[value] = result
+	for key: any, child: any in pairs(value) do
+		result[key] = copy(child, seen)
+	end
+	return result
+end
+
+local function finite(value: any): boolean
+	return type(value) == "number" and value == value and value >= 0 and value < math.huge
+end
+
+local allowed: any = {
+	WorldBoss = true,
+	Rush = true,
+	Raid = true,
+	Story = true,
+	Roll = true,
+	Pet = true,
+	Claim = true,
+	Gear = true,
+	Level = true,
+	Evolve = true,
+	Ramen = true,
+	Crest = true,
+	Tavern = true,
+	Guild = true,
+	Code = true,
+	Elem = true,
+}
+local modeNames: any = { WorldBoss = "wb", Rush = "rush", Raid = "raid", Story = "story", Elem = "elem" }
+local featureKeys: any = {
+	battle = { "speed", "auto" },
+	wb = { "wbOn" },
+	rush = { "rushOn" },
+	raid = { "raidOn" },
+	story = { "story" },
+	summon = { "summon", "freeSummon" },
+	eggs = { "eggs" },
+	claim = { "claim" },
+	team = { "bestTeam" },
+	gear = { "gear" },
+	pet = { "bestPet", "fusePet" },
+	gsell = { "gearSell" },
+	up = { "level", "dupe", "awaken", "medal" },
+	kitchen = { "kitchen" },
+	crest = { "crest" },
+	tavern = { "tavern" },
+	guild = { "guild" },
+	codes = { "codes" },
+	psell = { "petSell" },
+	gup = { "gearUp", "gearBreak" },
+	reforge = { "reforge" },
+	elem = { "elem" },
+}
+
+function Runtime.new(ctx: any): any
+	local environment: any = (getfenv :: any)(0)
+	if type(environment.getgenv) == "function" then
+		environment = (environment.getgenv :: any)()
+	end
+	local player: any = game:GetService("Players").LocalPlayer
+	local identity = tostring(player.UserId) .. ":" .. tostring(game.JobId)
+	local ledger: any = environment.__LENZUE_APL_RECEIPTS__
+	if type(ledger) ~= "table" or ledger.Identity ~= identity then
+		ledger = { Identity = identity, NextRequest = 0, Codes = {} }
+		environment.__LENZUE_APL_RECEIPTS__ = ledger
+	end
+	local previous: any = environment.__LENZUE_APL_RUNTIME__
+	if type(previous) == "table" and type(previous.Destroy) == "function" then
+		(previous.Destroy :: any)(previous)
+	end
+	local self: any = setmetatable({
+		Closed = false,
+		Started = false,
+		Context = ctx,
+		Player = player,
+		Ledger = ledger,
+		Workers = {},
+		Tasks = {},
+		ThreadWorkers = {},
+		Native = {},
+		Proxies = {},
+		Patches = {},
+		Restores = {},
+		Sequence = 0,
+		Baseline = nil,
+		ModePending = nil,
+		LastError = nil,
+		LastHeartbeat = nil,
+		ReportedErrors = {},
+		Connections = {},
+		RequestQueue = {},
+		Epoch = 0,
+		OptionRevisions = {},
+		SeenResults = setmetatable({}, { __mode = "k" }),
+	}, { __index = Runtime })
+	environment.__LENZUE_APL_RUNTIME__ = self
+	self.Spawn = function(callback: any, ...: any)
+		local arguments = table.pack(...)
+		local thread: any
+		thread = task.defer(function()
+			if self.Closed then
+				return
+			end
+			local ok, failure = pcall(callback, table.unpack(arguments, 1, arguments.n))
+			if not ok and not self.Closed then
+				self:ReportError("worker", failure)
+			end
+			if thread then
+				self.Tasks[thread] = nil
+			end
+		end)
+		self.Tasks[thread] = true
+		return thread
+	end
+	self.Wait = function(seconds: number?)
+		if self.Closed then
+			error("APL stopped", 0)
+		end
+		task.wait(seconds or 0)
+		if self.Closed then
+			error("APL stopped", 0)
+		end
+	end
+	ctx:OnCleanup(function()
+		self:Destroy()
+	end)
+	return self
+end
+
+function Runtime.ReportError(self: any, source: string, failure: any)
+	local message = source .. ": " .. string.sub(tostring(failure), 1, 1200)
+	self.LastError = message
+	if not self.ReportedErrors[message] then
+		self.ReportedErrors[message] = true
+		warn("[PW APL] " .. message)
+	end
+end
+
+function Runtime.GetStatus(self: any): any
+	local enabled: any = {}
+	local workers: any = {}
+	for _, worker in ipairs(self.Workers) do
+		if self:Enabled(worker.Name) then
+			table.insert(enabled, worker.Name)
+		end
+		workers[worker.Name] = {
+			Busy = worker.Busy,
+			Runs = worker.Runs or 0,
+			Status = string.sub(tostring(self.Status and self.Status[worker.Name] or ""), 1, 350),
+		}
+	end
+	local data = self:NativeData()
+	local pending = self.Ledger.Pending
+	return {
+		Build = "apl-1.0.2",
+		Revision = "release-candidate-1.0.2",
+		Started = self.Started,
+		Closed = self.Closed,
+		DataReady = data ~= nil,
+		DataHasLevel = data ~= nil and type(data.level) == "number",
+		DataTeamSize = if data and type(data.team) == "table" then #data.team else 0,
+		DataAuto = if data then data.auto else nil,
+		HeartbeatAge = if self.LastHeartbeat then os.clock() - self.LastHeartbeat else nil,
+		Enabled = enabled,
+		Workers = workers,
+		Error = self.LastError,
+		Pending = if pending then { Name = pending.Name, State = pending.State } else nil,
+		QueuedRequests = #self.RequestQueue,
+	}
+end
+
+function Runtime.SetOption(self: any, key: string, value: any)
+	if self.Options[key] ~= value then
+		self.OptionRevisions[key] = (self.OptionRevisions[key] or 0) + 1
+	end
+	self.Options[key] = value
+	local handle = self.OptionHandles and self.OptionHandles[key]
+	if handle then
+		handle:Set(value, true)
+	end
+end
+
+function Runtime.AcceptResult(self: any, result: any): boolean
+	if self.Closed or type(result) ~= "table" or self.SeenResults[result] then
+		return false
+	end
+	self.SeenResults[result] = true
+	return true
+end
+
+-- The game freezes its UI module tables, so unlock one just long enough to set the hook.
+function Runtime.Write(target: any, key: any, value: any)
+	local frozen = table.isfrozen(target)
+	if frozen then
+		(setreadonly :: any)(target, false)
+	end
+	target[key] = value
+	if frozen then
+		(setreadonly :: any)(target, true)
+	end
+end
+
+function Runtime.Module(self: any, modulePath: string): any
+	if self.Proxies[modulePath] then
+		return self.Proxies[modulePath]
+	end
+	local function find(path: string): any
+		local node: any = game:GetService("ReplicatedStorage")
+		for segment: any in string.gmatch(path, "[^.]+") do
+			node = node:FindFirstChild(segment)
+			if not node then
+				return nil
+			end
+		end
+		return node
+	end
+	-- A game update moved the UI modules from Client to Client.Screens.
+	local instance: any = find(modulePath) or find((string.gsub(modulePath, "^Client%.", "Client.Screens.")))
+	if not instance then
+		error("APL module unavailable: " .. modulePath)
+	end
+	local native: any = require(instance)
+	assert(type(native) == "table", "APL module returned no API: " .. modulePath)
+	self.Native[modulePath] = native
+	local proxy: any = setmetatable({}, {
+		__index = function(_: any, key: any)
+			return native[key]
+		end,
+		__newindex = function(_: any, key: any, value: any)
+			local original = native[key]
+			table.insert(self.Patches, { Target = native, Key = key, Original = original, Owned = value })
+			Runtime.Write(native, key, value)
+		end,
+	})
+	self.Proxies[modulePath] = proxy
+	return proxy
+end
+
+function Runtime.NativeData(self: any): any
+	local ui: any = self.Native["Client.UI"]
+	if not ui or type(ui.Data) ~= "function" then
+		return nil
+	end
+	local ok, value = pcall(ui.Data)
+	if not ok then
+		self.LastError = "Game data: " .. tostring(value)
+	end
+	return if ok
+			and type(value) == "table"
+			and finite(value.level)
+			and value.level >= 1
+			and type(value.owned) == "table"
+			and type(value.team) == "table"
+		then value
+		else nil
+end
+
+function Runtime.Data(self: any): any
+	local value = self:NativeData()
+	return if value then copy(value) else nil
+end
+
+function Runtime.ObserveMode(self: any): string?
+	local checks: any = {
+		{ "Client.GuildUI", "InFight", "wb" },
+		{ "Client.BossRushUI", "InRush", "rush" },
+		{ "Client.RaidUI", "InRaid", "raid" },
+		{ "Client.DungeonUI", "InFight", "dungeon" },
+		{ "Client.ElemRushUI", "InFight", "elem" },
+		{ "Client.StoryUI", "InStory", "story" },
+	}
+	for _: any, entry: any in ipairs(checks) do
+		local module: any = self.Native[entry[1]]
+		if module and type(module[entry[2]]) == "function" then
+			local ok, active = pcall(module[entry[2]])
+			if ok and active == true then
+				if entry[1] == "Client.GuildUI" and self.ControllerState and self.ControllerState.wbFight ~= true then
+					return "guild"
+				end
+				return entry[3]
+			end
+		end
+	end
+	return nil
+end
+
+function Runtime.Enabled(self: any, worker: string): boolean
+	for _: any, key: any in ipairs(featureKeys[worker] or {}) do
+		if self.Options and self.Options[key] == true then
+			return true
+		end
+	end
+	return false
+end
+
+function Runtime.AddWorker(self: any, name: string, interval: number, callback: any)
+	table.insert(
+		self.Workers,
+		{ Name = name, Interval = math.max(interval, 1), Callback = callback, Next = 0, Busy = false }
+	)
+end
+
+function Runtime.Start(self: any)
+	if self.Started or self.Closed then
+		return
+	end
+	self.Started = true
+	self.StartedAt = os.clock()
+	self.Baseline = self:Data()
+	self.SchedulerThread = self.Spawn(function()
+		while not self.Closed do
+			local now = os.clock()
+			self.LastHeartbeat = now
+			if self.Rendering and self.Rendering.Disabled and now >= (self.NextDashboardUpdate or 0) then
+				self.NextDashboardUpdate = now + 1
+				local ok, failure = pcall(self.Rendering.UpdateDashboard, self.Rendering)
+				if not ok then
+					self:ReportError("dashboard", failure)
+				end
+			end
+			if not self.Baseline then
+				self.Baseline = self:Data()
+			end
+			for _: any, worker: any in ipairs(self.Workers) do
+				if not worker.Busy and now >= worker.Next and self:Enabled(worker.Name) then
+					local observed = self:ObserveMode()
+					local isMode = worker.Name == "wb"
+						or worker.Name == "rush"
+						or worker.Name == "raid"
+						or worker.Name == "story"
+						or worker.Name == "elem"
+					local canRun = not isMode or not observed or observed == worker.Name
+					if
+						not isMode
+						and observed
+						and table.find(
+							{ "team", "gear", "pet", "up", "gup", "reforge", "gsell", "psell", "tavern" },
+							worker.Name
+						)
+					then
+						canRun = false
+					end
+					if canRun then
+						worker.Busy = true
+						self.Spawn(function()
+							local current = coroutine.running()
+							self.ThreadWorkers[current] = worker.Name
+							local ok, failure = pcall(worker.Callback)
+							worker.Runs = (worker.Runs or 0) + 1
+							self.ThreadWorkers[current] = nil
+							worker.Busy = false
+							worker.Next = os.clock() + worker.Interval
+							if not ok and not self.Closed then
+								self:ReportError(worker.Name, failure)
+								if self.Status then
+									self.Status[worker.Name] = self.LastError
+								end
+							end
+						end)
+					else
+						worker.Next = now + 1
+					end
+				end
+			end
+			self.Wait(0.35)
+		end
+	end)
+end
+
+function Runtime.Validate(self: any, name: string, arguments: any): (boolean, string?)
+	local data = self:Data()
+	if not data then
+		return false, "Waiting for game data"
+	end
+	for _: any, key: any in ipairs({ "gems", "ore", "crestTokens" }) do
+		if data[key] ~= nil and not finite(data[key]) then
+			return false, "Invalid native balance"
+		end
+	end
+	local action = arguments[1]
+	if name == "Code" and (type(action) ~= "string" or #action < 2 or #action > 64) then
+		return false, "Invalid code"
+	elseif name == "Roll" then
+		local defs, banner = self.Native["Shared.Defs"], self.Native["Client.BannerUI"]
+		if action ~= 1 and action ~= 10 and action ~= (defs.BigPulls or 50) then
+			return false, "Invalid summon count"
+		end
+		if arguments[3] ~= nil and arguments[3] ~= "free" then
+			return false, "Paid summons are not automated"
+		end
+		if arguments[3] == "free" then
+			local now = if type(banner.Now) == "function" then (banner.Now :: any)() else os.time()
+			local ok, remaining = pcall(defs.FreeLeft, data, now)
+			if action ~= 10 or not ok or not finite(remaining) or remaining > 0 then
+				return false, "Free summon is not ready"
+			end
+		end
+		if arguments[2] ~= nil then
+			local entry = defs.BannerById and defs.BannerById[arguments[2]]
+			local now = if type(banner.Now) == "function" then (banner.Now :: any)() else os.time()
+			local ok, live = pcall(defs.BannerLive, entry, now)
+			if not entry or not ok or live ~= true then
+				return false, "Limited banner has ended"
+			end
+		end
+	elseif name == "Level" then
+		local hero = arguments[2]
+		if not data.owned or data.owned[hero] == nil then
+			return false, "Hero no longer owned"
+		end
+		if action == "scroll" then
+			local count, kind = arguments[4], arguments[3]
+			if
+				not finite(count)
+				or count < 1
+				or count ~= math.floor(count)
+				or (tonumber(data.scrolls and data.scrolls[kind]) or 0) < count
+			then
+				return false, "Not enough XP scrolls"
+			end
+		elseif action == "dupe" and (tonumber(data.dupes and data.dupes[hero]) or 0) < 1 then
+			return false, "No duplicate heroes available"
+		end
+	elseif name == "Pet" and action == "equip" then
+		if not data.petBag or not data.petBag[arguments[2]] then
+			return false, "Pet no longer owned"
+		end
+	elseif name == "Gear" and action == "equip" then
+		if not data.owned or data.owned[arguments[2]] == nil or not data.gear or not data.gear[arguments[4]] then
+			return false, "Hero or gear no longer owned"
+		end
+		if
+			not finite(arguments[3])
+			or arguments[3] % 1 ~= 0
+			or arguments[3] < 1
+			or arguments[3] > (self.Native["Shared.Meta"].GearSlots or 2)
+		then
+			return false, "Invalid gear slot"
+		end
+	elseif name == "Pet" and (action == "hatch" or action == "beast") then
+		local pets, count = self.Native["Shared.Pets"], arguments[2]
+		if not finite(count) or count < 1 or count % 1 ~= 0 then
+			return false, "Invalid hatch count"
+		end
+		local kind = if action == "beast" then "beast" else "egg"
+		local ok, eligible = pcall(function()
+			return count <= pets.Room(data) and count <= pets.Eggs(data, kind) and count <= (pets.HatchMany or 1)
+		end)
+		if not ok or not eligible then
+			return false, "Eggs or pet storage changed"
+		end
+	elseif name == "Ramen" and action == "cook" then
+		local ramen, count = self.Native["Shared.Ramen"], arguments[3]
+		if not finite(count) or count < 1 or count % 1 ~= 0 then
+			return false, "Invalid food count"
+		end
+		local ok, maximum = pcall(ramen.MaxCook, data, arguments[2])
+		if not ok or not finite(maximum) or maximum < count then
+			return false, "Cooking ingredients changed"
+		end
+	elseif name == "Ramen" and action == "eat" then
+		local ok, amount = pcall(self.Native["Shared.Ramen"].Food, data, arguments[2])
+		if not ok or not finite(amount) or amount < 1 then
+			return false, "Food no longer owned"
+		end
+	end
+	if name == "Gear" and (arguments[1] == "upgrade" or arguments[1] == "limit") then
+		local item = data.gear and data.gear[arguments[2]]
+		if not item then
+			return false, "Gear no longer owned"
+		end
+		local calculate = if arguments[1] == "upgrade"
+			then self.Native["Shared.Meta"].UpgradeCost
+			else self.Native["Shared.Meta"].BreakCost
+		local ok, cost = pcall(calculate, item)
+		if not ok or not finite(cost) or not finite(data.gems) or data.gems < cost then
+			return false, "Cannot afford gear upgrade"
+		end
+	elseif name == "Evolve" then
+		local defs = self.Native["Shared.Defs"]
+		if arguments[2] == "craftmedal" then
+			local ok, cost = pcall(defs.MedalCraftCost, arguments[1])
+			if
+				not ok
+				or not finite(cost)
+				or not finite(data.ore)
+				or data.ore - cost < math.max(0, tonumber(self.Options.keepOre) or 0)
+			then
+				return false, "Cannot afford medal"
+			end
+		else
+			local ok, eligible = pcall(defs.CanAwaken, data, arguments[1])
+			if not ok or eligible ~= true then
+				return false, "Hero cannot awaken"
+			end
+		end
+	end
+	if name == "Roll" and arguments[3] ~= "free" then
+		local defs = self.Native["Shared.Defs"]
+		local banner = self.Native["Client.BannerUI"]
+		local ok, cost = pcall(defs.SummonCost, data, arguments[1], nil, banner.Tier and (banner.Tier :: any)())
+		local reserve = math.max(0, tonumber(self.Options.keepGems) or 0)
+		if self.Options.kaitun then
+			reserve = math.max(reserve, tonumber(self.Options.kKeep) or 0)
+		end
+		if not ok or not finite(cost) or not finite(data.gems) or data.gems - cost < reserve then
+			return false, "Not enough gems after reserve"
+		end
+	elseif name == "Gear" and arguments[1] == "autoreforge" then
+		local item = data.gear and data.gear[arguments[2][1]]
+		if not item then
+			return false, "Gear no longer owned"
+		end
+		local ok, cost = pcall(self.Native["Shared.Meta"].ReforgeCostOf, item)
+		if
+			not ok
+			or type(cost) ~= "table"
+			or not finite(cost.ore)
+			or not finite(data.ore)
+			or data.ore - cost.ore < math.max(0, tonumber(self.Options.keepOre) or 0)
+		then
+			return false, "Not enough ore after reserve"
+		end
+	elseif name == "Pet" and (arguments[1] == "fuse" or arguments[1] == "sellmany") then
+		local ids = if arguments[1] == "fuse" then { arguments[3] } else arguments[2]
+		if type(ids) ~= "table" then
+			return false, "Invalid pet selection"
+		end
+		for _: any, id: any in ipairs(ids) do
+			local pet = data.petBag and data.petBag[id]
+			if not pet or pet.lk or pet.sh ~= nil or data.petId == id then
+				return false, "Pet is protected"
+			end
+		end
+		if arguments[1] == "fuse" then
+			local target, donor = data.petBag[arguments[2]], data.petBag[arguments[3]]
+			if
+				not target
+				or not donor
+				or target == donor
+				or target.k ~= donor.k
+				or (tonumber(target.st) or 0) >= (self.Native["Shared.Pets"].MaxStars or 5)
+			then
+				return false, "Pet fusion is no longer eligible"
+			end
+		end
+	elseif name == "Gear" and (arguments[1] == "salvagemany" or arguments[1] == "limit") then
+		local ids = if arguments[1] == "limit" then arguments[3] else arguments[2]
+		if type(ids) ~= "table" then
+			return false, "Invalid gear selection"
+		end
+		for _: any, id: any in ipairs(ids) do
+			local item = data.gear and data.gear[id]
+			if not item or item.lk or item.locked then
+				return false, "Gear is protected"
+			end
+			for _: any, slots: any in pairs(data.equip or {}) do
+				if table.find(slots, id) then
+					return false, "Gear is equipped"
+				end
+			end
+		end
+	end
+	return true, nil
+end
+
+function Runtime.Call(self: any, name: string, ...: any): (any, string?)
+	if self.Closed or not self.Started then
+		return nil, "APL stopped"
+	end
+	if not allowed[name] then
+		return nil, "Unsupported request"
+	end
+	local arguments = table.pack(...)
+	local action = arguments[1]
+	local required: any = if name == "Roll"
+		then (if arguments[3] == "free" then "freeSummon" else "summon")
+		elseif name == "Gear" then ({
+			equip = "gear",
+			upgrade = "gearUp",
+			limit = "gearBreak",
+			autoreforge = "reforge",
+			salvagemany = "gearSell",
+		})[action]
+		elseif name == "Pet" then ({
+			equip = "bestPet",
+			fuse = "fusePet",
+			sellmany = "petSell",
+			hatch = "eggs",
+			beast = "eggs",
+		})[action]
+		elseif name == "Level" then ({ scroll = "level", dupe = "dupe" })[action]
+		elseif name == "Evolve" then (if arguments[2] == "craftmedal" then "medal" else "awaken")
+		elseif modeNames[name] then ({
+			wb = "wbOn",
+			rush = "rushOn",
+			raid = "raidOn",
+			story = "story",
+			elem = "elem",
+		})[modeNames[name]]
+		else ({
+			Claim = "claim",
+			Crest = "crest",
+			Tavern = "tavern",
+			Guild = "guild",
+			Code = "codes",
+			Ramen = "kitchen",
+		})[name]
+	if not required or not self.Options or self.Options[required] ~= true then
+		return nil, "Feature stopped"
+	end
+	local worker = self.ThreadWorkers[coroutine.running()]
+	if worker and not self:Enabled(worker) then
+		return nil, "Feature stopped"
+	end
+	-- Workers wait their turn; an unresolved result still blocks every subsequent request.
+	local ticket: any = { Epoch = self.Epoch, OptionRevision = self.OptionRevisions[required] or 0 }
+	table.insert(self.RequestQueue, ticket)
+	local function dequeue()
+		local index = table.find(self.RequestQueue, ticket)
+		if index then
+			table.remove(self.RequestQueue, index)
+		end
+	end
+	while true do
+		if
+			self.Closed
+			or ticket.Epoch ~= self.Epoch
+			or ticket.OptionRevision ~= (self.OptionRevisions[required] or 0)
+			or self.Options[required] ~= true
+			or (worker and not self:Enabled(worker))
+		then
+			dequeue()
+			return nil, "Feature stopped"
+		end
+		local pending = self.Ledger.Pending
+		if pending and pending.State == "Unknown" then
+			dequeue()
+			return nil, "Previous request awaiting confirmation"
+		end
+		if self.RequestQueue[1] == ticket and not pending and os.clock() >= self.Ledger.NextRequest then
+			break
+		end
+		task.wait(0.1)
+	end
+	dequeue()
+	if required == "story" and (action == "start" or action == "create") then
+		local observed = self:ObserveMode()
+		if observed and observed ~= "story" then
+			return nil, "Another mode is active"
+		end
+	end
+	local valid, reason = self:Validate(name, arguments)
+	if not valid then
+		return nil, reason
+	end
+	local desired = modeNames[name]
+	if desired and (action == "start" or action == "create" or action == "fight") then
+		local observed = self:ObserveMode()
+		if observed and observed ~= desired then
+			return nil, "Another mode is active"
+		end
+		local pending = self.ModePending
+		if pending and pending.Name ~= desired and os.clock() < pending.Until then
+			return nil, "Another mode is starting"
+		end
+		self.ModePending = { Name = desired, Until = os.clock() + 15 }
+	end
+	local remote: any = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+	remote = remote and remote:FindFirstChild(name)
+	if not remote or not remote:IsA("RemoteFunction") then
+		return nil, "Remote unavailable: " .. name
+	end
+	if name == "Code" and self.Ledger.Codes[arguments[1]] then
+		return nil, "Code already attempted"
+	end
+	local receipt: any = { Name = name, Arguments = copy(arguments), State = "Pending", Started = os.clock() }
+	self.Ledger.Pending = receipt
+	-- An in-flight native call keeps its receipt after close/re-execution; it is never blindly retried.
+	task.spawn(function()
+		local ok, result = pcall(remote.InvokeServer, remote, table.unpack(arguments, 1, arguments.n))
+		receipt.Done = true
+		receipt.Result = if ok then result else nil
+		local shaped = type(result) == "table"
+			and (
+				type(result.ok) == "boolean"
+				or type(result.err) == "string"
+				or type(result.reason) == "string"
+				or type(result.msg) == "string"
+				or type(result.results) == "table"
+				or type(result.stars) == "number"
+				or type(result.sold) == "number"
+			)
+		if ok and shaped then
+			receipt.State = "Confirmed"
+			if self.Ledger.Pending == receipt then
+				self.Ledger.Pending = nil
+			end
+			if self.LastError == receipt.Message then
+				self.LastError = nil
+			end
+			if result.ok == false and desired and self.ModePending and self.ModePending.Name == desired then
+				self.ModePending = nil
+			end
+			local gap = 0.7
+			if name == "Roll" then
+				local defs = self.Native["Shared.Defs"]
+				if defs and type(defs.SummonWait) == "function" then
+					local success, delay = pcall(defs.SummonWait, arguments[1])
+					if success and finite(delay) then
+						gap = math.max(gap, delay + 0.3)
+					end
+				end
+			end
+			self.Ledger.NextRequest = os.clock() + (if result.ok == false then math.max(3, gap) else gap)
+			if name == "Code" then
+				local message = string.lower(tostring(result.msg or result.err or result.reason or ""))
+				local terminal = result.ok == true
+					or string.find(message, "already", 1, true)
+					or string.find(message, "expired", 1, true)
+					or string.find(message, "invalid", 1, true)
+				if terminal then
+					self.Ledger.Codes[arguments[1]] = true
+				end
+			end
+			if self.Integrations and not self.Closed then
+				self.Integrations:OnResult(name, arguments, result)
+			end
+		else
+			receipt.State = "Unknown"
+		end
+	end)
+	local deadline = os.clock() + 15
+	while not receipt.Done and not self.Closed and os.clock() < deadline do
+		task.wait(0.1)
+	end
+	if not receipt.Done or receipt.State == "Unknown" then
+		receipt.State = "Unknown"
+		self.LastError = "A " .. name .. " request needs confirmation; automation is held."
+		receipt.Message = self.LastError
+		return nil, self.LastError
+	end
+	return receipt.Result, nil
+end
+
+function Runtime.Fire(self: any, name: string, ...: any): boolean
+	if self.Closed or not self.Started then
+		return false
+	end
+	if name ~= "Setting" and name ~= "SetTeam" then
+		return false
+	end
+	local args = table.pack(...)
+	local worker = self.ThreadWorkers[coroutine.running()]
+	if worker and not self:Enabled(worker) then
+		return false
+	end
+	local remote: any = game:GetService("ReplicatedStorage").Remotes:FindFirstChild(name)
+	if not remote or not remote:IsA("RemoteEvent") then
+		return false
+	end
+	local data = self:NativeData()
+	if not self.Baseline and data then
+		self.Baseline = copy(data)
+	end
+	if name == "Setting" then
+		local key = args[1]
+		local expected = args[2]
+		local baseline = data and data[key]
+		if key == "opt" and type(expected) == "table" then
+			key = "opt:" .. tostring(expected[1])
+			baseline = data and data.opts and data.opts[expected[1]]
+			expected = expected[2]
+		end
+		self.Restores[key] =
+			{ Original = if self.Restores[key] then self.Restores[key].Original else baseline, Owned = copy(expected) }
+	elseif name == "SetTeam" and data then
+		if self:ObserveMode() and worker ~= "elem" then
+			return false
+		end
+		self.Restores.team = {
+			Original = copy(if self.Restores.team then self.Restores.team.Original else data.team),
+			Owned = copy(args[1]),
+		}
+	end
+	local ok, failure = pcall(remote.FireServer, remote, table.unpack(args, 1, args.n))
+	if not ok then
+		self:ReportError(name, failure)
+	end
+	return ok
+end
+
+function Runtime.Stop(self: any)
+	self.Epoch += 1
+	table.clear(self.RequestQueue)
+	if self.Started then
+		local remotes: any = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+		local data = self:NativeData()
+		if remotes and data then
+			for key: any, restore: any in pairs(self.Restores) do
+				local option = string.match(key, "^opt:(.+)$")
+				local current = if option then data.opts and data.opts[option] else data[key]
+				if key ~= "team" then
+					if current == restore.Owned and restore.Original ~= nil then
+						pcall(function()
+							if option then
+								remotes.Setting:FireServer("opt", { option, restore.Original })
+							else
+								remotes.Setting:FireServer(key, restore.Original)
+							end
+						end)
+					end
+					self.Restores[key] = nil
+				end
+			end
+			local state = self.ControllerState
+			if state and state.elemSaved and not self:ObserveMode() then
+				local team = self.Restores.team
+				if team and table.concat(data.team, "|") == table.concat(team.Owned, "|") then
+					pcall(function()
+						remotes.SetTeam:FireServer(state.elemSaved)
+					end)
+					team.Owned = copy(state.elemSaved)
+				end
+				state.elemSaved, state.elemCur, state.elemBusy = nil, nil, false
+			end
+		end
+	end
+	for thread in pairs(self.Tasks) do
+		if thread ~= self.SchedulerThread and thread ~= coroutine.running() then
+			pcall(task.cancel, thread)
+			self.Tasks[thread] = nil
+		end
+	end
+	table.clear(self.ThreadWorkers)
+	for _, worker in ipairs(self.Workers) do
+		worker.Busy = false
+		worker.Next = 0
+	end
+	if self.Options then
+		for _: any, keys: any in pairs(featureKeys) do
+			for _: any, key: any in ipairs(keys) do
+				self.Options[key] = false
+			end
+		end
+		self.Options.kaitun = false
+		self.Options._spd, self.Options._spdAt = nil, nil
+	end
+	if self.ControllerState then
+		self.ControllerState.elemFinishing = false
+	end
+	self.ModePending = nil
+	self.PublishingStatus = false
+	if self.Integrations then
+		self.Integrations:Stop()
+	end
+end
+
+function Runtime.Destroy(self: any)
+	if self.Closed then
+		return
+	end
+	self:Stop()
+	self.Closed = true
+	if self.Integrations then
+		pcall(self.Integrations.Destroy, self.Integrations)
+	end
+	if self.Rendering then
+		pcall(self.Rendering.Destroy, self.Rendering)
+	end
+	for thread: any in pairs(self.Tasks) do
+		if thread ~= coroutine.running() then
+			pcall(task.cancel, thread)
+		end
+	end
+	table.clear(self.Tasks)
+	for _: any, connection: any in ipairs(self.Connections) do
+		pcall(function()
+			connection:Disconnect()
+		end)
+	end
+	for index: any = #self.Patches, 1, -1 do
+		local patch = self.Patches[index]
+		if patch.Target[patch.Key] == patch.Owned then
+			Runtime.Write(patch.Target, patch.Key, patch.Original)
+		end
+	end
+	local data = self:NativeData()
+	local remotes: any = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+	if data and remotes then
+		for key: any, entry: any in pairs(self.Restores) do
+			local current = data[key]
+			local option = string.match(key, "^opt:(.+)$")
+			if option then
+				current = data.opts and data.opts[option]
+			end
+			local equal = current == entry.Owned
+			if key == "team" and type(current) == "table" then
+				equal = table.concat(current, "|") == table.concat(entry.Owned, "|")
+			end
+			if equal and entry.Original ~= nil then
+				if key == "team" then
+					pcall(function()
+						remotes.SetTeam:FireServer(entry.Original)
+					end)
+				elseif option then
+					pcall(function()
+						remotes.Setting:FireServer("opt", { option, entry.Original })
+					end)
+				else
+					pcall(function()
+						remotes.Setting:FireServer(key, entry.Original)
+					end)
+				end
+			end
+		end
+	end
+end
+
+Runtime.FeatureKeys = featureKeys
+Runtime.Copy = copy
+return Runtime
+
+end
+
+-- Source: modules/apl/Controllers.luau | SHA-256 3c8db61c5f6330feef3ad04b277e7dd8fa1da0550342872ddc0f3b50cb73a24c
+factories["Controllers"] = function()
+-- Native gameplay flows adapted from the owner-provided APL reference; see research/APL-REFERENCE-REVIEW.md.
+return function(runtime: any)
+	local formatNative: any = string.format
+	local function callNative(callback: any, ...: any): any
+		return callback(...)
+	end
+	local function installCallbacks(callback: any)
+		callback()
+	end
+	local Players: any = game:GetService("Players")
+	local LocalPlayer: any = Players["LocalPlayer"]
+	local options: any = {
+		["story"] = false,
+		["powerPct"] = 125,
+		["storyMode"] = "Next stage",
+		["wbOn"] = false,
+		["rushOn"] = false,
+		["raidOn"] = false,
+		["raidBoss"] = nil,
+		["raidDiff"] = 1,
+		["speed"] = false,
+		["auto"] = false,
+		["summon"] = false,
+		["summonN"] = 10,
+		["banner"] = "Standard",
+		["keepGems"] = 0,
+		["freeSummon"] = false,
+		["eggs"] = false,
+		["beast"] = false,
+		["claim"] = false,
+		["afk"] = false,
+		["gearSell"] = false,
+		["gearKeep"] = "B",
+		["gearKeepR"] = "Epic",
+		["bestPet"] = false,
+		["fusePet"] = false,
+		["bestTeam"] = false,
+		["gear"] = false,
+		["level"] = false,
+		["dupe"] = false,
+		["awaken"] = false,
+		["kitchen"] = false,
+		["crest"] = false,
+		["crestMin"] = "Legendary",
+		["rushPct"] = 125,
+		["raidPct"] = 125,
+		["farmCarry"] = 2,
+		["farmOrder"] = "Rarity first",
+		["medal"] = false,
+		["elem"] = false,
+		["elemPct"] = 125,
+		["reforge"] = false,
+		["reforgeTo"] = "A",
+		["keepOre"] = 0,
+		["teamMode"] = "Tank + Healer + 2 DPS",
+		["hud"] = false,
+		["gearUp"] = false,
+		["gearBreak"] = false,
+		["tavern"] = false,
+		["guild"] = false,
+		["codes"] = false,
+		["codeList"] = "",
+		["petSell"] = false,
+		["petKeepR"] = "Legendary",
+		["stopMythic"] = 0,
+		["stopHero"] = "",
+		["gearPerType"] = 0,
+	}
+	local status: any = {
+		["wb"] = "-",
+		["rush"] = "-",
+		["raid"] = "-",
+		["story"] = "-",
+		["summon"] = "-",
+		["eggs"] = "-",
+		["claim"] = "-",
+		["battle"] = "-",
+		["team"] = "-",
+		["gsell"] = "-",
+		["pet"] = "-",
+		["gear"] = "-",
+		["up"] = "-",
+		["kitchen"] = "-",
+		["crest"] = "-",
+		["tavern"] = "-",
+		["guild"] = "-",
+		["codes"] = "-",
+		["gup"] = "-",
+		["reforge"] = "-",
+		["elem"] = "-",
+	}
+	local controllerState: any = {}
+	local modules: any = {}
+	local function loadModule(value1: any)
+		return runtime:Module(value1)
+	end
+	modules["ui"] = loadModule("Client.UI")
+	modules["storyUI"] = loadModule("Client.StoryUI")
+	modules["banner"] = loadModule("Client.BannerUI")
+	modules["defs"] = loadModule("Shared.Defs")
+	modules["story"] = loadModule("Shared.Story")
+	modules["pets"] = loadModule("Shared.Pets")
+	modules["rushUI"] = loadModule("Client.BossRushUI")
+	modules["raidUI"] = loadModule("Client.RaidUI")
+	modules["dungeonUI"] = loadModule("Client.DungeonUI")
+	modules["elemUI"] = loadModule("Client.ElemRushUI")
+	modules["meta"] = loadModule("Shared.Meta")
+	modules["balance"] = loadModule("Shared.Balance")
+	modules["ramen"] = loadModule("Shared.Ramen")
+	modules["crests"] = loadModule("Shared.Crests")
+	modules["tavernUI"] = loadModule("Client.TavernUI")
+	local function invoke(name: any, ...)
+		return runtime:Call(name, ...)
+	end
+	local function send(name: any, ...)
+		return runtime:Fire(name, ...)
+	end
+	local function getData()
+		return runtime:Data()
+	end
+	runtime.Options = options
+	runtime.ControllerState = controllerState
+	runtime.Status = status
+	runtime.Modules = modules
+	local function resultText(value2: any, item3: any)
+		return type(value2) == "table"
+				and tostring(value2["err"] or value2["msg"] or value2["reason"] or (value2["ok"] and "ok") or "refused")
+			or tostring(item3 or "no reply")
+	end
+	local function inMode()
+		local function value4(value5: any, item6: any)
+			local candidate7: any, result8: any = pcall(function()
+				return value5 and (value5[item6] and value5[item6]())
+			end)
+			return candidate7 and result8 == true
+		end
+		return callNative(value4, modules["rushUI"], "InRush")
+			or callNative(value4, modules["raidUI"], "InRaid")
+			or callNative(value4, modules["dungeonUI"], "InFight")
+			or callNative(value4, modules["elemUI"], "InFight")
+	end
+	local function inStory()
+		local value9: any, item10: any = pcall(function()
+			return modules["storyUI"]["InStory"]()
+		end)
+		return value9 and item10 == true
+	end
+	local teamHelpers: any = {}
+	local function addWorker(value11: any, item12: any, candidate13: any)
+		runtime:AddWorker(value11, item12, candidate13)
+	end
+	addWorker("battle", 3, function()
+		local value14: any = getData()
+		if not value14 then
+			status["battle"] = "waiting for game data"
+			return
+		end
+		local item15: any = {}
+		if options["speed"] then
+			local candidate16: any = modules["defs"]
+					and (modules["defs"]["MaxSpeed"] and modules["defs"]["MaxSpeed"](value14))
+				or 2
+			if options["_spd"] ~= candidate16 or os["clock"]() - (options["_spdAt"] or 0) > 60 then
+				options["_spd"], options["_spdAt"] = candidate16, os["clock"]()
+				send("Setting", "speed", candidate16)
+			end
+			item15[#item15 + 1] = "speed " .. (tostring(candidate16) .. "x")
+		end
+		if options["auto"] then
+			if value14["auto"] == false then
+				value14["auto"] = true
+				send("Setting", "auto", true)
+				pcall(function()
+					modules["ui"]["AutoLook"](true)
+				end)
+			end
+			item15[#item15 + 1] = "auto on"
+		end
+		status["battle"] = #item15 > 0 and table["concat"](item15, " • ") or "off"
+	end)
+	modules["wb"] = loadModule("Shared.WorldBoss")
+	modules["rush"] = loadModule("Shared.BossRush")
+	modules["raid"] = loadModule("Shared.Raid")
+	modules["tavern"] = loadModule("Shared.Tavern")
+	local function serverTime()
+		local value17: any, item18: any = pcall(function()
+			return modules["tavern"]["Now"]()
+		end)
+		return value17 and item18 or os["time"]()
+	end
+	local function bossEpoch()
+		local value19: any, item20: any = pcall(function()
+			return modules["wb"]["Epoch"](serverTime())
+		end)
+		return value19 and item20 or nil
+	end
+	local function worldBossReady()
+		local value21: any, item22: any = pcall(function()
+			return modules["wb"]["Up"](serverTime())
+		end)
+		if not (value21 and item22 == true) then
+			return false
+		end
+		return not (options["_wbDead"] and options["_wbDead"] == bossEpoch())
+	end
+	local function rushReady(value23: any)
+		local item24: any, candidate25: any = pcall(function()
+			return modules["rush"]["RestLeft"](value23["rushClearAt"], serverTime())
+		end)
+		return item24 and candidate25 <= 0
+	end
+	function controllerState.rushGo(value26: any)
+		if not rushReady(value26) then
+			return false
+		end
+		local item27: any = tonumber(select(2, pcall(modules["meta"]["TeamPower"], value26))) or 0
+		local candidate28: any = tonumber(
+			select(2, pcall(modules["rush"]["RecPower"], modules["rush"]["Rushes"][1], 1))
+		) or 0
+		return item27 >= (candidate28 * options["rushPct"]) / 100 and not controllerState["rushWait"](item27)
+	end
+	function controllerState.rushWait(value29: any)
+		if not controllerState["rushNeed"] then
+			return nil
+		end
+		if value29 >= controllerState["rushNeed"] or os["clock"]() - (controllerState["rushQuitAt"] or 0) > 3600 then
+			controllerState["rushNeed"] = nil
+			return nil
+		end
+		return controllerState["rushNeed"]
+	end
+	function controllerState.teamLow(value30: any)
+		local item31: any = 0
+		for candidate32: any, result33: any in ipairs(value30["team"] or {}) do
+			local index34: any, record35: any = pcall(modules["defs"]["LevelOf"], value30, result33)
+			if
+				index34
+				and (
+					tonumber(record35)
+					and record35
+						< modules["balance"]["LevelCap"](value30["evo"] and value30["evo"][result33] == true)
+				)
+			then
+				item31 = item31 + 1
+			end
+		end
+		return item31
+	end
+	function controllerState.levelFirst(value36: any)
+		if not (options["kaitun"] and options["kLevel"]) then
+			return false
+		end
+		if controllerState["teamLow"](value36) == 0 then
+			return false
+		end
+		return os["clock"]() - (controllerState["raidLastAt"] or -1000000000) < (options["kRaidEvery"] or 15) * 60
+	end
+	function options.otherFirst(value37: any): string?
+		if options["wbOn"] and worldBossReady() then
+			return "world boss"
+		end
+		if
+			options["rushOn"]
+			and (
+				controllerState["rushGo"](value37)
+				or (modules["rushUI"] and select(2, pcall(modules["rushUI"]["InRush"])) == true)
+			)
+		then
+			return "boss rush"
+		end
+		if
+			options["raidOn"]
+			and (
+				controllerState["raidReady"]
+				or (modules["raidUI"] and select(2, pcall(modules["raidUI"]["InRaid"])) == true)
+			)
+		then
+			return "raid"
+		end
+		if options["elem"] and controllerState["elemBusy"] then
+			return "elemental rush"
+		end
+		return nil
+	end
+	addWorker("wb", 5, function()
+		if not options["wbOn"] then
+			status["wb"] = "off"
+			return
+		end
+		local value38: any = getData()
+		if not value38 or not modules["wb"] then
+			status["wb"] = "waiting for game data"
+			return
+		end
+		local item39: any = modules["pets"] and modules["pets"]["Eggs"](value38, "wbbag") or 0
+		if item39 > 0 then
+			local value40: any, item41: any = invoke("WorldBoss", "openbag")
+			local candidate42: any = type(value40) == "table" and (type(value40["msg"]) == "table" and value40["msg"])
+			status["wb"] = candidate42
+					and formatNative(
+						"opened bag: +%s gems +%s ore +%s crest",
+						tostring(candidate42["gems"] or 0),
+						tostring(candidate42["ore"] or 0),
+						tostring(candidate42["crest"] or 0)
+					)
+				or ("open bag -> " .. resultText(value40, item41))
+			return
+		end
+		if options["_wbDead"] and options["_wbDead"] == bossEpoch() then
+			status["wb"] = formatNative(
+				"boss defeated • next in %ds",
+				math["floor"](select(2, pcall(modules["wb"]["NextIn"], serverTime())) or 0)
+			)
+			return
+		end
+		if not worldBossReady() then
+			status["wb"] = formatNative(
+				"boss gone • back in %ds",
+				math["floor"](select(2, pcall(modules["wb"]["NextIn"], serverTime())) or 0)
+			)
+			return
+		end
+		if
+			controllerState["wbFight"]
+			and (modules["guildUI"] and select(2, pcall(modules["guildUI"]["InFight"])) == true)
+		then
+			if os["clock"]() - (controllerState["wbEndAt"] or 0) > 15 and controllerState["wbEndAt"] then
+				controllerState["wbEndAt"] = os["clock"]()
+				local value43: any, item44: any = invoke("WorldBoss", "again")
+				status["wb"] = "fight again (stuck result) -> " .. resultText(value43, item44)
+			elseif not controllerState["wbEndAt"] then
+				status["wb"] = formatNative("fighting • attempts %d", controllerState["wbTries"] or 0)
+			end
+			return
+		end
+		if os["clock"]() - (options["_wbAt"] or 0) < 5 then
+			return
+		end
+		options["_wbAt"] = os["clock"]()
+		local candidate45: any, result46: any = invoke("WorldBoss", "fight")
+		controllerState["wbTries"] = (controllerState["wbTries"] or 0) + 1
+		local index47: any = resultText(candidate45, result46)
+		if ((tostring(index47)):lower()):find("fell") then
+			options["_wbDead"] = bossEpoch() or true
+		end
+		status["wb"] = "fight -> " .. index47
+	end)
+	modules["guildUI"] = loadModule("Client.GuildUI")
+	installCallbacks(function()
+		local value48: any = modules["guildUI"]
+		if not value48 or controllerState["wbHooked"] then
+			return
+		end
+		controllerState["wbHooked"] = true
+		local item49: any = value48["OnState"]
+		if type(item49) == "function" then
+			value48["OnState"] = function(value50: any, ...)
+				controllerState["wbFight"] = type(value50) == "table"
+					and (type(value50["gboss"]) == "table" and value50["gboss"]["world"] == true)
+				if controllerState["wbFight"] then
+					controllerState["wbEndAt"] = nil
+				end
+				return callNative(item49, value50, ...)
+			end
+		end
+		local candidate51: any = value48["End"]
+		if type(candidate51) == "function" then
+			value48["End"] = function(value52: any, ...)
+				local item53: any = table["pack"](pcall(candidate51, value52, ...))
+				if not item53[1] then
+					error(item53[2], 0)
+				end
+				if options["wbOn"] and controllerState["wbFight"] and runtime:AcceptResult(value52) then
+					controllerState["wbEndAt"] = os["clock"]()
+					runtime.Spawn(function()
+						runtime.Wait(2)
+						local item54: any = type(value52) == "table" and value52 or {}
+						local candidate55: any = item54["fell"]
+							or item54["result"] == "win"
+							or (tonumber(item54["left"]) or 1) <= 0
+						if candidate55 then
+							options["_wbDead"] = bossEpoch() or true
+						end
+						local result56: any, index57: any = invoke("WorldBoss", candidate55 and "quit" or "again")
+						if not candidate55 and (type(result56) == "table" and result56["ok"]) then
+							controllerState["wbTries"] = (controllerState["wbTries"] or 0) + 1
+						end
+						status["wb"] = formatNative(
+							"%s • dmg %s • boss hp left %s -> %s (%s)",
+							candidate55 and "boss fell" or "team fell",
+							tostring(item54["damage"] or "?"),
+							tostring(item54["left"] or "?"),
+							candidate55 and "BACK" or "FIGHT AGAIN",
+							resultText(result56, index57)
+						)
+					end)
+				end
+				if item53[1] then
+					return table["unpack"](item53, 2, item53["n"])
+				end
+			end
+		end
+	end)
+	addWorker("rush", 5, function()
+		if not options["rushOn"] then
+			status["rush"] = "off"
+			return
+		end
+		local value58: any = getData()
+		if not value58 or not modules["rush"] then
+			status["rush"] = "waiting for game data"
+			return
+		end
+		if not (type(value58["opts"]) == "table" and value58["opts"]["rushAuto"] == false) then
+			value58["opts"] = type(value58["opts"]) == "table" and value58["opts"] or {}
+			value58["opts"]["rushAuto"] = false
+			send("Setting", "opt", {
+				"rushAuto",
+				false,
+			})
+		end
+		if modules["rushUI"] and select(2, pcall(modules["rushUI"]["InRush"])) == true then
+			status["rush"] = controllerState["rushMsg"] or "in boss rush"
+			return
+		end
+		if options["wbOn"] and worldBossReady() then
+			status["rush"] = "waiting (world boss first)"
+			return
+		end
+		if not rushReady(value58) then
+			status["rush"] = formatNative(
+				"resting • ready in %dm",
+				math["floor"](
+					(select(2, pcall(modules["rush"]["RestLeft"], value58["rushClearAt"], serverTime())) or 0) / 60
+				)
+			)
+			return
+		end
+		local item59: any = modules["rush"]["Rushes"][1]
+		local candidate60: any = tonumber(select(2, pcall(modules["meta"]["TeamPower"], value58))) or 0
+		local result61: any = tonumber(select(2, pcall(modules["rush"]["RecPower"], item59, 1))) or 0
+		local index62: any = (result61 * options["rushPct"]) / 100
+		if candidate60 < index62 then
+			status["rush"] = formatNative(
+				"too weak • first beast needs %d (rec %d x %d%%), yours %d",
+				math["floor"](index62),
+				math["floor"](result61),
+				math["floor"](options["rushPct"]),
+				math["floor"](candidate60)
+			)
+			return
+		end
+		local record63: any = controllerState["rushWait"](candidate60)
+		if record63 then
+			status["rush"] = formatNative(
+				"stopped early last time • back when power %d (yours %d) or in %dm",
+				math["floor"](record63),
+				math["floor"](candidate60),
+				math["floor"](math["max"](0, 3600 - (os["clock"]() - controllerState["rushQuitAt"])) / 60)
+			)
+			return
+		end
+		if os["clock"]() - (options["_rushAt"] or 0) < 15 then
+			return
+		end
+		options["_rushAt"] = os["clock"]()
+		local choice64: any = item59 and item59["id"]
+		local score65: any, details66: any = invoke("Rush", "start", choice64)
+		status["rush"] = formatNative("start %s -> %s", tostring(choice64), resultText(score65, details66))
+	end)
+	installCallbacks(function()
+		local value67: any = modules["rushUI"]
+		if not value67 or type(value67["OnWin"]) ~= "function" or controllerState["rushHooked"] then
+			return
+		end
+		controllerState["rushHooked"] = true
+		local item68: any = value67["OnWin"]
+		value67["OnWin"] = function(value69: any, ...)
+			local candidate70: any = table["pack"](pcall(item68, value69, ...))
+			if not candidate70[1] then
+				error(candidate70[2], 0)
+			end
+			if options["rushOn"] and type(value69) == "table" and runtime:AcceptResult(value69) then
+				runtime.Spawn(function()
+					runtime.Wait(1.5)
+					local item71: any = getData() or {}
+					local candidate72: any = tonumber(select(2, pcall(modules["meta"]["TeamPower"], item71))) or 0
+					local result73: any = tonumber(value69["rec"]) or 0
+					local index74: any = (result73 * options["rushPct"]) / 100
+					local record75: any = value69["nextKey"] ~= nil and candidate72 >= index74
+					if value69["nextKey"] ~= nil and not record75 then
+						controllerState["rushNeed"] = index74
+						controllerState["rushQuitAt"] = os["clock"]()
+					else
+						controllerState["rushNeed"] = nil
+					end
+					local choice76: any, score77: any = invoke("Rush", record75 and "continue" or "quit")
+					controllerState["rushMsg"] = formatNative(
+						"beast %s/%s done • next needs %d, yours %d -> %s (%s)",
+						tostring(value69["idx"]),
+						tostring(value69["of"]),
+						math["floor"](index74),
+						math["floor"](candidate72),
+						record75 and "CONTINUE" or "QUIT & BANK",
+						resultText(choice76, score77)
+					)
+					status["rush"] = controllerState["rushMsg"]
+				end)
+			end
+			if candidate70[1] then
+				return table["unpack"](candidate70, 2, candidate70["n"])
+			end
+			error(candidate70[2], 0)
+		end
+	end)
+	addWorker("raid", 5, function()
+		if not options["raidOn"] then
+			status["raid"] = "off"
+			controllerState["raidReady"] = false
+			return
+		end
+		local value78: any = getData()
+		if not value78 or not modules["raid"] then
+			status["raid"] = "waiting for game data"
+			return
+		end
+		if value78["raidAuto"] ~= false then
+			value78["raidAuto"] = false
+			send("Setting", "raidAuto", false)
+		end
+		local item79: any =
+			formatNative("wins %d / losses %d", controllerState["raidW"] or 0, controllerState["raidL"] or 0)
+		if modules["raidUI"] and select(2, pcall(modules["raidUI"]["InRaid"])) == true then
+			status["raid"] = formatNative("in raid %s • %s", tostring(controllerState["raidCur"] or ""), item79)
+			return
+		end
+		if (options["wbOn"] and worldBossReady()) or (options["rushOn"] and controllerState["rushGo"](value78)) then
+			status["raid"] = "waiting (world boss / boss rush first)"
+			controllerState["raidReady"] = false
+			return
+		end
+		if controllerState["levelFirst"](value78) then
+			status["raid"] = formatNative(
+				"levelling team first (%d not max) • next raid in %dm • %s",
+				controllerState["teamLow"](value78),
+				math["floor"](
+					math["max"](
+						0,
+						(options["kRaidEvery"] or 15) * 60 - (os["clock"]() - (controllerState["raidLastAt"] or 0))
+					) / 60
+				),
+				item79
+			)
+			controllerState["raidReady"] = false
+			return
+		end
+		local candidate80: any = value78["team"] or {}
+		if options["bestTeam"] and options["teamMode"] == "Level Farm" then
+			candidate80 = teamHelpers["roleTeam"](value78, 1, 1, "power")
+				or teamHelpers["bestTeam"](value78)
+				or candidate80
+		end
+		local result81: any = table["clone"](value78)
+		result81["team"] = candidate80
+		local index82: any = tonumber(select(2, pcall(modules["meta"]["TeamPower"], result81))) or 0
+		controllerState["raidBan"] = controllerState["raidBan"] or {}
+		local record83: any
+		if options["raidDiff"] == 0 then
+			for value84 = #modules["raid"]["Diffs"], 1, -1 do
+				local item85: any = modules["raid"]["Diffs"][value84]
+				if
+					index82 >= ((tonumber(item85["rec"]) or 0) * options["raidPct"]) / 100
+					and not (
+						controllerState["raidBan"][value84] and os["clock"]() < controllerState["raidBan"][value84]
+					)
+				then
+					record83 = value84
+					break
+				end
+			end
+		else
+			local value86: any = modules["raid"]["Diffs"][options["raidDiff"]]
+			if value86 and index82 >= ((tonumber(value86["rec"]) or 0) * options["raidPct"]) / 100 then
+				record83 = options["raidDiff"]
+			end
+		end
+		if not record83 then
+			local value87: any = modules["raid"]["Diffs"][options["raidDiff"] == 0 and 1 or options["raidDiff"]]
+			status["raid"] = formatNative(
+				"too weak • %s needs %d, yours %d • %s",
+				value87 and value87["name"] or "?",
+				math["floor"](((tonumber(value87 and value87["rec"]) or 0) * options["raidPct"]) / 100),
+				math["floor"](index82),
+				item79
+			)
+			controllerState["raidReady"] = false
+			return
+		end
+		local choice88: any = controllerState["medalBoss"]
+		if not choice88 then
+			if options["raidBoss"] == "rotate" then
+				local value89: any = modules["raid"]["List"] or {}
+				choice88 = value89[((controllerState["raidIdx"] or 0) % math["max"](1, #value89)) + 1]
+			else
+				choice88 = options["raidBoss"]
+			end
+		end
+		controllerState["raidReady"] = true
+		if os["clock"]() - (options["_raidAt"] or 0) < 10 then
+			return
+		end
+		options["_raidAt"] = os["clock"]()
+		if options["bestTeam"] and options["teamMode"] == "Level Farm" then
+			send("SetTeam", candidate80)
+			runtime.Wait(1)
+		end
+		controllerState["raidLastAt"] = os["clock"]()
+		local score90: any, details91: any = invoke("Raid", "create", record83, choice88)
+		if type(score90) == "table" and score90["ok"] then
+			runtime.Wait(0.5)
+			score90, details91 = invoke("Raid", "start")
+		end
+		local valid92: any = (
+			modules["raid"]["Bosses"]
+			and (modules["raid"]["Bosses"][choice88] and modules["raid"]["Bosses"][choice88]["name"])
+		) or tostring(choice88)
+		controllerState["raidCur"] = formatNative("%s %s", valid92, modules["raid"]["Diffs"][record83]["name"])
+		controllerState["raidDiffNow"] = record83
+		status["raid"] = formatNative(
+			"%s%s%s (need %d, yours %d) -> %s • %s",
+			controllerState["medalBoss"] and "[medal] " or "",
+			options["raidDiff"] == 0 and "[auto] " or "",
+			controllerState["raidCur"],
+			math["floor"](((tonumber(modules["raid"]["Diffs"][record83]["rec"]) or 0) * options["raidPct"]) / 100),
+			math["floor"](index82),
+			resultText(score90, details91),
+			item79
+		)
+	end)
+
+	installCallbacks(function()
+		local value99: any = modules["raidUI"]
+		if not value99 or controllerState["raidHooked"] or type(value99["OnEnd"]) ~= "function" then
+			return
+		end
+		controllerState["raidHooked"] = true
+		local item100: any = value99["OnEnd"]
+		value99["OnEnd"] = function(value101: any, ...)
+			local candidate102: any = table["pack"](pcall(item100, value101, ...))
+			if not candidate102[1] then
+				error(candidate102[2], 0)
+			end
+			if options["raidOn"] and type(value101) == "table" and runtime:AcceptResult(value101) then
+				local item103: any = value101["result"] == "win"
+				local candidate104: any = tonumber(value101["diff"]) or controllerState["raidDiffNow"]
+				if item103 then
+					controllerState["raidW"] = (controllerState["raidW"] or 0) + 1
+					controllerState["raidLoseRow"] = 0
+					controllerState["raidIdx"] = (controllerState["raidIdx"] or 0) + 1
+				else
+					controllerState["raidL"] = (controllerState["raidL"] or 0) + 1
+					controllerState["raidLoseRow"] = (controllerState["raidLoseRow"] or 0) + 1
+					if controllerState["raidLoseRow"] >= 2 and candidate104 then
+						controllerState["raidBan"] = controllerState["raidBan"] or {}
+						controllerState["raidBan"][candidate104] = os["clock"]() + 1800
+						controllerState["raidLoseRow"] = 0
+					end
+				end
+				runtime.Spawn(function()
+					runtime.Wait(3)
+					local value105: any, candidate106: any = invoke("Raid", "back")
+					if type(value105) == "table" and value105.ok == false then
+						value105, candidate106 = invoke("Raid", "leave")
+					end
+					status["raid"] = formatNative(
+						"%s %s -> back (%s) • wins %d / losses %d",
+						tostring(controllerState["raidCur"]),
+						item103 and "CLEARED" or "FAILED",
+						resultText(value105, candidate106),
+						controllerState["raidW"] or 0,
+						controllerState["raidL"] or 0
+					)
+				end)
+			end
+			if candidate102[1] then
+				return table["unpack"](candidate102, 2, candidate102["n"])
+			end
+			error(candidate102[2], 0)
+		end
+	end)
+	installCallbacks(function()
+		local value107: any = modules["storyUI"]
+		if not value107 or controllerState["storyHooked"] then
+			return
+		end
+		controllerState["storyHooked"] = true
+		for item108: any, candidate109: any in ipairs({
+			"OnState",
+			"OnWave",
+		}) do
+			local result110: any = value107[candidate109]
+			if type(result110) == "function" then
+				value107[candidate109] = function(value111: any, ...)
+					if type(value111) == "table" and type(value111["story"]) == "table" then
+						controllerState["curStory"] = value111["story"]
+					end
+					return callNative(result110, value111, ...)
+				end
+			end
+		end
+		local item112: any = value107["Exit"]
+		if type(item112) == "function" then
+			value107["Exit"] = function(...)
+				controllerState["curStory"] = nil
+				return callNative(item112, ...)
+			end
+		end
+	end)
+	addWorker("story", 2, function()
+		if not options["story"] then
+			status["story"] = "off"
+			return
+		end
+		local value113: any = getData()
+		if not value113 then
+			status["story"] = "waiting for game data"
+			return
+		end
+		local item114: any = if options.storyMode == "Repeat stage"
+			then "repeat"
+			elseif options.storyMode == "Infinite only" then false
+			else true
+		if value113["storyAuto"] ~= item114 then
+			if not pcall(function()
+				send("Setting", "storyAuto", item114)
+			end) then
+				value113["storyAuto"] = item114
+				send("Setting", "storyAuto", item114)
+			end
+		end
+		if inStory() then
+			local candidate115: any = controllerState["curStory"]
+			if item114 == true and (type(candidate115) == "table" and candidate115["stage"]) then
+				local item116: any, result117: any, index118: any = pcall(modules["story"]["Continue"], value113)
+				local record119: any = select(2, pcall(modules["story"]["DiffId"], candidate115["diff"]))
+					or candidate115["diff"]
+				local choice120: any, score121: any = pcall(modules["story"]["Beaten"], value113, record119)
+				if
+					item116
+					and (
+						choice120
+						and (
+							score121
+							and (
+								tonumber(result117)
+								and (
+									tonumber(result117) ~= tonumber(record119)
+									and os["clock"]() - (options["_leaveAt"] or 0) > 20
+								)
+							)
+						)
+					)
+				then
+					options["_leaveAt"] = os["clock"]()
+					local value122: any, item123: any = invoke("Story", "leave")
+					status["story"] = formatNative(
+						"difficulty %s cleared -> leave, next: %s stage %s (%s)",
+						tostring(record119),
+						tostring(result117),
+						tostring(index118),
+						resultText(value122, item123)
+					)
+					return
+				end
+			end
+			status["story"] = formatNative(
+				"in story battle • stage %s diff %s • auto %s",
+				tostring(candidate115 and candidate115["stage"] or "?"),
+				tostring(candidate115 and candidate115["diff"] or "?"),
+				tostring(item114)
+			)
+			return
+		end
+		if inMode() then
+			status["story"] = "waiting (in another mode)"
+			return
+		end
+		local candidate124: any = options["otherFirst"](value113)
+		if candidate124 then
+			status["story"] = "waiting (" .. (candidate124 .. " first)")
+			return
+		end
+		if item114 == false then
+			status["story"] = "infinite mode (story off)"
+			return
+		end
+		if options["bestTeam"] and options["teamMode"] == "Level Farm" then
+			status["story"] = "paused (Level Farm team mode - farming infinite)"
+			return
+		end
+		if os["clock"]() - (options["_storyAt"] or 0) < 6 then
+			return
+		end
+		options["_storyAt"] = os["clock"]()
+		local result125: any, index126: any = modules["story"]["Continue"](value113)
+		local record127: any, choice128: any = pcall(modules["story"]["RecPower"], index126, result125)
+		local score129: any, details130: any = pcall(modules["meta"]["TeamPower"], value113)
+		if
+			record127
+			and (
+				score129
+				and (
+					tonumber(choice128)
+					and (tonumber(details130) and details130 < (choice128 * options["powerPct"]) / 100)
+				)
+			)
+		then
+			status["story"] = formatNative(
+				"farming infinite • stage %s: need %d%s, yours %d",
+				tostring(index126),
+				math["floor"]((choice128 * options["powerPct"]) / 100),
+				options["powerPct"] == 100 and ""
+					or formatNative(" (rec %d x %d%%)", math["floor"](choice128), options["powerPct"]),
+				math["floor"](details130)
+			)
+			return
+		end
+		local valid131: any = tostring(result125) .. (":" .. tostring(index126))
+		if controllerState["stBanKey"] == valid131 and os["clock"]() < (controllerState["stBanUntil"] or 0) then
+			status["story"] = formatNative(
+				"lost stage %s twice • farming, retry in %dm",
+				tostring(index126),
+				math["floor"]((controllerState["stBanUntil"] - os["clock"]()) / 60)
+			)
+			return
+		end
+		if controllerState["stKey"] ~= valid131 then
+			controllerState["stKey"] = valid131
+			controllerState["stTry"] = 0
+		end
+		if controllerState["stTry"] >= 2 then
+			controllerState["stBanKey"], controllerState["stBanUntil"], controllerState["stKey"], controllerState["stTry"] =
+				valid131, os["clock"]() + (options["kStoryBan"] or 20) * 60, nil, 0
+			status["story"] = formatNative(
+				"lost stage %s twice • farming %dm first",
+				tostring(index126),
+				options["kStoryBan"] or 20
+			)
+			return
+		end
+		local response132: any, comparison133: any = invoke("Story", "start", index126, result125)
+		if type(response132) == "table" and response132["ok"] then
+			controllerState["stTry"] = (controllerState["stTry"] or 0) + 1
+		end
+		status["story"] = formatNative(
+			"start stage %s (diff %s) -> %s",
+			tostring(index126),
+			tostring(result125),
+			resultText(response132, comparison133)
+		)
+	end)
+	addWorker("summon", 1, function()
+		local data = getData()
+		if not data then
+			status.summon = "Waiting for game data."
+			return
+		end
+		local defs: any, banner: any = modules.defs, modules.banner
+		local now = if type(banner.Now) == "function" then callNative(banner.Now) else os.time()
+		local freeLeft = defs.FreeLeft(data, now)
+		if options.freeSummon and freeLeft <= 0 then
+			local result, reason = invoke("Roll", 10, nil, "free", nil, nil)
+			status.summon = "Free x10: " .. resultText(result, reason)
+			return
+		end
+		if not options.summon then
+			status.summon = "Free summon in " .. tostring(math.ceil(freeLeft)) .. "s."
+			return
+		end
+		local mythics, targetOwned = 0, false
+		local target = string.lower(tostring(options.stopHero or ""))
+		for id, count in pairs(data.owned or {}) do
+			if count ~= nil then
+				local hero = defs.Chars[id]
+				if hero and (tonumber(hero.rarity) or 0) >= 4 then
+					mythics += 1
+				end
+				if
+					target ~= ""
+					and (string.lower(tostring(id)) == target or (hero and string.lower(tostring(hero.name)) == target))
+				then
+					targetOwned = true
+				end
+			end
+		end
+		if targetOwned then
+			status.summon = "Target hero already owned."
+			return
+		end
+		if (tonumber(options.stopMythic) or 0) > 0 and mythics >= options.stopMythic then
+			status.summon = "Mythic goal reached."
+			return
+		end
+		local count = tonumber(options.summonN) or 10
+		if count ~= 1 and count ~= 10 and count ~= (defs.BigPulls or 50) then
+			count = 10
+		end
+		local bannerId: any = nil
+		local bannerName = "Standard"
+		if options.banner == "Limited" then
+			for _: any, entry: any in ipairs(defs.Banners or {}) do
+				if defs.BannerLive(entry, now) then
+					bannerId, bannerName = entry.id, entry.name
+					break
+				end
+			end
+			if not bannerId then
+				status.summon = "No limited banner is live. Choose Standard."
+				return
+			end
+		end
+		local tier = if type(banner.Tier) == "function" then callNative(banner.Tier) else nil
+		local cost: any = defs.SummonCost(data, count, nil, tier)
+		local reserve = math.max(0, tonumber(options.keepGems) or 0)
+		if options.kaitun then
+			reserve = math.max(reserve, tonumber(options.kKeep) or 0)
+		end
+		if type(cost) ~= "number" or cost ~= cost or cost < 0 or cost == math.huge then
+			status.summon = "Couldn't read the current summon price."
+			return
+		end
+		if (tonumber(data.gems) or 0) - cost < reserve then
+			status.summon = string.format(
+				"Need %d gems; keeping %d. Change Keep gems to lower the reserve.",
+				cost :: number,
+				reserve
+			)
+			return
+		end
+		local featured = if not bannerId and type(banner.FeaturedNow) == "function"
+			then callNative(banner.FeaturedNow)
+			else nil
+		local tierId = if type(banner.TierId) == "function" then callNative(banner.TierId) else nil
+		local result, reason = invoke("Roll", count, bannerId, nil, featured, tierId)
+		if type(result) == "table" and result.ok then
+			options._rolls = (options._rolls or 0)
+				+ (if type(result.results) == "table" then #result.results else count)
+		end
+		status.summon = string.format("%s x%d: %s", bannerName, count, resultText(result, reason))
+	end)
+	addWorker("eggs", 2, function()
+		if not options["eggs"] then
+			status["eggs"] = "off"
+			return
+		end
+		local value158: any = getData()
+		if not value158 or not modules["pets"] then
+			status["eggs"] = "waiting for game data"
+			return
+		end
+		local item159: any = {}
+		for candidate160: any, result161: any in
+			ipairs(options["beast"] and {
+				"egg",
+				"beast",
+			} or {
+				"egg",
+			})
+		do
+			local index162: any = modules["pets"]["Eggs"](value158, result161)
+			local record163: any = modules["pets"]["Room"](value158)
+			local choice164: any = math["min"](index162, record163, modules["pets"]["HatchMany"] or 1)
+			if index162 <= 0 then
+				item159[#item159 + 1] = result161 .. ": none"
+			elseif choice164 <= 0 then
+				item159[#item159 + 1] = result161 .. ": pet storage full (fuse / sell)"
+			else
+				local value165: any, candidate166: any =
+					invoke("Pet", result161 == "beast" and "beast" or "hatch", choice164)
+				item159[#item159 + 1] = formatNative(
+					"%s: hatch %d -> %s",
+					result161,
+					choice164,
+					(type(value165) == "table" and value165["results"]) and "ok" or resultText(value165, candidate166)
+				)
+				runtime.Wait(1)
+			end
+		end
+		status["eggs"] = table["concat"](item159, "\n")
+	end)
+	addWorker("claim", 30, function()
+		local data = getData()
+		if not data then
+			status.claim = "Waiting for game data."
+			return
+		end
+		local eligible: any = modules.meta.Claimable(data)
+		local actions: any = {}
+		if eligible.daily then
+			table.insert(actions, "daily")
+		end
+		if eligible.missions or eligible.milestones or eligible.index then
+			table.insert(actions, "all")
+		end
+		if type(data.offline) == "table" and not data.offline.claimed and (tonumber(data.offline.gems) or 0) > 0 then
+			table.insert(actions, "offline")
+		end
+		local group = modules.defs.Group
+		if not data.groupGift and type(group) == "table" and (tonumber(group.id) or 0) > 0 then
+			if os.clock() >= (controllerState.groupCheckAt or 0) then
+				controllerState.groupCheckAt = os.clock() + 300
+				local ok, member = pcall(function()
+					return LocalPlayer:IsInGroupAsync(group.id)
+				end)
+				controllerState.groupMember = ok and member == true
+			end
+			if controllerState.groupMember then
+				table.insert(actions, "group")
+			end
+		end
+		local messages: any = {}
+		for _, action in ipairs(actions) do
+			local result, reason = invoke("Claim", action)
+			table.insert(messages, action .. ": " .. resultText(result, reason))
+		end
+		status.claim = if #messages == 0 then "No rewards ready." else table.concat(messages, " | ")
+	end)
+	function teamHelpers.power(value172: any, item173: any)
+		local candidate174: any, result175: any = pcall(function()
+			return modules["meta"]["Power"](modules["meta"]["FighterStats"](value172, item173))
+		end)
+		return candidate174 and tonumber(result175) or 0
+	end
+	function teamHelpers.away(value176: any)
+		local item177: any, candidate178: any = pcall(function()
+			return modules["tavern"]["IsAway"](runtime:NativeData(), value176, serverTime())
+		end)
+		return item177 and candidate178 == true
+	end
+	function teamHelpers.dmg(value179: any, item180: any)
+		local candidate181: any, result182: any = pcall(function()
+			local candidate183: any = modules["meta"]["FighterStats"](value179, item180)
+			return (candidate183["atk"] * (1 + (candidate183["crit"] or 0) * ((candidate183["critMult"] or 1.5) - 1)))
+				/ candidate183["interval"]
+		end)
+		return candidate181 and tonumber(result182) or 0
+	end
+	function teamHelpers.class(value184: any)
+		local item185: any = modules["defs"]["Chars"][value184]
+		return item185 and item185["class"] or "ranged"
+	end
+	function teamHelpers.score(value186: any, item187: any)
+		if item187 ~= "dmg" then
+			local item188: any, candidate189: any = pcall(modules["meta"]["TeamPower"], value186)
+			return item188 and candidate189 or -1
+		end
+		local candidate190: any, result191: any = pcall(function()
+			local item192: any = modules["meta"]["TeamBonusOf"](value186)
+			local candidate193: any = 0
+			for result194: any, index195: any in ipairs(value186["team"]) do
+				local record196: any = modules["meta"]["FighterStats"](value186, index195, nil, nil, item192[index195])
+				candidate193 = candidate193
+					+ (record196["atk"] * (1 + (record196["crit"] or 0) * ((record196["critMult"] or 1.5) - 1)))
+						/ record196["interval"]
+			end
+			return candidate193
+		end)
+		return candidate190 and result191 or -1
+	end
+	function teamHelpers.roleTeam(value197: any, item198: any, candidate199: any, result200: any)
+		local index201: any = {
+			["tank"] = {},
+			["healer"] = {},
+			["dps"] = {},
+		}
+		for result202: any in pairs(value197["owned"] or {}) do
+			if not teamHelpers["away"](result202) then
+				local record203: any = teamHelpers["class"](result202)
+				local choice204: any = (record203 == "tank" and item198 > 0) and "tank"
+					or (record203 == "healer" and candidate199 > 0) and "healer"
+					or (record203 ~= "tank" and record203 ~= "healer") and "dps"
+					or nil
+				if choice204 then
+					table["insert"](index201[choice204], {
+						["k"] = result202,
+						["p"] = choice204 == "dps" and teamHelpers["dmg"](value197, result202)
+							or teamHelpers["power"](value197, result202),
+					})
+				end
+			end
+		end
+		for value205: any, item206: any in pairs(index201) do
+			table["sort"](item206, function(value207: any, item208: any)
+				return value207["p"] > item208["p"]
+			end)
+		end
+		local record209: any = (4 - item198) - candidate199
+		if #index201["tank"] < item198 or #index201["healer"] < candidate199 or #index201["dps"] < record209 then
+			return nil
+		end
+		local choice210: any = table["clone"](value197)
+		local score211: any, details212: any = nil, -1
+		local valid213: any = item198 > 0 and math["min"](4, #index201["tank"]) or 1
+		local selected214: any = candidate199 > 0 and math["min"](4, #index201["healer"]) or 1
+		local total215: any = math["min"](record209 >= 3 and 7 or 6, #index201["dps"])
+		local function metadata216(value217: any, item218: any, candidate219: any)
+			if #item218 == record209 then
+				callNative(candidate219, item218)
+				return
+			end
+			for value220 = value217, total215, 1 do
+				item218[#item218 + 1] = index201["dps"][value220]["k"]
+				callNative(metadata216, value220 + 1, item218, candidate219)
+				item218[#item218] = nil
+			end
+		end
+		for value221 = 1, valid213, 1 do
+			for record222 = 1, selected214, 1 do
+				callNative(metadata216, 1, {}, function(valid223: any)
+					local selected224: any = {}
+					if item198 > 0 then
+						selected224[#selected224 + 1] = index201["tank"][value221]["k"]
+					end
+					for value225: any, item226: any in ipairs(valid223) do
+						selected224[#selected224 + 1] = item226
+					end
+					if candidate199 > 0 then
+						selected224[#selected224 + 1] = index201["healer"][record222]["k"]
+					end
+					choice210["team"] = selected224
+					local total227: any = teamHelpers["score"](choice210, result200)
+					if total227 > details212 then
+						score211, details212 = table["clone"](selected224), total227
+					end
+				end)
+			end
+		end
+		if not score211 then
+			return nil
+		end
+		local E: any = {
+			["tank"] = 0,
+			["fighter"] = 1,
+			["ranged"] = 2,
+			["healer"] = 3,
+		}
+		table["sort"](score211, function(value228: any, item229: any)
+			return (E[teamHelpers["class"](value228)] or 2) < (E[teamHelpers["class"](item229)] or 2)
+		end)
+		return score211, details212
+	end
+	function teamHelpers.core(value230: any)
+		local item231: any = {}
+		local candidate232: any = (options["bestTeam"] and options["teamMode"] == "Level Farm")
+				and controllerState["farming"]
+			or nil
+		for value233: any, result234: any in ipairs(value230["team"] or {}) do
+			if not (candidate232 and table["find"](candidate232, result234)) then
+				item231[#item231 + 1] = result234
+			end
+		end
+		return item231
+	end
+	function teamHelpers.canGrow(value235: any, item236: any)
+		local candidate237: any = value235["evo"] and value235["evo"][item236] == true
+		local result238: any, index239: any = modules["defs"]["LevelOf"](value235, item236)
+		if result238 < index239 then
+			return true
+		end
+		if candidate237 then
+			return false
+		end
+		local record240: any, choice241: any = pcall(modules["defs"]["CanAwaken"], value235, item236)
+		return record240 and choice241 == true
+	end
+	function teamHelpers.farmList(value242: any)
+		local item243: any = {}
+		for candidate244: any in pairs(value242["owned"] or {}) do
+			if
+				not teamHelpers["away"](candidate244)
+				and (modules["defs"]["Chars"][candidate244] and teamHelpers["canGrow"](value242, candidate244))
+			then
+				local result245: any = modules["defs"]["Chars"][candidate244]
+				item243[#item243 + 1] = {
+					["k"] = candidate244,
+					["r"] = tonumber(result245["rarity"]) or 0,
+					["lv"] = modules["defs"]["LevelOf"](value242, candidate244),
+					["p"] = teamHelpers["power"](value242, candidate244),
+				}
+			end
+		end
+		if options["farmOrder"] == "Closest to max first" then
+			table["sort"](item243, function(value246: any, item247: any)
+				if value246["lv"] ~= item247["lv"] then
+					return value246["lv"] > item247["lv"]
+				end
+				return value246["r"] > item247["r"]
+			end)
+		else
+			table["sort"](item243, function(value248: any, item249: any)
+				if value248["r"] ~= item249["r"] then
+					return value248["r"] > item249["r"]
+				end
+				if value248["lv"] ~= item249["lv"] then
+					return value248["lv"] > item249["lv"]
+				end
+				return value248["p"] > item249["p"]
+			end)
+		end
+		return item243
+	end
+	function teamHelpers.farmTeam(value250: any)
+		local item251: any = tonumber(options["farmCarry"]) or 2
+		local candidate252: any = teamHelpers["farmList"](value250)
+		local result253: any, index254: any = {}, {}
+		for value255 = 1, math["min"](4 - item251, #candidate252), 1 do
+			result253[#result253 + 1] = candidate252[value255]["k"]
+			index254[candidate252[value255]["k"]] = true
+		end
+		controllerState["farming"] = table["clone"](result253)
+		controllerState["farmLeft"] = #candidate252
+		local record256: any = {}
+		for item257: any in pairs(value250["owned"] or {}) do
+			if not index254[item257] and not teamHelpers["away"](item257) then
+				record256[#record256 + 1] = {
+					["k"] = item257,
+					["p"] = teamHelpers["power"](value250, item257),
+				}
+			end
+		end
+		table["sort"](record256, function(value258: any, item259: any)
+			return value258["p"] > item259["p"]
+		end)
+		for value260 = 1, #record256, 1 do
+			if #result253 >= 4 then
+				break
+			end
+			table["insert"](result253, 1, record256[value260]["k"])
+		end
+		if #result253 == 0 then
+			return nil
+		end
+		local choice261: any = {
+			["tank"] = 0,
+			["fighter"] = 1,
+			["ranged"] = 2,
+			["healer"] = 3,
+		}
+		table["sort"](result253, function(value262: any, item263: any)
+			return (choice261[teamHelpers["class"](value262)] or 2) < (choice261[teamHelpers["class"](item263)] or 2)
+		end)
+		local score264: any = table["clone"](value250)
+		score264["team"] = result253
+		return result253, select(2, pcall(modules["meta"]["TeamPower"], score264)) or 0
+	end
+	function teamHelpers.pot(value265: any)
+		local item266: any = table["clone"](value265)
+		item266["lv"] = {}
+		for candidate267: any in pairs(value265["owned"] or {}) do
+			item266["lv"][candidate267] =
+				modules["balance"]["LevelCap"](value265["evo"] and value265["evo"][candidate267] == true)
+		end
+		return item266
+	end
+	function teamHelpers.bestTeam(value268: any)
+		local item269: any = {}
+		for candidate270: any in pairs(value268["owned"] or {}) do
+			if not teamHelpers["away"](candidate270) then
+				item269[#item269 + 1] = {
+					["k"] = candidate270,
+					["p"] = teamHelpers["power"](value268, candidate270),
+				}
+			end
+		end
+		table["sort"](item269, function(value271: any, item272: any)
+			return value271["p"] > item272["p"]
+		end)
+		local candidate273: any = {}
+		for value274 = 1, math["min"](10, #item269), 1 do
+			candidate273[value274] = item269[value274]["k"]
+		end
+		local result275: any = math["min"](4, #candidate273)
+		local index276: any, record277: any = nil, -1
+		local choice278: any = table["clone"](value268)
+		local function score279(value280: any, item281: any)
+			if #item281 == result275 then
+				choice278["team"] = item281
+				local value282: any, candidate283: any = pcall(modules["meta"]["TeamPower"], choice278)
+				if value282 and candidate283 > record277 then
+					index276, record277 = table["clone"](item281), candidate283
+				end
+				return
+			end
+			for value284 = value280, #candidate273, 1 do
+				item281[#item281 + 1] = candidate273[value284]
+				callNative(score279, value284 + 1, item281)
+				item281[#item281] = nil
+			end
+		end
+		callNative(score279, 1, {})
+		if not index276 then
+			return nil
+		end
+		local function details285(value286: any)
+			local item287: any, candidate288: any = pcall(modules["defs"]["Role"], value286)
+			return (item287 and candidate288 == "tank") and 0 or 1
+		end
+		table["sort"](index276, function(item289: any, candidate290: any)
+			if callNative(details285, item289) ~= callNative(details285, candidate290) then
+				return callNative(details285, item289) < callNative(details285, candidate290)
+			end
+			return teamHelpers["power"](value268, item289) > teamHelpers["power"](value268, candidate290)
+		end)
+		return index276, record277
+	end
+	addWorker("team", 20, function()
+		if not options["bestTeam"] then
+			status["team"] = "off"
+			return
+		end
+		local value291: any = getData()
+		if not value291 or not modules["meta"] then
+			status["team"] = "waiting for game data"
+			return
+		end
+		if inStory() == false and inMode() then
+			status["team"] = "waiting (in another mode)"
+			return
+		end
+		if controllerState["elemBusy"] then
+			status["team"] = "paused (elemental rush team)"
+			return
+		end
+		local item292: any = {
+			["Tank + Healer + 2 DPS"] = {
+				1,
+				1,
+				"power",
+				"[tank/dps/dps/healer] ",
+			},
+			["Tank + 3 DPS"] = {
+				1,
+				0,
+				"power",
+				"[tank/dps/dps/dps] ",
+			},
+			["Max Damage"] = {
+				0,
+				0,
+				"dmg",
+				"[max damage] ",
+			},
+		}
+		local candidate293: any = item292[options["teamMode"]]
+		local result294: any, index295: any, record296: any
+		local choice297: any = value291
+		if options["teamPot"] and options["teamMode"] ~= "Level Farm" then
+			value291 = teamHelpers["pot"](choice297)
+		end
+		if options["teamMode"] == "Level Farm" then
+			if options["otherFirst"](value291) then
+				candidate293 = item292["Tank + Healer + 2 DPS"]
+			else
+				result294, index295 = teamHelpers["farmTeam"](value291)
+				if result294 then
+					local item298: any = value291["team"] or {}
+					local candidate299: any = #item298 == #result294
+					local index300: any = {}
+					for value301: any, item302: any in ipairs(item298) do
+						index300[item302] = true
+					end
+					for value303: any, item304: any in ipairs(result294) do
+						if not index300[item304] then
+							candidate299 = false
+						end
+					end
+					local record305: any = {}
+					for item306: any, candidate307: any in ipairs(controllerState["farming"] or {}) do
+						record305[#record305 + 1] = formatNative(
+							"%s %d",
+							(modules["defs"]["Chars"][candidate307] and modules["defs"]["Chars"][candidate307]["name"])
+								or candidate307,
+							modules["defs"]["LevelOf"](value291, candidate307)
+						)
+					end
+					if not candidate299 then
+						send("SetTeam", result294)
+					end
+					status["team"] = formatNative(
+						"[level farm] %s %s • %d heroes still to level",
+						candidate299 and "farming" or "set team, farming",
+						table["concat"](record305, ", "),
+						controllerState["farmLeft"] or 0
+					)
+					return
+				end
+				status["team"] = "[level farm] every hero is maxed (or stuck at 60 without awaken)"
+				candidate293 = item292["Tank + Healer + 2 DPS"]
+			end
+		end
+		if candidate293 then
+			result294, index295 = teamHelpers["roleTeam"](value291, candidate293[1], candidate293[2], candidate293[3])
+			if not result294 then
+				record296 = " (missing tank/healer for " .. (options["teamMode"] .. " - using max power)")
+			end
+		end
+		local score308: any = (candidate293 and result294) and candidate293[3] or "power"
+		if not result294 then
+			result294, index295 = teamHelpers["bestTeam"](value291)
+		end
+		if not result294 then
+			status["team"] = "no heroes"
+			return
+		end
+		local details309: any = choice297["team"] or {}
+		local valid310: any = #details309 == #result294
+		for value311 = 1, #result294, 1 do
+			if details309[value311] ~= result294[value311] then
+				valid310 = false
+			end
+		end
+		local response312: any = select(2, pcall(modules["meta"]["TeamPower"], value291)) or 0
+		local comparison313: any = table["clone"](value291)
+		comparison313["team"] = details309
+		local baseline314: any = score308 == "dmg" and teamHelpers["score"](comparison313, "dmg")
+			or (tonumber(response312) or 0)
+		local G: any = true
+		if candidate293 and (result294 and candidate293[3] == "power") then
+			local value315: any = {
+				["tank"] = 0,
+				["healer"] = 0,
+			}
+			for item316: any, candidate317: any in ipairs(details309) do
+				local result318: any = teamHelpers["class"](candidate317)
+				if value315[result318] then
+					value315[result318] = value315[result318] + 1
+				end
+			end
+			G = value315["tank"] == candidate293[1] and (value315["healer"] == candidate293[2] and #details309 == 4)
+		end
+		if not valid310 and (index295 > baseline314 + 0.5 or not G) then
+			send("SetTeam", result294)
+			status["team"] = (options["teamPot"] and "[max lv] " or "")
+				.. (
+					((candidate293 and not record296) and candidate293[4] or "")
+					.. formatNative(
+						"set team %s • power %d",
+						table["concat"](result294, ", "),
+						math["floor"](tonumber(response312) or 0)
+					)
+				)
+		else
+			status["team"] = formatNative(
+				"best team already (%s%s) • power %d%s",
+				options["teamMode"],
+				options["teamPot"] and ", at max level" or "",
+				math["floor"](tonumber(response312) or 0),
+				record296 or ""
+			)
+		end
+	end)
+	addWorker("gear", 30, function()
+		if not options["gear"] then
+			status["gear"] = "off"
+			return
+		end
+		local value319: any = getData()
+		if not value319 or not modules["meta"] then
+			status["gear"] = "waiting for game data"
+			return
+		end
+		local item320: any = value319["team"] or {}
+		local candidate321: any, result322: any = {}, {}
+		for item323: any, result324: any in ipairs(item320) do
+			for value325: any, item326: any in ipairs(((value319["equip"] or {}))[result324] or {}) do
+				if item326 ~= "" then
+					candidate321[item326] = result324
+				end
+			end
+		end
+		local index327: any = teamHelpers["core"](value319)
+		for value328: any, item329: any in ipairs(item320) do
+			if not table["find"](index327, item329) then
+				index327[#index327 + 1] = item329
+			end
+		end
+		for item330: any, index331: any in ipairs(index327) do
+			for item332 = 1, modules["meta"]["GearSlots"] or 2, 1 do
+				local record333: any = table["clone"](value319)
+				record333["equip"] = table["clone"](value319["equip"] or {})
+				local choice334: any = table["clone"](record333["equip"][index331] or {
+					"",
+					"",
+				})
+				local score335: any = teamHelpers["power"](record333, index331)
+				local details336: any, valid337: any = nil, score335
+				for value338: any in pairs(value319["gear"] or {}) do
+					if
+						value338 ~= choice334[item332]
+						and (
+							(not candidate321[value338] or candidate321[value338] == index331)
+							and value338 ~= choice334[3 - item332]
+						)
+					then
+						local candidate339: any = table["clone"](choice334)
+						candidate339[item332] = value338
+						record333["equip"][index331] = candidate339
+						local result340: any, score341: any =
+							pcall(modules["meta"]["SameNameSlot"], record333, index331, value338)
+						if not (result340 and (score341 and score341 ~= item332)) then
+							local item342: any = teamHelpers["power"](record333, index331)
+							if item342 > valid337 + 0.5 then
+								details336, valid337 = value338, item342
+							end
+						end
+					end
+				end
+				if details336 then
+					local record343: any, selected344: any = invoke("Gear", "equip", index331, item332, details336)
+					result322[#result322 + 1] = formatNative(
+						"%s slot %d -> %s (+%d) %s",
+						index331,
+						item332,
+						tostring(details336),
+						math["floor"](valid337 - score335),
+						resultText(record343, selected344)
+					)
+					if choice334[item332] ~= "" then
+						candidate321[choice334[item332]] = nil
+					end
+					candidate321[details336] = index331
+					runtime.Wait(0.5)
+					value319 = getData() or value319
+				end
+			end
+		end
+		status["gear"] = #result322 > 0 and table["concat"](result322, "\n") or "team gear is already best"
+	end)
+	addWorker("pet", 20, function()
+		if not (options["bestPet"] or options["fusePet"] or options["petSell"]) then
+			status["pet"] = "off"
+			return
+		end
+		local value345: any = getData()
+		if not value345 or not modules["pets"] or type(value345["petBag"]) ~= "table" then
+			status["pet"] = "waiting for game data"
+			return
+		end
+		local item346: any = {}
+		if options["fusePet"] then
+			local candidate347: any = {}
+			local function result348(value349: any)
+				return ((value349["sh"] == nil and 0 or 1000) + (value349["st"] or 0) * 10)
+					+ (tonumber(select(2, pcall(modules["pets"]["Quality"], value349["k"], value349["s"]))) or 0)
+			end
+			for item350: any, index351: any in pairs(value345["petBag"]) do
+				if
+					(index351["st"] or 0) < (modules["pets"]["MaxStars"] or 5)
+					and (
+						not candidate347[index351["k"]]
+						or callNative(result348, index351)
+							> callNative(result348, value345["petBag"][candidate347[index351["k"]]])
+					)
+				then
+					candidate347[index351["k"]] = item350
+				end
+			end
+			local index352: any = {}
+			for value353: any, item354: any in pairs(candidate347) do
+				index352[#index352 + 1] = item354
+			end
+			local function record355(item356: any)
+				local candidate357: any, result358: any =
+					pcall(modules["pets"]["Def"], value345["petBag"][item356]["k"])
+				return candidate357 and (result358 and tonumber(result358["rarity"])) or 0
+			end
+			table["sort"](index352, function(value359: any, other360: any)
+				return callNative(record355, value359) > callNative(record355, other360)
+			end)
+			for candidate361: any, result362: any in ipairs(index352) do
+				local index363: any, record364: any = pcall(modules["pets"]["Fodder"], value345, result362)
+				local choice365: any = index363 and (record364 and value345["petBag"][record364])
+				if choice365 and choice365["sh"] == nil and not choice365.lk and not choice365.locked then
+					local candidate366: any, index367: any = invoke("Pet", "fuse", result362, record364)
+					if type(candidate366) == "table" and candidate366["ok"] == true then
+						value345["petBag"][result362]["st"] = candidate366["stars"]
+							or value345["petBag"][result362]["st"]
+						value345["petBag"][record364] = nil
+					end
+					item346[#item346 + 1] = formatNative(
+						"fuse %s -> %s",
+						tostring(value345["petBag"][result362] and value345["petBag"][result362]["k"]),
+						type(candidate366) == "table" and ("stars " .. tostring(candidate366["stars"]))
+							or resultText(candidate366, index367)
+					)
+					break
+				end
+			end
+		end
+		if options["bestPet"] and modules["meta"] then
+			local candidate368: any = table["clone"](value345)
+			local result369: any = value345["petId"] or ""
+			local index370: any, record371: any =
+				result369, select(2, pcall(modules["meta"]["TeamPower"], value345)) or 0
+			local choice372: any = record371
+			for value373: any in pairs(value345["petBag"]) do
+				candidate368["petId"] = value373
+				local item374: any, result375: any = pcall(modules["meta"]["TeamPower"], candidate368)
+				if item374 and result375 > record371 + 0.5 then
+					index370, record371 = value373, result375
+				end
+			end
+			if index370 ~= result369 then
+				local candidate376: any, result377: any = invoke("Pet", "equip", index370)
+				if type(candidate376) == "table" and candidate376["ok"] == true then
+					value345["petId"] = index370
+				end
+				item346[#item346 + 1] = formatNative(
+					"equip pet %s (power %d -> %d) %s",
+					tostring(value345["petBag"][index370] and value345["petBag"][index370]["k"]),
+					math["floor"](choice372),
+					math["floor"](record371),
+					candidate376 and "ok" or resultText(candidate376, result377)
+				)
+			else
+				item346[#item346 + 1] = "best pet already equipped"
+			end
+		end
+		if options["petSell"] and controllerState["psell"] then
+			item346[#item346 + 1] = controllerState["psell"]
+		end
+		status["pet"] = table["concat"](item346, "\n")
+	end)
+	local gearGrades: any = {
+		"X",
+		"S",
+		"A",
+		"B",
+		"C",
+		"D",
+	}
+	local gearRarities: any = {
+		"Common",
+		"Rare",
+		"Epic",
+		"Legendary",
+		"Mythic",
+		"Limited",
+		"Secret",
+		"Divine",
+	}
+	modules["equip"] = loadModule("Shared.Equip")
+	addWorker("gsell", 15, function()
+		if not options["gearSell"] then
+			status["gsell"] = "off"
+			return
+		end
+		local value378: any = getData()
+		if not value378 or not modules["equip"] or not modules["meta"] then
+			status["gsell"] = "waiting for game data"
+			return
+		end
+		local item379: any = options["gearKeep"] == "Any" and 99
+			or (table["find"](gearGrades, options["gearKeep"]) or 4)
+		local candidate380: any = options["gearKeepR"] == "Any" and 99
+			or (table["find"](gearRarities, options["gearKeepR"]) or 3)
+		local result381: any = {}
+		if options["gearPerType"] > 0 then
+			local item382: any = {}
+			for value383: any, candidate384: any in pairs(value378["gear"] or {}) do
+				local result385: any, index386: any = pcall(modules["equip"]["Grade"], candidate384)
+				local record387: any = tostring(candidate384["t"])
+				item382[record387] = item382[record387] or {}
+				table["insert"](item382[record387], {
+					["id"] = value383,
+					["r"] = tonumber(candidate384["r"]) or 0,
+					["g"] = (result385 and (index386 and table["find"](gearGrades, index386["id"]))) or 9,
+				})
+			end
+			for value388: any, item389: any in pairs(item382) do
+				table["sort"](item389, function(value390: any, item391: any)
+					if value390["r"] ~= item391["r"] then
+						return value390["r"] > item391["r"]
+					end
+					return value390["g"] < item391["g"]
+				end)
+				for value392 = 1, math["min"](options["gearPerType"], #item389), 1 do
+					result381[item389[value392]["id"]] = true
+				end
+			end
+		end
+		local index393: any = {}
+		for record394: any, choice395: any in pairs(value378["gear"] or {}) do
+			local score396: any, details397: any = pcall(modules["meta"]["Wearer"], value378, record394)
+			local valid398: any, selected399: any = pcall(modules["equip"]["Grade"], choice395)
+			local total400: any = valid398 and (selected399 and table["find"](gearGrades, selected399["id"]))
+			local metadata401: any = tonumber(choice395["r"])
+				or (function()
+					local value402: any, item403: any = pcall(modules["equip"]["Def"], choice395["t"])
+					return value402 and (item403 and tonumber(item403["r"]))
+				end)()
+			local response404: any = total400 and total400 > item379
+			local comparison405: any = metadata401 and metadata401 < candidate380
+			if
+				not choice395.lk
+				and not choice395.locked
+				and not result381[record394]
+				and (not (score396 and details397) and (response404 and comparison405))
+			then
+				index393[#index393 + 1] = record394
+			end
+			if #index393 >= 50 then
+				break
+			end
+		end
+		if #index393 == 0 then
+			status["gsell"] = formatNative(
+				"nothing to sell (keep %s+ rarity or %s+ grade)",
+				options["gearKeepR"],
+				options["gearKeep"]
+			)
+			return
+		end
+		local record406: any, choice407: any = invoke("Gear", "salvagemany", index393)
+		if type(record406) == "table" and record406["ok"] then
+			for item408: any, candidate409: any in ipairs(index393) do
+				value378["gear"][candidate409] = nil
+			end
+		end
+		local score410: any = type(record406) == "table" and record406["extra"]
+		status["gsell"] = score410
+				and formatNative(
+					"sold %d: +%s gems +%s ore",
+					tonumber(score410["n"]) or #index393,
+					tostring(score410["gems"] or 0),
+					tostring(score410["ore"] or 0)
+				)
+			or formatNative("sell %d -> %s", #index393, resultText(record406, choice407))
+	end)
+	addWorker("up", 2, function()
+		if not (options["level"] or options["dupe"] or options["awaken"] or options["medal"]) then
+			status["up"] = "off"
+			return
+		end
+		local value411: any = getData()
+		if not value411 or not modules["defs"] then
+			status["up"] = "waiting for game data"
+			return
+		end
+		local item412: any = value411["team"] or {}
+		local candidate413: any = {}
+		for value414: any, item415: any in ipairs(item412) do
+			candidate413[item415] = true
+		end
+		local result416: any = {}
+		local function index417()
+			if not (options["level"] and modules["balance"]) then
+				return
+			end
+			local candidate418: any = {}
+			if options["bestTeam"] and options["teamMode"] == "Level Farm" then
+				for value419: any, item420: any in ipairs(controllerState["farming"] or {}) do
+					candidate418[#candidate418 + 1] = item420
+				end
+			end
+			for value421: any, item422: any in ipairs(item412) do
+				if not table["find"](candidate418, item422) then
+					candidate418[#candidate418 + 1] = item422
+				end
+			end
+			for item423: any, candidate424: any in ipairs(candidate418) do
+				local index425: any =
+					modules["balance"]["LevelCap"](value411["evo"] and value411["evo"][candidate424] == true)
+				if modules["defs"]["LevelOf"](value411, candidate424) < index425 then
+					for item426: any, index427: any in ipairs({
+						"l",
+						"m",
+						"s",
+					}) do
+						local record428: any = tonumber(((value411["scrolls"] or {}))[index427]) or 0
+						if record428 > 0 then
+							local item429: any = record428 >= 10 and 10 or 1
+							local choice430: any, score431: any =
+								invoke("Level", "scroll", candidate424, index427, item429)
+							if type(choice430) == "table" and choice430["ok"] then
+								value411["lv"] = value411["lv"] or {}
+								value411["cxp"] = value411["cxp"] or {}
+								value411["lv"][candidate424] = choice430["lv"] or value411["lv"][candidate424]
+								value411["cxp"][candidate424] = (choice430["cxp"] or 0) > 0 and choice430["cxp"] or nil
+								value411["scrolls"] = choice430["scrolls"] or value411["scrolls"]
+							end
+							result416[#result416 + 1] = formatNative(
+								"level %s with %d x %s scroll -> %s",
+								candidate424,
+								item429,
+								index427,
+								resultText(choice430, score431)
+							)
+							return
+						end
+					end
+				end
+			end
+		end
+		local function record432()
+			if not options["dupe"] then
+				return
+			end
+			for item433: any, candidate434: any in pairs(value411["dupes"] or {}) do
+				if
+					(tonumber(candidate434) or 0) > 0
+					and (
+						((value411["owned"] or {}))[item433]
+						and not (
+							options["_dupeSkip"]
+							and (options["_dupeSkip"][item433] and os["clock"]() - options["_dupeSkip"][item433] < 60)
+						)
+					)
+				then
+					local candidate435: any, index436: any = invoke("Level", "dupe", item433)
+					if type(candidate435) == "table" and candidate435["ok"] then
+						value411["owned"][item433] = candidate435["stars"] or value411["owned"][item433]
+						value411["dupes"][item433] = (candidate435["left"] or 0) > 0 and candidate435["left"] or nil
+					else
+						options["_dupeSkip"] = options["_dupeSkip"] or {}
+						options["_dupeSkip"][item433] = os["clock"]()
+					end
+					result416[#result416 + 1] =
+						formatNative("star up %s -> %s", item433, resultText(candidate435, index436))
+					return
+				end
+			end
+		end
+		local function choice437()
+			controllerState["medalBoss"] = nil
+			if not options["medal"] then
+				return
+			end
+			local candidate438: any = table["clone"](item412)
+			if options["teamMode"] == "Level Farm" then
+				for value439: any, item440: any in ipairs(controllerState["farming"] or {}) do
+					if not table["find"](candidate438, item440) then
+						table["insert"](candidate438, 1, item440)
+					end
+				end
+			end
+			for value441: any in pairs(value411["owned"] or {}) do
+				if not table["find"](candidate438, value441) then
+					candidate438[#candidate438 + 1] = value441
+				end
+			end
+			for item442: any, candidate443: any in ipairs(candidate438) do
+				local index444: any = modules["defs"]["AwakenReq"](candidate443)
+				local record445: any = value411["evo"] and value411["evo"][candidate443] == true
+				local choice446: any = modules["defs"]["LevelOf"](value411, candidate443)
+				if
+					index444["medal"]
+					and (
+						not record445
+						and (
+							choice446 >= index444["level"]
+							and (((value411["medals"] or {}))[candidate443] or 0) < index444["medal"]
+						)
+					)
+				then
+					local item447: any, index448: any = pcall(modules["defs"]["MedalCraftCost"], candidate443)
+					if item447 and index448 then
+						if (tonumber(value411["ore"]) or 0) - index448 >= options["keepOre"] then
+							local item449: any, record450: any = invoke("Evolve", candidate443, "craftmedal")
+							if type(item449) == "table" and item449["ok"] then
+								value411["medals"] = value411["medals"] or {}
+								value411["medals"][candidate443] = (value411["medals"][candidate443] or 0) + 1
+								value411["ore"] = (tonumber(value411["ore"]) or 0) - index448
+							end
+							result416[#result416 + 1] = formatNative(
+								"craft medal %s (%d ore) -> %s",
+								candidate443,
+								index448,
+								resultText(item449, record450)
+							)
+							return
+						end
+					elseif modules["raid"] then
+						local value451: any, item452: any = pcall(modules["raid"]["MedalBoss"], candidate443)
+						if value451 and item452 then
+							controllerState["medalBoss"] = item452
+							controllerState["medalFor"] = candidate443
+							return
+						end
+					end
+				end
+			end
+		end
+		local function score453()
+			if not options["awaken"] then
+				return
+			end
+			local index454: any = table["clone"](item412)
+			for value455: any in pairs(value411["owned"] or {}) do
+				if not candidate413[value455] then
+					index454[#index454 + 1] = value455
+				end
+			end
+			for item456: any, candidate457: any in ipairs(index454) do
+				local index458: any, record459: any = pcall(modules["defs"]["CanAwaken"], value411, candidate457)
+				if index458 and record459 then
+					local item460: any = modules["defs"]["AwakenReq"](candidate457)
+					local index461: any = tonumber(value411["gems"]) or 0
+					if not item460["gems"] or index461 >= item460["gems"] then
+						local index462: any, record463: any = invoke("Evolve", candidate457)
+						if type(index462) == "table" and index462["ok"] then
+							value411["evo"] = value411["evo"] or {}
+							value411["evo"][candidate457] = true
+							if item460["gems"] then
+								value411["gems"] = (tonumber(value411["gems"]) or 0) - item460["gems"]
+							end
+						end
+						result416[#result416 + 1] = formatNative(
+							"awaken %s (%s) -> %s",
+							candidate457,
+							item460["gems"] and (item460["gems"] .. " gems") or "medal",
+							resultText(index462, record463)
+						)
+						return
+					end
+				end
+			end
+		end
+		callNative(index417)
+		callNative(record432)
+		callNative(choice437)
+		callNative(score453)
+		if controllerState["medalBoss"] then
+			result416[#result416 + 1] = formatNative(
+				"medal for %s drops from raid %s (Auto Raid goes there)",
+				tostring(controllerState["medalFor"]),
+				tostring(controllerState["medalBoss"])
+			)
+		end
+		if #result416 > 0 then
+			status["up"] = table["concat"](result416, "\n")
+			return
+		end
+		status["up"] = "nothing to upgrade now • scrolls "
+			.. formatNative(
+				"l%d m%d s%d",
+				tonumber(((value411["scrolls"] or {}))["l"]) or 0,
+				tonumber(((value411["scrolls"] or {}))["m"]) or 0,
+				tonumber(((value411["scrolls"] or {}))["s"]) or 0
+			)
+	end)
+	addWorker("kitchen", 10, function()
+		if not options["kitchen"] then
+			status["kitchen"] = "off"
+			return
+		end
+		local value464: any = getData()
+		if not value464 or not modules["ramen"] then
+			status["kitchen"] = "waiting for game data"
+			return
+		end
+		local item465: any = modules["ramen"]["Meals"]
+		for candidate466 = #item465, 1, -1 do
+			local result467: any = item465[candidate466]["id"]
+			if modules["ramen"]["MaxCook"](value464, result467) > 0 then
+				invoke("Ramen", "cook", result467, 1)
+				runtime.Wait(0.5)
+				value464 = getData() or value464
+				break
+			end
+		end
+		local candidate468: any, result469: any = modules["ramen"]["Meal"](value464)
+		local index470: any = 0
+		for value471: any, item472: any in ipairs(item465) do
+			if candidate468 and item472["id"] == candidate468["id"] then
+				index470 = value471
+			end
+		end
+		local record473: any
+		for candidate474 = #item465, 1, -1 do
+			if modules["ramen"]["Food"](value464, item465[candidate474]["id"]) > 0 then
+				record473 = candidate474
+				break
+			end
+		end
+		local choice475: any = formatNative(
+			"buff %s (%dm left)",
+			candidate468 and candidate468["name"] or "none",
+			math["floor"]((result469 or 0) / 60)
+		)
+		if record473 and (record473 > index470 or (record473 == index470 and (result469 or 0) < 14400)) then
+			local value476: any, candidate477: any = invoke("Ramen", "eat", item465[record473]["id"], true)
+			choice475 = formatNative(
+				"eat %s -> %s • ",
+				item465[record473]["name"],
+				resultText(value476, candidate477)
+			) .. choice475
+		end
+		status["kitchen"] = choice475
+	end)
+	local crestRarities: any = {
+		"Common",
+		"Epic",
+		"Legendary",
+		"Mythic",
+		"Secret",
+	}
+	addWorker("crest", 1.5, function()
+		if not options["crest"] then
+			status["crest"] = "off"
+			return
+		end
+		local value478: any = getData()
+		if not value478 or not modules["crests"] then
+			status["crest"] = "waiting for game data"
+			return
+		end
+		local function item479(value480: any)
+			local item481: any = value480 and modules["crests"]["Defs"][value480]
+			return item481 and tonumber(item481["r"]) or 0
+		end
+		local candidate482: any = value478["crestPending"]
+		if type(candidate482) == "table" and candidate482["k"] then
+			local result483: any = callNative(item479, modules["crests"]["Of"](value478, candidate482["k"]))
+			local index484: any = callNative(item479, candidate482["c"])
+			local record485: any = index484 > result483 and "replace" or "keep"
+			local choice486: any, score487: any = invoke("Crest", record485)
+			if type(choice486) == "table" and choice486["ok"] then
+				value478["crestPending"] = nil
+				if record485 == "replace" then
+					value478["crests"] = value478["crests"] or {}
+					value478["crests"][candidate482["k"]] = candidate482["c"]
+				end
+			end
+			status["crest"] = formatNative(
+				"%s: new %s vs old %s -> %s %s",
+				candidate482["k"],
+				crestRarities[index484] or "?",
+				crestRarities[result483] or "?",
+				record485,
+				resultText(choice486, score487)
+			)
+			return
+		end
+		local result488: any = table["find"](crestRarities, options["crestMin"]) or 3
+		local index489: any = tonumber(value478["crestTokens"]) or 0
+		if index489 < (modules["crests"]["RollCost"] or 1) then
+			status["crest"] = "no crest tokens"
+			return
+		end
+		for candidate490: any, record491: any in ipairs(teamHelpers["core"](value478)) do
+			local choice492: any = callNative(item479, modules["crests"]["Of"](value478, record491))
+			if choice492 < result488 then
+				local candidate493: any = math["max"](2, choice492 + 1)
+				local result494: any = (
+					modules["defs"]["Chars"][record491] and modules["defs"]["Chars"][record491]["name"]
+				) or record491
+				local score495: any, details496: any, valid497: any, metadata498: any = 0, nil, nil, nil
+				while options["crest"] and score495 < 60 do
+					valid497, metadata498 = invoke("Crest", "auto", {
+						record491,
+						candidate493,
+					})
+					details496 = type(valid497) == "table" and (valid497["ok"] and valid497["res"])
+					if type(details496) ~= "table" then
+						break
+					end
+					score495 = score495 + 1
+					index489 = index489 - (modules["crests"]["RollCost"] or 1)
+					value478["crestTokens"] = index489
+					status["crest"] = formatNative(
+						"%s: roll until %s+ • roll %d • tokens %d",
+						result494,
+						crestRarities[candidate493],
+						score495,
+						index489
+					)
+					if details496["hit"] or details496["out"] then
+						break
+					end
+					runtime.Wait(0.2)
+				end
+				if type(details496) == "table" and (details496["hit"] and details496["crest"]) then
+					if details496["pending"] then
+						value478["crestPending"] = {
+							["k"] = record491,
+							["c"] = details496["crest"],
+						}
+					else
+						value478["crests"] = value478["crests"] or {}
+						value478["crests"][record491] = details496["crest"]
+					end
+					status["crest"] = formatNative(
+						"%s: got %s crest after %d rolls",
+						result494,
+						crestRarities[callNative(item479, details496["crest"])] or "?",
+						score495
+					)
+				elseif type(details496) ~= "table" then
+					status["crest"] = formatNative("%s: auto roll -> %s", result494, resultText(valid497, metadata498))
+				end
+				return
+			end
+		end
+		status["crest"] = formatNative("team crests all %s+ • tokens %d", options["crestMin"], index489)
+	end)
+	modules["tavern"] = loadModule("Shared.Tavern")
+	function controllerState.party(value499: any, item500: any, candidate501: any)
+		local result502: any = {}
+		for value503: any, item504: any in ipairs(value499["team"] or {}) do
+			result502[item504] = true
+		end
+		if options["bestTeam"] then
+			local item505: any = options["teamPot"] and teamHelpers["pot"](value499) or value499
+			local candidate506: any = {}
+			for value507: any in pairs(value499["owned"] or {}) do
+				candidate506[#candidate506 + 1] = {
+					["k"] = value507,
+					["p"] = teamHelpers["power"](item505, value507),
+				}
+			end
+			table["sort"](candidate506, function(value508: any, item509: any)
+				return value508["p"] > item509["p"]
+			end)
+			for value510 = 1, math["min"](8, #candidate506), 1 do
+				result502[candidate506[value510]["k"]] = true
+			end
+		end
+		local index511: any = {}
+		for item512: any in pairs(value499["owned"] or {}) do
+			if
+				not result502[item512]
+				and (
+					not modules["tavern"]["IsAway"](value499, item512, candidate501)
+					and modules["defs"]["Chars"][item512]
+				)
+			then
+				index511[#index511 + 1] = item512
+			end
+		end
+		table["sort"](index511, function(item513: any, candidate514: any)
+			return (tonumber(value499["owned"][item513]) or 0) > (tonumber(value499["owned"][candidate514]) or 0)
+		end)
+		local record515: any, choice516: any = {}, {}
+		for value517: any, candidate518: any in ipairs(item500["reqs"] or {}) do
+			local result519: any = 0
+			for value520: any, item521: any in ipairs(record515) do
+				if modules["tavern"]["Fits"](candidate518, item521) then
+					result519 = result519 + 1
+				end
+			end
+			for value522: any, index523: any in ipairs(index511) do
+				if result519 >= candidate518["n"] or #record515 >= item500["size"] then
+					break
+				end
+				if not choice516[index523] and modules["tavern"]["Fits"](candidate518, index523) then
+					record515[#record515 + 1] = index523
+					choice516[index523] = true
+					result519 = result519 + 1
+				end
+			end
+		end
+		for value524: any, candidate525: any in ipairs(index511) do
+			if #record515 >= item500["size"] then
+				break
+			end
+			if not choice516[candidate525] then
+				record515[#record515 + 1] = candidate525
+				choice516[candidate525] = true
+			end
+		end
+		local score526: any = modules["tavern"]["Met"](value499, item500, record515)
+		if score526["full"] and score526["all"] then
+			return record515
+		end
+		return nil
+	end
+	addWorker("tavern", 20, function()
+		if not options["tavern"] then
+			status["tavern"] = "off"
+			return
+		end
+		local value527: any = getData()
+		if not value527 or not modules["tavern"] or not modules["defs"] then
+			status["tavern"] = "waiting for game data"
+			return
+		end
+		local item528: any = modules["tavern"]
+		local candidate529: any = item528["Now"]()
+		local result530: any = {}
+		for value531: any, item532: any in ipairs(item528["Runs"](value527, candidate529)) do
+			if item532["left"] <= 0 then
+				local value533: any, candidate534: any = invoke("Tavern", "collect", item532["slot"])
+				result530[#result530 + 1] =
+					formatNative("collect %s -> %s", item532["slot"], resultText(value533, candidate534))
+				runtime.Wait(1)
+			end
+		end
+		value527 = getData() or value527
+		local index535: any, record536: any, score537: any = item528["Today"](value527, candidate529)
+		local details538: any = 0
+		for candidate539: any, result540: any in ipairs(item528["Runs"](value527, candidate529)) do
+			if result540["i"] <= item528["SlotCount"](value527) then
+				details538 = details538 + 1
+			end
+		end
+		local valid541: any = item528["SlotCount"](value527) - details538
+		local response542: any = item528["Board"](LocalPlayer["UserId"], index535, record536)
+		local comparison543: any, baseline544: any = 0, 0
+		for item545 = 1, item528["Count"](value527), 1 do
+			if valid541 <= 0 then
+				break
+			end
+			local index546: any = response542[item545]
+			if index546 and not score537[tostring(item545)] then
+				local record547: any = controllerState["party"](value527, index546, candidate529)
+				if record547 then
+					local candidate548: any, choice549: any = invoke("Tavern", "send", index546["idx"], record547)
+					result530[#result530 + 1] = formatNative(
+						"send #%d (%dh) -> %s",
+						item545,
+						index546["hours"] or 0,
+						resultText(candidate548, choice549)
+					)
+					if type(candidate548) == "table" and candidate548["ok"] then
+						valid541 = valid541 - 1
+						comparison543 = comparison543 + 1
+					end
+					runtime.Wait(1)
+					value527 = getData() or value527
+				else
+					baseline544 = baseline544 + 1
+				end
+			end
+		end
+		local S: any = math["huge"]
+		for value550: any, item551: any in ipairs(item528["Runs"](getData() or value527, item528["Now"]())) do
+			if item551["left"] > 0 then
+				S = math["min"](S, item551["left"])
+			end
+		end
+		result530[#result530 + 1] = formatNative(
+			"slots free %d • next back %s%s",
+			math["max"](valid541, 0),
+			S == math["huge"] and "-" or item528["TimeText"](S),
+			baseline544 > 0 and formatNative(" • %d quest(s) need heroes you don't have free", baseline544) or ""
+		)
+		status["tavern"] = table["concat"](result530, "\n")
+	end)
+	addWorker("guild", 60, function()
+		if not options["guild"] then
+			status["guild"] = "off"
+			return
+		end
+		local value552: any, item553: any = invoke("Guild", "view")
+		if type(value552) ~= "table" or not value552["ok"] then
+			status["guild"] = "view -> " .. resultText(value552, item553)
+			return
+		end
+		local candidate554: any = value552["guild"]
+		if type(candidate554) ~= "table" then
+			status["guild"] = "not in a guild"
+			return
+		end
+		local result555: any = {}
+		local function index556(value557: any, ...)
+			local item558: any, candidate559: any = invoke("Guild", ...)
+			result555[#result555 + 1] = value557 .. (" -> " .. resultText(item558, candidate559))
+			runtime.Wait(0.7)
+		end
+		if not value552["checked"] then
+			callNative(index556, "check in", "checkin")
+		end
+		for value560: any, item561: any in
+			ipairs(type(candidate554["quests"]) == "table" and candidate554["quests"]["list"] or {})
+		do
+			if
+				not item561["got"]
+				and (tonumber(item561["have"]) or 0) >= (tonumber(item561["goal"]) or math["huge"])
+			then
+				callNative(index556, "quest " .. tostring(item561["id"]), "quest", item561["id"])
+			end
+		end
+		for value562: any, item563: any in ipairs(candidate554["milestones"] or {}) do
+			if
+				not item563["got"]
+				and (tonumber(item563["have"]) or 0) >= (tonumber(item563["goal"]) or math["huge"])
+			then
+				callNative(index556, "milestone " .. tostring(item563["id"]), "milestone", item563["id"])
+			end
+		end
+		if type(candidate554["chest"]) == "table" and candidate554["chest"]["claim"] then
+			callNative(index556, "chest", "claim")
+		end
+		if type(candidate554["boss"]) == "table" and candidate554["boss"]["claim"] then
+			callNative(index556, "boss reward", "bossclaim")
+		end
+		if #result555 == 0 then
+			result555[1] = "nothing to claim"
+		end
+		status["guild"] = table["concat"](result555, "\n") .. (" @" .. os["date"]("%H:%M"))
+	end)
+	addWorker("codes", 10, function()
+		runtime.Integrations:RedeemCodes()
+		status.codes = runtime.Integrations.CodeMessage
+	end)
+	controllerState["PET_R"] = {
+		"Rare",
+		"Epic",
+		"Legendary",
+		"Mythic",
+		"Secret",
+		"Divine",
+	}
+	addWorker("psell", 20, function()
+		if not options["petSell"] then
+			return
+		end
+		local value568: any = getData()
+		if not value568 or not modules["pets"] or type(value568["petBag"]) ~= "table" then
+			return
+		end
+		local item569: any = tonumber(select(2, pcall(modules["pets"]["Room"], value568))) or 99
+		if item569 > 5 then
+			controllerState["psell"] = formatNative("pet sell: room %d, waiting until <= 5", item569)
+			return
+		end
+		local candidate570: any = table["find"](controllerState["PET_R"], options["petKeepR"]) or 3
+		local result571: any = {}
+		local function index572(value573: any)
+			return (value573["st"] or 0) * 10
+				+ (tonumber(select(2, pcall(modules["pets"]["Quality"], value573["k"], value573["s"]))) or 0)
+		end
+		for item574: any, candidate575: any in pairs(value568["petBag"]) do
+			if
+				not result571[candidate575["k"]]
+				or callNative(index572, candidate575)
+					> callNative(index572, value568["petBag"][result571[candidate575["k"]]])
+			then
+				result571[candidate575["k"]] = item574
+			end
+		end
+		local record576: any = {}
+		for value577: any, item578: any in pairs(result571) do
+			record576[item578] = true
+		end
+		local choice579: any = {}
+		for item580: any, result581: any in pairs(value568["petBag"]) do
+			local index582: any, score583: any = pcall(modules["pets"]["Def"], result581["k"])
+			local details584: any = index582 and (score583 and tonumber(score583["rarity"])) or 99
+			if
+				item580 ~= value568["petId"]
+				and not result581.lk
+				and not result581.locked
+				and (result581["sh"] == nil and (not record576[item580] and details584 < candidate570))
+			then
+				choice579[#choice579 + 1] = item580
+			end
+		end
+		if #choice579 == 0 then
+			controllerState["psell"] = "pet sell: nothing below " .. options["petKeepR"]
+			return
+		end
+		local score585: any, details586: any = invoke("Pet", "sellmany", choice579)
+		if type(score585) == "table" and score585["sold"] then
+			for item587: any, candidate588: any in ipairs(choice579) do
+				value568["petBag"][candidate588] = nil
+			end
+		end
+		controllerState["psell"] = type(score585) == "table"
+				and (score585["sold"] and formatNative(
+					"pet sell: sold %s +%s gems",
+					tostring(score585["sold"]),
+					tostring(score585["gems"] or 0)
+				))
+			or ("pet sell -> " .. resultText(score585, details586))
+	end)
+	addWorker("gup", 2, function()
+		if not (options["gearUp"] or options["gearBreak"]) then
+			status["gup"] = "off"
+			return
+		end
+		local value589: any = getData()
+		if not value589 or not modules["meta"] or type(value589["gear"]) ~= "table" then
+			status["gup"] = "waiting for game data"
+			return
+		end
+		local item590: any = modules["meta"]["GearMaxLevel"] or 5
+		if options["gearBreak"] then
+			controllerState["lbDbg"] = {}
+			for candidate591: any, result592: any in ipairs(teamHelpers["core"](value589)) do
+				for candidate593: any, result594: any in ipairs(((value589["equip"] or {}))[result592] or {}) do
+					local index595: any = result594 ~= "" and value589["gear"][result594]
+					local record596: any = index595 and tonumber(index595["l"]) or 0
+					local choice597: any = (
+						index595 and (record596 >= item590 and record596 < (modules["meta"]["GearBreakMax"] or 10))
+					)
+							and 1
+						or nil
+					if choice597 then
+						local item598: any = {}
+						for value599: any, candidate600: any in pairs(value589["equip"] or {}) do
+							for value601: any, candidate602: any in ipairs(candidate600) do
+								item598[candidate602] = true
+							end
+						end
+						local candidate603: any = type(value589["smithPending"]) == "table"
+								and value589["smithPending"]["id"]
+							or nil
+						local score604: any = {}
+						for value605: any, record606: any in pairs(value589["gear"]) do
+							if
+								value605 ~= result594
+								and (
+									value605 ~= candidate603
+									and (
+										not item598[value605]
+										and (
+											type(record606) == "table"
+											and not record606.lk
+											and not record606.locked
+											and (
+												record606["t"] == index595["t"]
+												and (tonumber(record606["l"]) or 0) == 0
+											)
+										)
+									)
+								)
+							then
+								local item607: any, candidate608: any = pcall(modules["equip"]["Quality"], record606)
+								score604[#score604 + 1] = {
+									["id"] = value605,
+									["q"] = item607 and tonumber(candidate608) or 0,
+								}
+							end
+						end
+						table["sort"](score604, function(value609: any, item610: any)
+							return value609["q"] < item610["q"]
+						end)
+						if #score604 == 0 then
+							local candidate611: any, choice612: any, score613: any = 0, 0, 0
+							for value614: any, record615: any in pairs(value589["gear"]) do
+								if
+									value614 ~= result594
+									and (type(record615) == "table" and record615["t"] == index595["t"])
+								then
+									candidate611 = candidate611 + 1
+									if item598[value614] then
+										choice612 = choice612 + 1
+									elseif (tonumber(record615["l"]) or 0) ~= 0 then
+										score613 = score613 + 1
+									end
+								end
+							end
+							controllerState["lbDbg"] = controllerState["lbDbg"] or {}
+							controllerState["lbDbg"][#controllerState["lbDbg"] + 1] = formatNative(
+								"%s +%d: same %d worn %d upgraded %d",
+								tostring(modules["meta"]["GearName"](index595)),
+								record596,
+								candidate611,
+								choice612,
+								score613
+							)
+						end
+						local details616: any = {}
+						for value617 = 1, math["min"](choice597, #score604), 1 do
+							details616[value617] = score604[value617]["id"]
+						end
+						local valid618: any, selected619: any = pcall(modules["meta"]["BreakCost"], index595)
+						selected619 = valid618 and tonumber(selected619) or 0
+						if
+							#details616 >= choice597
+							and (tonumber(value589["gems"]) or 0) >= (tonumber(selected619) or 0)
+						then
+							local item620: any, candidate621: any = invoke("Gear", "limit", result594, details616)
+							if type(item620) == "table" and item620["ok"] then
+								index595["l"] = (type(item620["extra"]) == "table" and tonumber(item620["extra"]["l"]))
+									or (tonumber(index595["l"]) or 0) + 1
+								for item622: any, candidate623: any in ipairs(details616) do
+									value589["gear"][candidate623] = nil
+								end
+								status["gup"] = formatNative(
+									"limit break %s -> +%d",
+									tostring(modules["meta"]["GearName"](index595)),
+									index595["l"]
+								)
+							else
+								status["gup"] = "limit break -> " .. resultText(item620, candidate621)
+								runtime.Wait(10)
+							end
+							return
+						end
+					end
+				end
+			end
+		end
+		if not options["gearUp"] then
+			status["gup"] = "limit break: no worn +5 gear with a +0 copy\n"
+				.. table["concat"](controllerState["lbDbg"] or {}, "\n")
+			return
+		end
+		local candidate624: any, result625: any, index626: any = nil, math["huge"], 0
+		for record627: any, choice628: any in ipairs(teamHelpers["core"](value589)) do
+			for record629: any, choice630: any in ipairs(((value589["equip"] or {}))[choice628] or {}) do
+				local score631: any = choice630 ~= "" and value589["gear"][choice630]
+				if score631 then
+					index626 = index626 + 1
+					if (tonumber(score631["l"]) or 0) < item590 then
+						local value632: any = modules["meta"]["UpgradeCost"](score631)
+						if value632 < result625 then
+							candidate624, result625 = choice630, value632
+						end
+					end
+				end
+			end
+		end
+		if not candidate624 then
+			status["gup"] = formatNative(
+				"all %d worn gear at +%d+%s",
+				index626,
+				item590,
+				options["gearBreak"]
+						and (" • no +0 copy to limit break\n" .. table["concat"](
+							controllerState["lbDbg"] or {},
+							"\n"
+						))
+					or ""
+			)
+			return
+		end
+		local record633: any = tonumber(value589["gems"]) or 0
+		if record633 < result625 then
+			status["gup"] = formatNative("next upgrade %d gems • have %d", result625, math["floor"](record633))
+			return
+		end
+		local choice634: any = value589["gear"][candidate624]
+		local score635: any, details636: any = invoke("Gear", "upgrade", candidate624)
+		if type(score635) == "table" and score635["ok"] then
+			choice634["l"] = (tonumber(choice634["l"]) or 0) + 1
+			value589["gems"] = record633 - result625
+			status["gup"] = formatNative(
+				"upgraded %s to +%d (-%d gems)",
+				tostring(modules["meta"]["GearName"](choice634)),
+				choice634["l"],
+				result625
+			)
+		else
+			status["gup"] = "upgrade -> " .. resultText(score635, details636)
+			runtime.Wait(10)
+		end
+	end)
+	addWorker("reforge", 0.4, function()
+		if not options["reforge"] then
+			status["reforge"] = "off"
+			return
+		end
+		local value637: any = getData()
+		if not value637 or not modules["equip"] or type(value637["gear"]) ~= "table" then
+			status["reforge"] = "waiting for game data"
+			return
+		end
+		if value637["smithPending"] then
+			status["reforge"] = "a reforge result is waiting (keep / take it in Blacksmith)"
+			return
+		end
+		local item638: any = table["find"](gearGrades, options["reforgeTo"]) or 3
+		local candidate639: any, result640: any
+		for index641: any, record642: any in ipairs(teamHelpers["core"](value637)) do
+			for index643: any, record644: any in ipairs(((value637["equip"] or {}))[record642] or {}) do
+				local choice645: any = record644 ~= "" and value637["gear"][record644]
+				if choice645 and select(2, pcall(modules["equip"]["Is"], choice645)) ~= false then
+					local value646: any, index647: any = pcall(modules["equip"]["Grade"], choice645)
+					local score648: any = value646 and (index647 and table["find"](gearGrades, index647["id"])) or 9
+					if score648 > item638 and (not result640 or score648 > result640) then
+						candidate639, result640 = record644, score648
+					end
+				end
+			end
+		end
+		if not candidate639 then
+			status["reforge"] = formatNative("all worn gear at tier %s or better", options["reforgeTo"])
+			return
+		end
+		local index649: any = value637["gear"][candidate639]
+		local record650: any, choice651: any = pcall(modules["meta"]["ReforgeCostOf"], index649)
+		local score652: any = record650 and (type(choice651) == "table" and tonumber(choice651["ore"])) or 0
+		if (tonumber(value637["ore"]) or 0) - score652 < options["keepOre"] then
+			status["reforge"] = formatNative(
+				"ore %d • reforge costs %d (keep %d)",
+				math["floor"](tonumber(value637["ore"]) or 0),
+				score652,
+				options["keepOre"]
+			)
+			runtime.Wait(5)
+			return
+		end
+		local details653: any, valid654: any = invoke("Gear", "autoreforge", {
+			candidate639,
+			options["reforgeTo"],
+		})
+		local response655: any = type(details653) == "table" and (details653["ok"] and details653["extra"])
+		if not response655 then
+			status["reforge"] = "reforge -> " .. resultText(details653, valid654)
+			runtime.Wait(5)
+			return
+		end
+		controllerState["reforgeN"] = (controllerState["reforgeN"] or 0) + 1
+		value637["ore"] = (tonumber(value637["ore"]) or 0) - (tonumber(response655["ore"]) or score652)
+		if response655["s"] then
+			index649["s"] = response655["s"]
+		end
+		status["reforge"] = formatNative(
+			"%s: roll #%d tier %s%s%s • ore left %d",
+			tostring(modules["meta"]["GearName"](index649)),
+			controllerState["reforgeN"],
+			tostring(response655["grade"] or "?"),
+			response655["better"] and " (better kept)" or "",
+			response655["hit"] and " -> REACHED " .. options["reforgeTo"] or "",
+			math["floor"](tonumber(value637["ore"]) or 0)
+		)
+		if response655["hit"] or response655["out"] then
+			controllerState["reforgeN"] = 0
+		end
+	end)
+	modules["erush"] = loadModule("Shared.ElemRush")
+	modules["elements"] = loadModule("Shared.Elements")
+	function controllerState.elemPlan(value656: any): (any, string?)
+		local item657: any = modules["erush"]
+		if not item657 or not modules["elemUI"] then
+			return nil, "no module"
+		end
+		local candidate658: any
+		for result659: any, index660: any in ipairs(item657["List"] or {}) do
+			local record661: any, choice662: any = pcall(item657["WinsLeft"], value656, index660, value656["day"])
+			if record661 and (tonumber(choice662) or 0) > 0 then
+				local result663: any, record664: any = pcall(modules["elemUI"]["Eligible"], value656, index660)
+				local score665: any = {}
+				for value666: any, candidate667: any in ipairs(result663 and record664 or {}) do
+					if #score665 < (item657["TeamSize"] or 4) and not teamHelpers["away"](candidate667["key"]) then
+						score665[#score665 + 1] = candidate667["key"]
+					end
+				end
+				local details668: any = table["clone"](value656)
+				details668["team"] = score665
+				local valid669: any = #score665 > 0
+						and (tonumber(select(2, pcall(modules["meta"]["TeamPower"], details668))) or 0)
+					or 0
+				local total670: any = ((tonumber(item657["Rec"]) or 0) * options["elemPct"]) / 100
+				local metadata671: any = (
+					modules["defs"]["Bosses"]
+					and (modules["defs"]["Bosses"][index660] and modules["defs"]["Bosses"][index660]["name"])
+				) or index660
+				if #score665 > 0 and valid669 >= total670 then
+					return {
+						["boss"] = index660,
+						["team"] = score665,
+						["power"] = valid669,
+						["name"] = metadata671,
+						["left"] = choice662,
+					}
+				end
+				candidate658 = (candidate658 and candidate658 .. "\n" or "")
+					.. formatNative(
+						"%s: %d heroes, power %d / need %d",
+						metadata671,
+						#score665,
+						math["floor"](valid669),
+						math["floor"](total670)
+					)
+			end
+		end
+		return nil, candidate658 or "all bosses beaten today"
+	end
+	addWorker("elem", 3, function()
+		if not options["elem"] then
+			status["elem"] = "off"
+			return
+		end
+		local value672: any = getData()
+		if not value672 or not modules["erush"] then
+			status["elem"] = "waiting for game data"
+			return
+		end
+		if modules["elemUI"] and select(2, pcall(modules["elemUI"]["InFight"])) == true then
+			status["elem"] = "fighting "
+				.. tostring(controllerState["elemCur"] and controllerState["elemCur"]["name"] or "")
+			return
+		end
+		if controllerState["elemSaved"] and not controllerState["elemCur"] then
+			local owned = runtime.Restores.team
+			if owned and table.concat(value672.team or {}, "|") == table.concat(owned.Owned, "|") then
+				send("SetTeam", controllerState["elemSaved"])
+				status["elem"] = "restored team " .. table["concat"](controllerState["elemSaved"], ", ")
+			else
+				status["elem"] = "kept your changed team"
+			end
+			controllerState["elemSaved"] = nil
+			controllerState["elemBusy"] = false
+			return
+		end
+		if inStory() or inMode() then
+			status["elem"] = "waiting (in another mode)"
+			return
+		end
+		if options["wbOn"] and worldBossReady() then
+			status["elem"] = "waiting (world boss first)"
+			return
+		end
+		local item673: any, candidate674: any = controllerState["elemPlan"](value672)
+		if not item673 then
+			status["elem"] = "skip • " .. tostring(candidate674)
+			controllerState["elemBusy"] = false
+			return
+		end
+		if os["clock"]() - (controllerState["elemAt"] or 0) < 10 then
+			return
+		end
+		controllerState["elemAt"] = os["clock"]()
+		controllerState["elemBusy"] = true
+		local result675: any = tonumber(value672["teamSlot"]) or 1
+		local index676: any, record677: any = pcall(modules["erush"]["SlotOf"], value672, item673["boss"])
+		if index676 and record677 ~= result675 then
+			invoke("Elem", "slot", item673["boss"], result675)
+			runtime.Wait(0.5)
+		end
+		controllerState["elemSaved"] = controllerState["elemSaved"] or table["clone"](value672["team"] or {})
+		send("SetTeam", item673["team"])
+		runtime.Wait(1)
+		local choice678: any, score679: any = invoke("Elem", "start", item673["boss"])
+		if type(choice678) == "table" and choice678["ok"] then
+			controllerState["elemCur"] = item673
+		else
+			controllerState["elemCur"] = nil
+		end
+		status["elem"] = formatNative(
+			"start %s (wins left %s, power %d) -> %s",
+			item673["name"],
+			tostring(item673["left"]),
+			math["floor"](item673["power"]),
+			resultText(choice678, score679)
+		)
+	end)
+	installCallbacks(function()
+		local value680: any = modules["elemUI"]
+		if not value680 or controllerState["elemHooked"] or type(value680["OnEnd"]) ~= "function" then
+			return
+		end
+		controllerState["elemHooked"] = true
+		local function finish(result: any)
+			local current = controllerState["elemCur"]
+			if not options.elem or not current or controllerState.elemFinishing or type(result) ~= "table" then
+				return
+			end
+			if result.key ~= nil and result.key ~= current.boss then
+				return
+			end
+			if not runtime:AcceptResult(result) then
+				return
+			end
+			controllerState.elemFinishing = true
+			runtime.Spawn(function()
+				runtime.Wait(2)
+				local reply, failure = invoke("Elem", "leave")
+				status.elem = formatNative(
+					"%s %s -> leave (%s)",
+					tostring(current.name),
+					tostring(result.result or "?"),
+					resultText(reply, failure)
+				)
+				controllerState.elemCur = nil
+				controllerState.elemFinishing = false
+			end)
+		end
+		local item681: any = value680["OnEnd"]
+		value680["OnEnd"] = function(value682: any, ...)
+			local candidate683: any = table["pack"](pcall(item681, value682, ...))
+			if not candidate683[1] then
+				error(candidate683[2], 0)
+			end
+			finish(value682)
+			if candidate683[1] then
+				return table["unpack"](candidate683, 2, candidate683["n"])
+			end
+			error(candidate683[2], 0)
+		end
+		-- The native client caches OnEnd before injection, so also observe its result event.
+		local remotes: any = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+		local battle: any = remotes and remotes:FindFirstChild("Battle")
+		if battle and battle:IsA("RemoteEvent") then
+			local connection: any = battle.OnClientEvent:Connect(function(kind: any, result: any)
+				if runtime.Closed or kind ~= "erushend" then
+					return
+				end
+				local ui = modules.ui
+				if type(ui.Previewing) == "function" and (ui.Previewing :: any)() then
+					return
+				end
+				finish(result)
+			end)
+			table.insert(runtime.Connections, connection)
+		end
+	end)
+
+	return { Options = options, Modules = modules, Status = status, State = controllerState, Helpers = teamHelpers }
+end
+
+end
+
+return import
+		end
+	end)()
+
+	local function notify(message)
+		if window.Notify then task.spawn(window.Notify, message) else print("[PW] " .. message) end
+	end
+	-- 呼叫過遊戲模組的執行緒會被引擎擋住、不能再碰選單介面，所以這類呼叫都丟到另一條執行緒做
+	local function isolated(callback, ...)
+		local result
+		task.spawn(function(...) result = table.pack(pcall(callback, ...)) end, ...)
+		while not result do task.wait() end
+		if not result[1] then error(result[2], 0) end
+		return table.unpack(result, 2, result.n)
+	end
+
+	---- 啟動：剛傳送進來時遊戲的模組可能還沒到，等一下再試 ----
+	local runtime, controllers
+	local function start()
+		local import = loadCore()
+		local made = import("Runtime").new({ OnCleanup = function() end })
+		made.Window = {
+			Accent = window.Accent,
+			SetVisible = function(_, visible) task.spawn(function() window.ScreenGui.Enabled = visible end) end,
+		}
+		local ok, result = pcall(import("Controllers"), made)
+		if not ok then made:Destroy() error(result, 0) end
+		made.Integrations = import("Integrations").new(made)
+		made.Rendering = import("Rendering").new(made)
+		runtime, controllers = made, result
+	end
+	local deadline, failure = os.clock() + 20, nil
+	repeat
+		local client = ReplicatedStorage:FindFirstChild("Client")
+		if client and ReplicatedStorage:FindFirstChild("Shared")
+			and (client:FindFirstChild("UI") or (client:FindFirstChild("Screens") and client.Screens:FindFirstChild("UI"))) then
+			local ok, err = pcall(isolated, start)
+			if ok then break end
+			failure = err
+			task.wait(3)
+		else
+			failure = "找不到遊戲模組"
+			task.wait(0.5)
+		end
+	until os.clock() > deadline
+	if not runtime then
+		warn("[PW] APL 分頁沒有載入：" .. tostring(failure))
+		return function() end
+	end
+
+	local options, modules = controllers.Options, controllers.Modules
+	local registry = library and library.Registry or {}
+	local building = true
+	local handles = {} -- 所有開關（畫面同步用）
+	local switches = {} -- [選項] = 開關把手，核心改選項時會呼叫 :Set(值, true)
+	local snapshot, savedTeamMode -- 一鍵掛機開著時，記住開之前的設定
+	local kaitun
+	runtime.OptionHandles = switches
+
+	---- 元件 ----
+	local function plainToggle(section, name, key, default, onChange)
+		local quiet, content = false, nil
+		content = section:CreateToggle({ Name = name, State = default, NoSave = true, Callback = function(v)
+			if not quiet and not building then onChange(v) end
+		end })
+		local handle = {}
+		function handle.Set(_, v)
+			if content.State == v then return end
+			task.spawn(function() -- 遊戲邏輯的執行緒也會呼叫這裡
+				quiet = true
+				pcall(content.Set, content, v)
+				quiet = false
+			end)
+		end
+		-- 存檔用自己的名稱；一鍵掛機開著時存的是使用者原本的選擇
+		registry["APL/Toggle/" .. key] = { kind = "Toggle", content = {
+			Get = function()
+				if snapshot and snapshot[key] ~= nil then return snapshot[key] end
+				return content.State
+			end,
+			Set = function(_, v)
+				if snapshot and snapshot[key] ~= nil then snapshot[key] = v return end
+				if key == "kaitun" then
+					-- 等同一批設定都讀完再開，才記得住原本的選擇
+					task.defer(function() if not runtime.Closed and content.State ~= v then content:Set(v) end end)
+				elseif content.State ~= v then
+					content:Set(v)
+				end
+			end,
+		} }
+		return handle
+	end
+	local function toggle(section, name, key, preference)
+		local handle = plainToggle(section, name, key, options[key] == true, function(v)
+			if runtime.Closed then return end
+			runtime:SetOption(key, v)
+			if v and key == "summon" then
+				local reserve = math.max(0, tonumber(options.keepGems) or 0)
+				if options.kaitun then reserve = math.max(reserve, tonumber(options.kKeep) or 0) end
+				local data = isolated(runtime.Data, runtime)
+				if data and reserve >= (tonumber(data.gems) or 0) then
+					notify("保留寶石設太高，目前不會召喚")
+				end
+			elseif not v and key == "story" then
+				isolated(runtime.Fire, runtime, "Setting", "storyAuto", false)
+			end
+		end)
+		handles[key] = handle
+		if not preference then switches[key] = handle end
+	end
+	local function dropdown(section, name, key, labels, values, default)
+		section:CreateDropdown({ Name = name, State = table.find(values, default) or 1, Options = labels, Callback = function(i)
+			if values[i] ~= nil then options[key] = values[i] end
+		end })
+	end
+	local function slider(section, name, key, min, max, default, step)
+		section:CreateSlider({ Name = name, Min = min, Max = max, State = default, Decimals = step or 1, Callback = function(v)
+			options[key] = v
+		end })
+	end
+	-- 保留量：變大馬上生效；變小等 2 秒沒再改才生效，免得打字打到一半把資源花掉
+	local function reserve(section, name, key)
+		options[key] = 0
+		local version = 0
+		section:CreateTextbox({ Name = name, State = "0", Callback = function(text)
+			local number = tonumber(text)
+			if not number or number ~= number or number < 0 or number == math.huge then return end
+			number = math.floor(number)
+			version += 1
+			if number >= options[key] then options[key] = number return end
+			local mine = version
+			task.delay(2, function() if mine == version then options[key] = number end end)
+		end })
+	end
+
+	---- 選項清單（顯示文字和遊戲邏輯用的值分開） ----
+	local TEAM = { "Tank + Healer + 2 DPS", "Tank + 3 DPS", "Max Damage", "Max Power", "Level Farm" }
+	local TEAM_ZH = { "坦克＋補師＋2 輸出", "坦克＋3 輸出", "最高傷害", "最高戰力", "練等隊" }
+	local RARITY_ZH = { Common = "普通", Rare = "稀有", Epic = "史詩", Legendary = "傳說", Mythic = "神話",
+		Limited = "限定", Secret = "秘密", Divine = "神聖", Any = "不限" }
+	local function rarityNames(list)
+		local names = {}
+		for i, value in ipairs(list) do names[i] = RARITY_ZH[value] or value end
+		return names
+	end
+
+	local function stopAll()
+		if snapshot then -- 這個是偏好不是自動功能，停止時還給使用者原本的選擇
+			options.teamPot = snapshot.teamPot
+			handles.teamPot:Set(snapshot.teamPot)
+		end
+		snapshot = nil
+		if savedTeamMode then options.teamMode, savedTeamMode = savedTeamMode, nil end
+		isolated(runtime.Stop, runtime)
+		for _, handle in pairs(switches) do handle:Set(false) end
+		if kaitun then kaitun:Set(false) end
+		notify("APL 自動功能全部停止")
+	end
+	runtime.StopControls = stopAll
+
+	---- 分頁：掛機 ----
+	local farm = window:CreatePage({ Label = "掛機", Icon = window.Style and "" or "rbxassetid://114280087699339" })
+	local auto = farm:CreateSection({ Name = "一鍵掛機", Key = "APL kaitun", Size = 270, Side = "Left" })
+	local KEYS = { "story", "wbOn", "rushOn", "raidOn", "elem", "bestTeam", "teamPot", "bestPet", "level", "dupe",
+		"awaken", "medal", "gear", "gearUp", "gearBreak", "reforge", "gearSell", "summon", "freeSummon", "eggs",
+		"fusePet", "crest", "claim", "tavern", "guild", "kitchen", "codes", "auto", "speed" }
+	kaitun = plainToggle(auto, "一鍵掛機（會花資源、賣裝備）", "kaitun", false, function(v)
+		if runtime.Closed then return end
+		if v then
+			local before = {}
+			for _, key in ipairs(KEYS) do before[key] = options[key] == true end
+			savedTeamMode = options.teamMode
+			options.kaitun = true
+			if options.kTeam ~= "Use Team tab setting" then options.teamMode = options.kTeam end
+			for _, key in ipairs(KEYS) do
+				options[key] = true
+				if handles[key] then handles[key]:Set(true) end
+			end
+			snapshot = before
+		else
+			options.kaitun = false
+			local before = snapshot
+			snapshot = nil
+			for key, value in pairs(before or {}) do
+				options[key] = value
+				if handles[key] then handles[key]:Set(value) end
+			end
+			if savedTeamMode then options.teamMode, savedTeamMode = savedTeamMode, nil end
+		end
+	end)
+	do
+		local labels, values = table.clone(TEAM_ZH), table.clone(TEAM)
+		labels[#labels + 1], values[#values + 1] = "照隊伍分頁的設定", "Use Team tab setting"
+		dropdown(auto, "掛機隊伍類型", "kTeam", labels, values, TEAM[1])
+	end
+	options.kLevel = true
+	toggle(auto, "先把隊伍練等", "kLevel", true)
+	slider(auto, "團戰間隔 (分)", "kRaidEvery", 5, 60, 15, 5)
+	slider(auto, "劇情輸了幾分後再試", "kStoryBan", 5, 60, 20, 5)
+	reserve(auto, "掛機時保留寶石", "kKeep")
+	auto:CreateButton({ Name = "全部停止", Callback = stopAll })
+
+	local story = farm:CreateSection({ Name = "劇情與戰鬥", Key = "APL story", Size = 200, Side = "Left" })
+	toggle(story, "自動推劇情", "story")
+	dropdown(story, "劇情模式", "storyMode", { "推下一關", "重複同一關", "只打無限" }, { "Next stage", "Repeat stage", "Infinite only" }, "Next stage")
+	slider(story, "劇情所需戰力 %", "powerPct", 50, 200, 125, 5)
+	toggle(story, "自動戰鬥", "auto")
+	toggle(story, "最快戰鬥速度", "speed")
+
+	local boss = farm:CreateSection({ Name = "世界王與團戰", Key = "APL raid", Size = 190, Side = "Right" })
+	toggle(boss, "自動世界王", "wbOn")
+	toggle(boss, "自動單人團戰", "raidOn")
+	do
+		local labels, values = { "輪流打" }, { "rotate" }
+		for _, id in ipairs(modules.raid.List or {}) do
+			local info = modules.raid.Bosses[id]
+			labels[#labels + 1], values[#values + 1] = info and info.name or tostring(id), id
+		end
+		dropdown(boss, "團戰的王", "raidBoss", labels, values, "rotate")
+		labels, values = { "自動（看戰力）" }, { 0 }
+		for i, info in ipairs(modules.raid.Diffs or {}) do
+			labels[#labels + 1], values[#values + 1] = string.format("%s (Lv %s)", tostring(info.name), tostring(info.level)), i
+		end
+		dropdown(boss, "團戰難度", "raidDiff", labels, values, 0)
+	end
+	slider(boss, "團戰所需戰力 %", "raidPct", 50, 200, 125, 5)
+
+	local rush = farm:CreateSection({ Name = "連戰", Key = "APL rush", Size = 170, Side = "Right" })
+	toggle(rush, "自動 Boss Rush", "rushOn")
+	slider(rush, "Boss Rush 所需戰力 %", "rushPct", 50, 200, 125, 5)
+	toggle(rush, "自動元素連戰", "elem")
+	slider(rush, "元素連戰所需戰力 %", "elemPct", 30, 200, 125, 5)
+
+	---- 分頁：隊伍裝備 ----
+	local team = window:CreatePage({ Label = "隊伍裝備", Icon = window.Style and "" or "rbxassetid://101118444346965" })
+	local formation = team:CreateSection({ Name = "編隊", Key = "APL formation", Size = 200, Side = "Left" })
+	toggle(formation, "自動換最強隊伍", "bestTeam")
+	dropdown(formation, "隊伍類型", "teamMode", TEAM_ZH, TEAM, TEAM[1])
+	toggle(formation, "用滿等戰力來比", "teamPot", true)
+	dropdown(formation, "練等時帶幾隻主力", "farmCarry", { "1", "2", "3" }, { 1, 2, 3 }, 2)
+	dropdown(formation, "練等順序", "farmOrder", { "先練稀有度高的", "先練快滿等的" }, { "Rarity first", "Closest to max first" }, "Rarity first")
+
+	local gear = team:CreateSection({ Name = "裝備", Key = "APL gear", Size = 190, Side = "Left" })
+	toggle(gear, "自動穿最強裝備", "gear")
+	toggle(gear, "升級穿著的裝備", "gearUp")
+	toggle(gear, "突破穿著的裝備", "gearBreak")
+	toggle(gear, "自動重鑄", "reforge")
+	local GRADES = { "C", "B", "A", "S", "X" }
+	dropdown(gear, "重鑄目標等第", "reforgeTo", GRADES, GRADES, "A")
+	reserve(gear, "保留礦石", "keepOre")
+
+	local upgrade = team:CreateSection({ Name = "英雄養成", Key = "APL upgrade", Size = 200, Side = "Right" })
+	toggle(upgrade, "自動升等", "level")
+	toggle(upgrade, "自動升星（吃重複英雄）", "dupe")
+	toggle(upgrade, "自動覺醒", "awaken")
+	toggle(upgrade, "自動勳章", "medal")
+	toggle(upgrade, "自動紋章", "crest")
+	do
+		local list = { "Common", "Epic", "Legendary", "Mythic", "Secret" }
+		dropdown(upgrade, "紋章目標稀有度", "crestMin", rarityNames(list), list, "Legendary")
+	end
+
+	local sell = team:CreateSection({ Name = "賣裝備", Key = "APL sell", Size = 170, Side = "Right" })
+	toggle(sell, "自動賣裝備", "gearSell")
+	do
+		local list = { "Common", "Rare", "Epic", "Legendary", "Mythic", "Limited", "Secret", "Divine", "Any" }
+		dropdown(sell, "這個稀有度以上不賣", "gearKeepR", rarityNames(list), list, "Epic")
+		local grades = { "X", "S", "A", "B", "C", "D", "Any" }
+		dropdown(sell, "這個等第以上不賣", "gearKeep", { "X", "S", "A", "B", "C", "D", "不限" }, grades, "B")
+	end
+	slider(sell, "每種至少留幾件", "gearPerType", 0, 5, 0)
+
+	---- 分頁：召喚每日 ----
+	local daily = window:CreatePage({ Label = "召喚每日", Icon = window.Style and "" or "rbxassetid://128162112866809" })
+	local summon = daily:CreateSection({ Name = "召喚英雄", Key = "APL summon", Size = 230, Side = "Left" })
+	toggle(summon, "自動免費召喚", "freeSummon")
+	toggle(summon, "自動召喚（花寶石）", "summon")
+	dropdown(summon, "卡池", "banner", { "一般", "限定" }, { "Standard", "Limited" }, "Standard")
+	dropdown(summon, "一次抽幾隻", "summonN", { "x1", "x10", "x50" }, { 1, 10, 50 }, 10)
+	reserve(summon, "保留寶石", "keepGems")
+	slider(summon, "神話以上抽到幾隻就停 (0 不停)", "stopMythic", 0, 20, 0)
+	summon:CreateTextbox({ Name = "抽到這隻英雄就停", State = "", Callback = function(text) options.stopHero = string.sub(text, 1, 200) end })
+
+	local claim = daily:CreateSection({ Name = "每日", Key = "APL daily", Size = 170, Side = "Left" })
+	toggle(claim, "自動領獎勵", "claim")
+	toggle(claim, "自動領公會獎勵", "guild")
+	toggle(claim, "自動兌換碼（會上網查）", "codes")
+	toggle(claim, "自動酒館派遣", "tavern")
+	toggle(claim, "自動廚房", "kitchen")
+
+	local pets = daily:CreateSection({ Name = "寵物", Key = "APL pets", Size = 190, Side = "Right" })
+	toggle(pets, "自動開蛋", "eggs")
+	toggle(pets, "也開野獸蛋", "beast", true)
+	toggle(pets, "自動裝最強寵物", "bestPet")
+	toggle(pets, "自動合成寵物", "fusePet")
+	toggle(pets, "自動賣寵物", "petSell")
+	do
+		local list = controllers.State.PET_R or { "Rare", "Epic", "Legendary", "Mythic", "Secret" }
+		dropdown(pets, "寵物這個稀有度以上不賣", "petKeepR", rarityNames(list), list, "Legendary")
+	end
+
+	local tools = daily:CreateSection({ Name = "工具", Key = "APL tools", Size = 130, Side = "Right" })
+	local afk = true
+	tools:CreateToggle({ Name = "防止閒置被踢", State = true, Callback = function(v) afk = v end })
+	local idled = LP.Idled:Connect(function()
+		if not afk then return end
+		local user = game:GetService("VirtualUser")
+		user:CaptureController()
+		user:ClickButton2(Vector2.new())
+	end)
+	local render
+	render = plainToggle(tools, "關閉 3D 畫面（省效能）", "disable3D", false, function(v)
+		local ok = isolated(runtime.Rendering.SetDisabled, runtime.Rendering, v)
+		if not ok then
+			render:Set(runtime.Rendering.Disabled)
+			notify("這個執行器不能關 3D 畫面")
+		end
+	end)
+	runtime.Rendering.OnChanged = function(disabled) render:Set(disabled) end
+	tools:CreateButton({ Name = "看目前狀態", Callback = function()
+		local state = isolated(runtime.GetStatus, runtime)
+		if not state.DataReady then notify(state.Error or "等待遊戲資料") return end
+		if state.Pending then notify(state.Pending.Name .. ": " .. state.Pending.State) return end
+		local lines = {}
+		for _, name in ipairs(state.Enabled) do lines[#lines + 1] = name .. ": " .. state.Workers[name].Status end
+		if state.Error then lines[#lines + 1] = state.Error end
+		local text = #lines > 0 and table.concat(lines, "\n") or "APL 正常，沒有開任何自動功能"
+		print("[PW] APL 狀態\n" .. text)
+		notify(text)
+	end })
+
+	building = false
+	runtime:Start()
+
+	return function()
+		idled:Disconnect()
+		isolated(runtime.Destroy, runtime)
+	end
+end
+end)()
+local unload_apl = (PW_GAME and PW_GAME.add and PW_GAME.add.apl) and port_apl(window) or function() end
+
+-- bloxfruits 分頁
+local port_bloxfruits = (function()
+-- Blox Fruits 分頁：只用遊戲自己的遠端指令和資料表，全部自己寫，沒有 key，也不連任何外部網站
+return function(window)
+	local Players = game:GetService("Players")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local RunService = game:GetService("RunService")
+	local LP = Players.LocalPlayer
+
+	local SEA = ({
+		[2753915549] = 1, [85211729168715] = 1,
+		[4442272183] = 2, [79091703265657] = 2,
+		[7449423635] = 3, [100117331123089] = 3,
+	})[game.PlaceId]
+	-- 每個海接得到的任務等級範圍
+	local SEA_LEVELS = { { 0, 699 }, { 700, 1499 }, { 1500, math.huge } }
+
+	local cfg = {
+		Level = false, Near = false, NearRange = 300, Mob = false, MobName = nil,
+		Weapon = "Melee", Attack = true, Interval = 0.15, Reach = 60, Height = 20,
+		Bring = true, BringCount = 3, Speed = 190, Buso = true, Ability = false,
+		Retreat = true, RetreatHp = 35, Stats = false, Stat = "Melee",
+		Fruit = false, Store = false, Travel = false, Island = nil, AntiAfk = true,
+		Aura = false, UseSkill = false, KeyZ = true, KeyX = true, KeyC = true, KeyV = true, KeyF = false, Hold = 0.2,
+		Mastery = false, MasteryWeapon = "Blox Fruit", MasteryHp = 30, Awake = false, Ken = false,
+	}
+	-- S：給其他分頁（bf_*.lua）共用的東西
+	local S = { cfg = cfg, SEA = SEA, LP = LP, handles = {}, stoppable = {} }
+	local alive = true
+	local connections = {}
+	local function connect(signal, callback)
+		connections[#connections + 1] = signal:Connect(callback)
+	end
+	local function notify(message)
+		if window.Notify then task.spawn(window.Notify, message) else print("[PW] " .. message) end
+	end
+	-- 呼叫過遊戲模組的執行緒會被引擎擋住、不能再碰選單介面，所以這類呼叫都丟到另一條執行緒做
+	local function isolated(callback, ...)
+		local result
+		task.spawn(function(...) result = table.pack(pcall(callback, ...)) end, ...)
+		while not result do task.wait() end
+		if not result[1] then error(result[2], 0) end
+		return table.unpack(result, 2, result.n)
+	end
+
+	---- 遊戲接口 ----
+	local remotes = ReplicatedStorage:WaitForChild("Remotes", 20)
+	local commF = remotes and remotes:WaitForChild("CommF_", 10)
+	if not commF then
+		warn("[PW] Blox Fruits 分頁沒有載入：找不到 CommF_")
+		return function() end
+	end
+	local function call(...)
+		local ok, result = pcall(commF.InvokeServer, commF, ...)
+		return ok and result or nil, ok
+	end
+	local quests, guide, combat, registerAttack, registerHit
+	-- 身上的任務：遊戲不讓我們直接讀，只能聽它每次更新時送來的內容（沒任務時是 nil）
+	local quest
+	local questEvent = remotes:FindFirstChild("QuestUpdate")
+	if questEvent then
+		connect(questEvent.OnClientEvent, function(data) quest = type(data) == "table" and data or nil end)
+	end
+	local function loadModules()
+		if not quests then pcall(function() quests = require(ReplicatedStorage.Quests) end) end
+		if not guide then pcall(function() guide = require(ReplicatedStorage.GuideModule) end) end
+		if not registerHit then
+			pcall(function()
+				local folder = ReplicatedStorage.Modules.Net
+				registerAttack = folder["RE/RegisterAttack"]
+				registerHit = require(folder):RemoteEvent("RegisterHit", true)
+			end)
+		end
+		if not combat then pcall(function() combat = require(ReplicatedStorage.Modules.CombatUtil) end) end
+	end
+
+	local function body()
+		local character = LP.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		if root and humanoid and humanoid.Health > 0 then return character, root, humanoid end
+	end
+	local function plain(name) -- 「Bandit [Lv. 5]」→「Bandit」
+		return (name:gsub("%s*%[?Lv%.?%s*%d+%]?.*$", ""))
+	end
+	local function livingRoot(model)
+		local humanoid = model:FindFirstChildOfClass("Humanoid")
+		local root = model:FindFirstChild("HumanoidRootPart")
+		if humanoid and root and humanoid.Health > 0 then return root, humanoid end
+	end
+
+	---- 移動：每幀往目標推，途中關碰撞、停掉重力 ----
+	local goal, collided, float = nil, {}, nil
+	local function release()
+		goal = nil
+		if float then float:Destroy() float = nil end
+		for part, value in pairs(collided) do
+			if part.Parent then part.CanCollide = value end
+		end
+		table.clear(collided)
+	end
+	connect(RunService.Stepped, function()
+		local character = goal and LP.Character
+		if not character then return end
+		for _, part in ipairs(character:GetDescendants()) do
+			if part:IsA("BasePart") and part.CanCollide then
+				if collided[part] == nil then collided[part] = true end
+				part.CanCollide = false
+			end
+		end
+	end)
+	connect(RunService.Heartbeat, function(dt)
+		if not goal then return end
+		local _, root, humanoid = body()
+		if not root then return end
+		if humanoid.Sit then humanoid.Sit = false end
+		if not float or float.Parent ~= root then
+			if float then float:Destroy() end
+			float = Instance.new("BodyVelocity")
+			float.Name = "PW_Float"
+			float.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+			float.Velocity = Vector3.zero
+			float.Parent = root
+		end
+		local offset = goal.Position - root.Position
+		local step = cfg.Speed * math.min(dt, 0.1)
+		if offset.Magnitude <= step then
+			root.CFrame = goal
+		else
+			root.CFrame = goal.Rotation + root.Position + offset.Unit * step
+		end
+		root.AssemblyLinearVelocity = Vector3.zero
+	end)
+
+	-- 要走傳送門才進得去的區域：先飛到門口，再叫伺服器傳過去
+	local function submerged(position)
+		local origin = workspace:FindFirstChild("_WorldOrigin")
+		local island = origin and origin:FindFirstChild("Locations") and origin.Locations:FindFirstChild("Submerged Island")
+		if not island then return false end
+		local mesh = island:FindFirstChildWhichIsA("DataModelMesh")
+		return (position - island.Position).Magnitude <= (mesh and mesh.Scale.X / 2 or 2000) + 8
+	end
+	local function net(name, ...)
+		local remote = ReplicatedStorage.Modules.Net:FindFirstChild(name)
+		if not remote then return nil, false end
+		local ok, result = pcall(remote.InvokeServer, remote, ...)
+		return ok and result or nil, ok
+	end
+	local function mapPart(...) -- workspace.Map 底下一層一層找，少一層就回傳 nil
+		local item = workspace:FindFirstChild("Map")
+		for _, name in ipairs({ ... }) do
+			item = item and item:FindFirstChild(name)
+		end
+		return item
+	end
+	local CASTLE = Vector3.new(-5072, 314, -3151)
+	local TEMPLE = Vector3.new(28282.57, 14896.85, 105.1)
+	local MIRROR = Vector3.new(-1990.67, 4532.97, -14973.67)
+	local GATES = {
+		[1] = { {
+			inside = function(p) return p.X > 50000 and p.X < 70000 end,
+			enterAt = Vector3.new(4050, 5, -1814), enter = function() call("requestEntrance", Vector3.new(61163.85, 11.75, 1819.78)) end,
+			leaveAt = Vector3.new(61170, 5, 1953), leave = function() call("requestEntrance", Vector3.new(3864.68, 6.74, -1926.21)) end,
+		} },
+		[2] = { {
+			inside = function(p) return p.Z > 25000 and p.X > -2000 and p.X < 3000 end,
+			enterAt = Vector3.new(-6496.9, 89, -116.5), enter = function() call("requestEntrance", Vector3.new(923.21, 126.97, 32852.83)) end,
+			leaveAt = Vector3.new(920.5, 154.9, 32839), leave = function() call("requestEntrance", Vector3.new(-6508.55, 89.03, -132.84)) end,
+		} },
+		[3] = { {
+			inside = submerged,
+			enterAt = Vector3.new(-16269.4, 24, 1371.7), enter = function() net("RF/SubmarineWorkerSpeak", "TravelToSubmergedIsland") end,
+			leaveAt = Vector3.new(11427.9, -2156.4, 9726.2), leave = function()
+				net("RF/SubmarineTransportation", "GetAvailableLocations")
+				net("RF/SubmarineTransportation", "InitiateTeleport", "Tiki Outpost")
+			end,
+		}, { -- 時間神殿
+			inside = function(p) return (p - TEMPLE).Magnitude < 4000 end,
+			enter = function() call("requestEntrance", TEMPLE) end,
+			leave = function() call("requestEntrance", CASTLE) end,
+		}, { -- 蛋糕王子的鏡中世界
+			inside = function(p) return (p - MIRROR).Magnitude < 2500 end,
+			door = function()
+				local main = mapPart("CakeLoaf", "BigMirror", "Main")
+				return main and main.Position or Vector3.new(-2151, 149, -12404)
+			end,
+			enter = function()
+				local _, root = body()
+				local main = mapPart("CakeLoaf", "BigMirror", "Main")
+				if root and main then root.CFrame = main.CFrame end
+			end,
+			leave = function() call("requestEntrance", CASTLE) end,
+		} },
+	}
+	-- 回傳 true 代表已經到了
+	local function travel(target, near)
+		local _, root = body()
+		if not root then return false end
+		for _, gate in ipairs(GATES[SEA] or {}) do
+			local here, there = gate.inside(root.Position), gate.inside(target.Position)
+			if here ~= there then
+				local door = there and (gate.enterAt or gate.door and gate.door()) or not there and gate.leaveAt
+				if door and (door - root.Position).Magnitude > 12 then
+					goal = CFrame.new(door)
+				else
+					release()
+					if there then gate.enter() else gate.leave() end
+					task.wait(2)
+				end
+				return false
+			end
+		end
+		goal = target
+		return (target.Position - root.Position).Magnitude <= (near or 5)
+	end
+
+	---- 任務 ----
+	local SKIP = { BartiloQuest = true, MarineQuest = true, CitizenQuest = true, Trainees = true }
+	local function spots(name)
+		local list = {}
+		local origin = workspace:FindFirstChild("_WorldOrigin")
+		local folder = origin and origin:FindFirstChild("EnemySpawns")
+		for _, part in ipairs(folder and folder:GetChildren() or {}) do
+			if part:IsA("BasePart") and plain(part.Name) == name then list[#list + 1] = part end
+		end
+		return list
+	end
+	local function giver(questName, levelReq, mob)
+		local list = guide and guide.Data and guide.Data.NPCList
+		if not list then return end
+		local function positionOf(entry)
+			local p = entry.Position
+			return typeof(p) == "CFrame" and p.Position or p
+		end
+		for _, entry in pairs(list) do
+			if entry.InternalQuestName == questName and entry.Position then return positionOf(entry) end
+		end
+		-- 沒寫任務名稱的，就找等級對得上、離怪最近的 NPC
+		local spawn, best, bestDistance = spots(mob)[1], nil, math.huge
+		if not spawn then return end
+		for _, entry in pairs(list) do
+			if entry.Position and type(entry.Levels) == "table" and table.find(entry.Levels, levelReq) then
+				local p = positionOf(entry)
+				local distance = (p - spawn.Position).Magnitude
+				if distance < bestDistance then best, bestDistance = p, distance end
+			end
+		end
+		return best
+	end
+	local finished = {} -- 做過、不能再接的任務
+	local chosen, chosenLevel, retryAt = nil, nil, 0 -- 找不到時隔 5 秒才再找
+	local function pickQuest(level)
+		if chosenLevel == level and (chosen or os.clock() < retryAt) then return chosen end
+		chosen, chosenLevel, retryAt = nil, level, os.clock() + 5
+		local range, list = SEA_LEVELS[SEA], {}
+		if not quests or not range then return end
+		for name, group in pairs(quests) do
+			if not SKIP[name] and type(group) == "table" then
+				for id, quest in pairs(group) do
+					local need = type(quest) == "table" and tonumber(quest.LevelReq)
+					local mob, count = nil, 0
+					if need and type(quest.Task) == "table" then mob, count = next(quest.Task) end
+					-- 只要殺 1 隻的是王，重生慢，不拿來練等
+					if mob and not finished[name .. id] and tonumber(count) and count > 1 and need <= level and need >= range[1] and need <= range[2] then
+						list[#list + 1] = { Name = name, Id = id, Mob = mob, Need = need }
+					end
+				end
+			end
+		end
+		table.sort(list, function(a, b)
+			if a.Need ~= b.Need then return a.Need > b.Need end
+			return a.Name .. a.Id < b.Name .. b.Id
+		end)
+		for _, quest in ipairs(list) do
+			quest.Position = giver(quest.Name, quest.Need, quest.Mob)
+			if quest.Position then
+				chosen = quest
+				return quest
+			end
+		end
+	end
+	-- 身上任務還沒殺完的怪；沒有任務就回傳 nil
+	local function currentTask()
+		local info = quest and quest.Info
+		if type(info) ~= "table" or type(info.Task) ~= "table" then return end
+		local progress = type(quest.Progress) == "table" and quest.Progress or {}
+		local last
+		for mob, count in pairs(info.Task) do
+			last = mob
+			if (tonumber(progress[mob]) or 0) < (tonumber(count) or 1) then return mob end
+		end
+		return last
+	end
+
+	---- 找怪、聚怪、攻擊 ----
+	local function enemies(name)
+		local list = {}
+		local folder = workspace:FindFirstChild("Enemies")
+		for _, model in ipairs(folder and folder:GetChildren() or {}) do
+			if (not name or plain(model.Name) == name) and livingRoot(model) then list[#list + 1] = model end
+		end
+		return list
+	end
+	local function nearest(name, range)
+		local _, root = body()
+		if not root then return end
+		local best, bestDistance = nil, range or math.huge
+		for _, model in ipairs(enemies(name)) do
+			local distance = (model.HumanoidRootPart.Position - root.Position).Magnitude
+			if distance <= bestDistance then best, bestDistance = model, distance end
+		end
+		return best
+	end
+	-- 找還活著的指定目標；離太遠的怪遊戲會先收在 ReplicatedStorage，也算活著
+	local function find(names)
+		for _, folder in ipairs({ workspace:FindFirstChild("Enemies") or false, ReplicatedStorage }) do
+			for _, model in ipairs(folder and folder:GetChildren() or {}) do
+				if model:IsA("Model") and table.find(names, plain(model.Name)) and livingRoot(model) then return model end
+			end
+		end
+	end
+	local function nearestOf(names) -- 幾種怪裡面最近的一隻
+		local _, root = body()
+		local best, bestDistance = nil, math.huge
+		for _, model in ipairs(root and enemies() or {}) do
+			local distance = (model.HumanoidRootPart.Position - root.Position).Magnitude
+			if distance < bestDistance and table.find(names, plain(model.Name)) then best, bestDistance = model, distance end
+		end
+		return best or find(names)
+	end
+	local function othersNear(position)
+		for _, player in ipairs(Players:GetPlayers()) do
+			local root = player ~= LP and player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+			if root and (root.Position - position).Magnitude <= 300 then return true end
+		end
+		return false
+	end
+	-- 只拉自己有控制權的怪；旁邊有別人就不拉
+	local function gather(target)
+		if not cfg.Bring then return end
+		local center = target.HumanoidRootPart.CFrame
+		if othersNear(center.Position) then return end
+		local moved = 1
+		for _, model in ipairs(enemies(plain(target.Name))) do
+			if moved >= cfg.BringCount then break end
+			local root = model.HumanoidRootPart
+			local distance = (root.Position - center.Position).Magnitude
+			if model ~= target and distance > 6 and distance <= 250 and (not isnetworkowner or isnetworkowner(root)) then
+				root.CanCollide = false
+				root.CFrame = center
+				moved += 1
+			elseif model ~= target and distance <= 6 then
+				moved += 1
+			end
+		end
+	end
+	local function tool(name) -- 身上有沒有這個道具
+		local character = LP.Character
+		return LP.Backpack:FindFirstChild(name) or character and character:FindFirstChild(name)
+	end
+	local function hold(name)
+		local item = tool(name)
+		local _, _, humanoid = body()
+		if item and humanoid and item.Parent == LP.Backpack then humanoid:EquipTool(item) end
+		return item
+	end
+	local function equip(weapon)
+		weapon = weapon or cfg.Weapon
+		local character, _, humanoid = body()
+		if not character then return end
+		for _, holder in ipairs({ character, LP.Backpack }) do
+			for _, tool in ipairs(holder:GetChildren()) do
+				if tool:IsA("Tool") and tool.ToolTip == weapon then
+					if holder ~= character then humanoid:EquipTool(tool) end
+					return tool
+				end
+			end
+		end
+	end
+	local HIT_PARTS = { "UpperTorso", "LowerTorso", "Head", "RightUpperArm", "LeftUpperArm", "RightUpperLeg", "LeftUpperLeg" }
+	local function strike()
+		if not registerHit then return end
+		local character, root = body()
+		if not character or not character:FindFirstChildOfClass("Tool") then return end
+		local stun = character:FindFirstChild("Stun")
+		if stun and stun.Value ~= 0 then return end
+		local hits = {}
+		for _, model in ipairs(enemies()) do
+			local target = model.HumanoidRootPart
+			if (target.Position - root.Position).Magnitude <= cfg.Reach + target.Size.X / 2 then
+				local safe = true
+				if combat and combat.IsVulnerable then
+					local ok, result = pcall(combat.IsVulnerable, combat, model)
+					safe = not ok or result
+				end
+				for _, name in ipairs(safe and HIT_PARTS or {}) do
+					local part = model:FindFirstChild(name)
+					if part then hits[#hits + 1] = { model, part } break end
+				end
+			end
+		end
+		if #hits == 0 then return end
+		registerAttack:FireServer(0)
+		registerHit:FireServer(table.remove(hits, 1)[2], hits)
+	end
+
+	---- 技能：送按鍵，瞄準點改掉遊戲自己的滑鼠模組 ----
+	local aim, casting, restoreMouse = nil, false, nil
+	local function hookMouse()
+		if restoreMouse then return end
+		local module = ReplicatedStorage:FindFirstChild("Mouse")
+		if not module then return end
+		pcall(function()
+			local mouse = require(module)
+			local meta = (getrawmetatable or getmetatable)(mouse)
+			local old = meta.__index
+			meta.__index = function(self, key)
+				if aim and key == "Hit" then return aim end
+				return old(self, key)
+			end
+			restoreMouse = function() meta.__index = old end
+		end)
+	end
+	local keyboard
+	pcall(function() keyboard = game:GetService("VirtualInputManager") end)
+	local function press(key, seconds)
+		if not keyboard or game:GetService("UserInputService"):GetFocusedTextBox() then return end
+		keyboard:SendKeyEvent(true, key, false, game)
+		task.wait(seconds or 0.05)
+		keyboard:SendKeyEvent(false, key, false, game)
+	end
+	-- 對著 position 把勾選的技能放一輪；target 給函式的話會一直跟著目標
+	local function skills(target)
+		if casting then return end
+		casting = true
+		task.spawn(function()
+			pcall(function()
+				hookMouse()
+				for _, key in ipairs({ "Z", "X", "C", "V", "F" }) do
+					local position = target()
+					if not (alive and cfg["Key" .. key] and position) then
+						if not position then break end
+						continue
+					end
+					aim = CFrame.new(position)
+					press(key, cfg.Hold)
+					task.wait(0.1)
+				end
+			end)
+			aim, casting = nil, false
+		end)
+	end
+
+	---- 掛機流程 ----
+	local spotIndex, spotAt, lastClaim, blind, blindUntil, claimedAt = {}, 0, 0, nil, 0, nil
+	local fightAt = -100
+	local retreating, warned = false, {}
+	local function once(key, message)
+		if warned[key] then return end
+		warned[key] = true
+		notify(message)
+	end
+	-- 打一隻：飛到上面、拿武器、聚怪、放技能
+	local function fight(target)
+		local root, humanoid = livingRoot(target)
+		if not root then return false end
+		fightAt = os.clock()
+		local finishing = cfg.Mastery and humanoid.Health / math.max(humanoid.MaxHealth, 1) * 100 <= cfg.MasteryHp
+		S.finishing = finishing
+		equip(finishing and cfg.MasteryWeapon or nil)
+		if travel(CFrame.new(root.Position + Vector3.new(0, cfg.Height, 0)), 25) then
+			gather(target)
+			if cfg.UseSkill or finishing then
+				skills(function()
+					local now = livingRoot(target)
+					return now and now.Position
+				end)
+			end
+		end
+		return true
+	end
+	-- 沒有血量模型的目標（船、海獸）：停在上面放技能
+	local function bombard(part, height)
+		fightAt = os.clock()
+		S.finishing = false
+		equip(cfg.SeaWeapon)
+		if travel(CFrame.new(part.Position + Vector3.new(0, height or 60, 0)), 40) then
+			skills(function() return part.Parent and part.Position end)
+		end
+		return true
+	end
+	-- 清掉某個點附近的怪；清完回傳 false
+	local function clear(center, range, filter)
+		local _, root = body()
+		local best, bestDistance = nil, math.huge
+		for _, model in ipairs(enemies()) do
+			local position = model.HumanoidRootPart.Position
+			if (position - center).Magnitude <= range and (not filter or filter(model)) then
+				local distance = root and (position - root.Position).Magnitude or 0
+				if distance < bestDistance then best, bestDistance = model, distance end
+			end
+		end
+		return best ~= nil and fight(best)
+	end
+	local function hunt(name, range, fallback)
+		local target = nearest(name, range) or name and find({ name })
+		if target then return fight(target) end
+		if not name then return false end
+		-- 場上沒有：輪流去每個出生點等
+		local list = spots(name)
+		if #list == 0 and fallback then -- 有些怪（例如 Bandit）沒有寫出生點，就去任務 NPC 旁邊等怪載入
+			travel(CFrame.new(fallback + Vector3.new(0, 40, 0)), 15)
+			return true
+		end
+		if #list == 0 then return false end
+		local index = (spotIndex[name] or 0) % #list + 1
+		if travel(list[index].CFrame + Vector3.new(0, 40, 0), 15) then
+			if spotAt == 0 then spotAt = os.clock() end
+			if os.clock() - spotAt > 2 then spotIndex[name], spotAt = index, 0 end
+		else
+			spotAt = 0
+		end
+		return true
+	end
+	local function farmLevel()
+		local data = LP:FindFirstChild("Data")
+		local level = data and data:FindFirstChild("Level") and data.Level.Value
+		if not level then return end
+		local pick = pickQuest(level)
+		if not pick then
+			once("quest", "這個海找不到適合等級的任務")
+			return false
+		end
+		local mob = currentTask()
+		if mob then
+			claimedAt = nil
+		elseif os.clock() < blindUntil then
+			mob = blind
+		end
+		if mob then
+			if mob ~= pick.Mob and not nearest(mob) and not find({ mob }) and #spots(mob) == 0 and os.clock() - lastClaim > 5 then
+				-- 身上的任務在這個海打不到，放掉換新的
+				lastClaim = os.clock()
+				call("AbandonQuest")
+				return true
+			end
+			return hunt(mob, nil, pick.Position)
+		end
+		if claimedAt and os.clock() - claimedAt < 3 then return true end -- 接了，等遊戲送任務內容過來
+		if travel(CFrame.new(pick.Position + Vector3.new(0, 4, 2)), 6) and os.clock() - lastClaim > 1.5 then
+			lastClaim = os.clock()
+			if claimedAt then -- 說接到了卻等不到內容：先照著打 60 秒
+				claimedAt, blind, blindUntil = nil, pick.Mob, os.clock() + 60
+				return true
+			end
+			-- 0 = 接到了，3 = 身上已經有別的任務，2 = 只能做一次而且做過了
+			local code = call("StartQuest", pick.Name, pick.Id)
+			if code == 3 then
+				call("AbandonQuest")
+			elseif code == 2 then
+				finished[pick.Name .. pick.Id] = true
+				chosen, chosenLevel = nil, nil
+			elseif code == 0 or code == nil then
+				claimedAt = os.clock()
+			end
+		end
+		return true
+	end
+	local function findFruit()
+		for _, item in ipairs(workspace:GetChildren()) do
+			if (item:IsA("Tool") or item:IsA("Model")) and item.Name:find("Fruit", 1, true) and not item:FindFirstChildOfClass("Humanoid") then
+				local handle = item:FindFirstChild("Handle") or item:FindFirstChildWhichIsA("BasePart", true)
+				if handle then return handle, item end
+			end
+		end
+	end
+	local function npcPosition(name) -- 同名的有好幾個，挑最近的
+		local _, root = body()
+		local best, bestDistance = nil, math.huge
+		for _, folder in ipairs({ workspace:FindFirstChild("NPCs") or false, ReplicatedStorage:FindFirstChild("NPCs") or false }) do
+			for _, npc in ipairs(folder and folder:GetChildren() or {}) do
+				if npc.Name == name then
+					local position = npc:GetPivot().Position
+					local distance = root and (position - root.Position).Magnitude or 0
+					if distance < bestDistance then best, bestDistance = position, distance end
+				end
+			end
+		end
+		return best
+	end
+	-- 飛到 NPC 旁：true 到了、false 還在路上、nil 這個海沒有
+	local function visit(name)
+		local position = npcPosition(name)
+		if not position then
+			once("npc" .. name, "這個海找不到 NPC：" .. name)
+			return nil
+		end
+		return travel(CFrame.new(position + Vector3.new(0, 3, 3)), 6)
+	end
+	-- 找地圖上的東西；離太遠遊戲會把整座島卸掉，這時先飛去那座島再找
+	-- 回傳 (部位, 是否還在路上)
+	local reachAt = {}
+	local function reach(place, ...)
+		local item = mapPart(...)
+		local found = item and (item:IsA("BasePart") and item or item:FindFirstChildWhichIsA("BasePart", true))
+		local key = table.concat({ ... }, "/")
+		if found then reachAt[key] = nil return found, true end
+		local position = place
+		if type(place) == "string" then
+			local origin = workspace:FindFirstChild("_WorldOrigin")
+			local locations = origin and origin:FindFirstChild("Locations")
+			local spot = locations and locations:FindFirstChild(place)
+			position = spot and spot.Position
+		end
+		if not position then return nil, false end
+		if travel(CFrame.new(position + Vector3.new(0, 120, 0)), 30) then
+			reachAt[key] = reachAt[key] or os.clock()
+			if os.clock() - reachAt[key] > 8 then -- 到了 8 秒還沒出現就是沒有
+				once("reach" .. key, "到了島上還是找不到：" .. key)
+				return nil, false
+			end
+		end
+		return nil, true
+	end
+	-- 踩一下：飛過去並送出碰觸
+	local function touch(part)
+		if not travel(part.CFrame + Vector3.new(0, 2, 0), 5) then return false end
+		local _, root = body()
+		if root and firetouchinterest then
+			firetouchinterest(root, part, 0)
+			task.wait()
+			firetouchinterest(root, part, 1)
+		end
+		return true
+	end
+
+	-- 工作清單：數字小的先做；做完（回傳 false）才輪到下一個
+	local tasks = {}
+	local function job(order, key, run)
+		tasks[#tasks + 1] = { order = order, key = key, run = run }
+		table.sort(tasks, function(a, b) return a.order < b.order end)
+	end
+	local function islandPosition()
+		local origin = workspace:FindFirstChild("_WorldOrigin")
+		local place = origin and origin:FindFirstChild("Locations") and cfg.Island and origin.Locations:FindFirstChild(cfg.Island)
+		return place and place.CFrame.Position
+	end
+	local travelToggle, hideAt, buying
+	job(250, "Fruit", function()
+		local handle = findFruit()
+		if not handle then return false end
+		once(handle, "找到果實：" .. handle.Parent.Name)
+		travel(handle.CFrame, 3)
+		return true
+	end)
+	job(800, "Mob", function()
+		if not cfg.MobName then return false end
+		local busy = hunt(cfg.MobName)
+		if not busy then once("mob" .. cfg.MobName, "這個海沒有這種怪：" .. cfg.MobName) end
+		return busy
+	end)
+	job(900, "Level", farmLevel)
+	job(950, "Near", function() return hunt(nil, cfg.NearRange) end)
+	local function step()
+		local _, root, humanoid = body()
+		if not root then return end
+		local farming = retreating or os.clock() - fightAt < 3
+		local ratio = humanoid.Health / math.max(humanoid.MaxHealth, 1) * 100
+		if not (cfg.Retreat and farming) then
+			retreating = false
+		elseif ratio < cfg.RetreatHp then
+			retreating = true
+		elseif ratio > 80 then
+			retreating = false
+		end
+		if not retreating then hideAt = nil end
+		if retreating then
+			-- 剛開始躲時決定一次高度，之後停在那裡回血
+			hideAt = hideAt or CFrame.new(root.Position + Vector3.new(0, 300, 0))
+			goal = hideAt
+			return
+		end
+		if buying then
+			local entry = buying
+			local position = npcPosition(entry[4])
+			if not position then
+				buying = nil
+				notify("這個海找不到賣「" .. entry[1] .. "」的 NPC")
+			elseif travel(CFrame.new(position + Vector3.new(0, 3, 3)), 6) then
+				buying = nil
+				notify("購買 " .. entry[1] .. "：" .. tostring((call(entry[2], entry[3]))))
+			end
+			return
+		end
+		if cfg.Travel then
+			local position = islandPosition()
+			if not position then travelToggle:Set(false) return end
+			if travel(CFrame.new(position + Vector3.new(0, 60, 0)), 10) then
+				travelToggle:Set(false)
+				notify("到了")
+			end
+			return
+		end
+		local busy = false
+		for _, entry in ipairs(tasks) do
+			if cfg[entry.key] then
+				S.current = entry.key
+				busy = entry.run()
+				if busy then break end
+			end
+		end
+		if not busy then S.current = nil end
+		if not busy and goal then release() end
+	end
+
+	local function loop(interval, callback)
+		task.spawn(function()
+			local lastError
+			while alive do
+				local ok, err = pcall(callback)
+				if not ok and err ~= lastError then
+					lastError = err
+					warn("[PW] Blox Fruits：" .. tostring(err))
+				end
+				task.wait(type(interval) == "function" and interval() or interval)
+			end
+		end)
+	end
+	isolated(loadModules)
+	loop(0.1, step)
+	loop(function() return cfg.Interval end, function()
+		if retreating or S.finishing and os.clock() - fightAt < 1 then return end
+		if cfg.Aura or cfg.Attack and os.clock() - fightAt < 1 then strike() end
+	end)
+	loop(2, function()
+		if not (quests and guide and registerHit) then loadModules() end
+		local character = body()
+		if not character then return end
+		if cfg.Buso and os.clock() - fightAt < 5 and not character:FindFirstChild("HasBuso") then call("Buso") end
+		if cfg.Ability and remotes:FindFirstChild("CommE") then remotes.CommE:FireServer("ActivateAbility") end
+		if cfg.Ken and remotes:FindFirstChild("CommE") then remotes.CommE:FireServer("Ken", true) end
+		if cfg.Awake and os.clock() - fightAt < 5 then -- 種族覺醒（V4）
+			local awakening = tool("Awakening")
+			if awakening and awakening:FindFirstChild("RemoteFunction") then
+				pcall(awakening.RemoteFunction.InvokeServer, awakening.RemoteFunction, true)
+			end
+		end
+		if cfg.Stats then
+			local data = LP:FindFirstChild("Data")
+			local points = data and data:FindFirstChild("Points")
+			if points and points.Value > 0 then call("AddPoint", cfg.Stat, points.Value) end
+		end
+		if cfg.Store then
+			for _, holder in ipairs({ LP.Backpack, character }) do
+				for _, tool in ipairs(holder:GetChildren()) do
+					local original = tool:IsA("Tool") and tool:GetAttribute("OriginalName")
+					if original and tool.Name:find("Fruit", 1, true) then call("StoreFruit", original, tool) end
+				end
+			end
+		end
+	end)
+	connect(LP.Idled, function()
+		if not cfg.AntiAfk then return end
+		local user = game:GetService("VirtualUser")
+		user:CaptureController()
+		user:ClickButton2(Vector2.new())
+	end)
+
+	---- 介面 ----
+	local function toggle(section, name, key)
+		local handle = section:CreateToggle({ Name = name, State = cfg[key], Callback = function(v) cfg[key] = v end })
+		S.handles[key] = handle
+		return handle
+	end
+	-- 會讓角色自己跑的開關；「全部停止」只關這些
+	local function runner(section, name, key)
+		if cfg[key] == nil then cfg[key] = false end
+		S.stoppable[#S.stoppable + 1] = key
+		return toggle(section, name, key)
+	end
+	local function slider(section, name, key, min, max, stepSize)
+		section:CreateSlider({ Name = name, Min = min, Max = max, State = cfg[key], Decimals = stepSize or 1, Callback = function(v) cfg[key] = v end })
+	end
+	local function namesOf(folderName, clean, filter)
+		local origin = workspace:FindFirstChild("_WorldOrigin")
+		local folder = origin and origin:FindFirstChild(folderName)
+		local seen, list = {}, {}
+		for _, item in ipairs(folder and folder:GetChildren() or {}) do
+			local name = clean and plain(item.Name) or item.Name
+			if not seen[name] and (not filter or item.Name:find(filter, 1, true)) then seen[name] = true list[#list + 1] = name end
+		end
+		table.sort(list)
+		if #list == 0 then list[1] = "(無)" end
+		return list
+	end
+	-- 怪和島的清單是遊戲給的，每個海不同，所以不存進設定檔
+	local function picker(section, name, key, folderName, clean, filter)
+		local list = namesOf(folderName, clean, filter)
+		local content = section:CreateDropdown({ Name = name, State = 1, Options = list, NoSave = true, Callback = function(i)
+			cfg[key] = list[i] ~= "(無)" and list[i] or nil
+		end })
+		return function()
+			local kept = cfg[key]
+			list = namesOf(folderName, clean, filter)
+			content.Options = list
+			content:Set(table.find(list, kept) or 1)
+		end
+	end
+
+	local farm = window:CreatePage({ Label = "刷怪", Icon = window.Style and "" or "rbxassetid://114280087699339" })
+	local main = farm:CreateSection({ Name = "自動刷怪", Key = "BF farm", Size = 290, Side = "Left" })
+	main:CreateButton({ Name = "全部停止", Callback = function()
+		for _, key in ipairs(S.stoppable) do
+			if S.handles[key] and cfg[key] then S.handles[key]:Set(false) end
+		end
+		if S.onStop then S.onStop() end
+		release()
+	end })
+	runner(main, "自動練等（接任務）", "Level")
+	runner(main, "只刷選的怪", "Mob")
+	local refreshMobs = picker(main, "怪物", "MobName", "EnemySpawns", true)
+	main:CreateButton({ Name = "重新整理怪物清單", Callback = refreshMobs })
+	runner(main, "刷附近的怪", "Near")
+	slider(main, "附近範圍", "NearRange", 50, 2000, 10)
+	toggle(main, "不移動，打身邊的怪", "Aura")
+	local grow = farm:CreateSection({ Name = "成長", Key = "BF grow", Size = 110, Side = "Left" })
+	toggle(grow, "自動點能力值", "Stats")
+	do
+		local stats = { "Melee", "Defense", "Sword", "Gun", "Demon Fruit" }
+		grow:CreateDropdown({ Name = "點哪一項", State = 1, Options = { "近戰", "防禦", "劍", "槍", "果實" }, Callback = function(i) cfg.Stat = stats[i] or "Melee" end })
+	end
+	local combatUI = farm:CreateSection({ Name = "打怪設定", Key = "BF fight", Size = 390, Side = "Right" })
+	do
+		local weapons = { "Melee", "Sword", "Blox Fruit" }
+		combatUI:CreateDropdown({ Name = "用什麼打", State = 1, Options = { "近戰", "劍", "果實" }, Callback = function(i) cfg.Weapon = weapons[i] or "Melee" end })
+	end
+	toggle(combatUI, "快速攻擊", "Attack")
+	slider(combatUI, "攻擊間隔 (秒)", "Interval", 0.1, 1, 0.05)
+	slider(combatUI, "攻擊距離", "Reach", 20, 80)
+	slider(combatUI, "站在怪上方", "Height", 5, 50)
+	toggle(combatUI, "聚怪", "Bring")
+	slider(combatUI, "聚怪數量", "BringCount", 2, 6)
+	toggle(combatUI, "自動開武裝色", "Buso")
+	toggle(combatUI, "自動開見聞色", "Ken")
+	toggle(combatUI, "自動開種族能力", "Ability")
+	toggle(combatUI, "自動開種族覺醒", "Awake")
+	toggle(combatUI, "血少往上躲", "Retreat")
+	slider(combatUI, "血量低於 %", "RetreatHp", 5, 80)
+
+	local magic = farm:CreateSection({ Name = "技能", Key = "BF skill", Size = 250, Side = "Left" })
+	toggle(magic, "打怪時放技能", "UseSkill")
+	for _, key in ipairs({ "Z", "X", "C", "V", "F" }) do toggle(magic, "用 " .. key .. " 技能", "Key" .. key) end
+	slider(magic, "按住幾秒", "Hold", 0.05, 3, 0.05)
+	local mastery = farm:CreateSection({ Name = "熟練度", Key = "BF mastery", Size = 130, Side = "Right" })
+	toggle(mastery, "殘血換武器練熟練度", "Mastery")
+	do
+		local weapons = { "Blox Fruit", "Gun", "Sword", "Melee" }
+		mastery:CreateDropdown({ Name = "練哪個", State = 1, Options = { "果實", "槍", "劍", "近戰" }, Callback = function(i) cfg.MasteryWeapon = weapons[i] or "Blox Fruit" end })
+	end
+	slider(mastery, "怪血量低於 %", "MasteryHp", 5, 90)
+	toggle(mastery, "輪流練所有的劍到 600", "SwordAll")
+
+	local world = window:CreatePage({ Label = "世界", Icon = window.Style and "" or "rbxassetid://85332511060401" })
+	local go = world:CreateSection({ Name = "飛行傳送", Key = "BF travel", Size = 230, Side = "Left" })
+	slider(go, "移動速度", "Speed", 100, 350, 5)
+	local refreshIslands = picker(go, "島", "Island", "Locations", false)
+	travelToggle = go:CreateToggle({ Name = "飛去選的島", State = false, NoSave = true, Callback = function(v)
+		cfg.Travel = v
+		if not v then release() end
+	end })
+	go:CreateButton({ Name = "重新整理島嶼清單", Callback = refreshIslands })
+	for i, info in ipairs({ { "去第一海", "TravelMain" }, { "去第二海", "TravelDressrosa" }, { "去第三海", "TravelZou" } }) do
+		go:CreateButton({ Name = info[1], Confirm = true, Callback = function()
+			if SEA == i then notify("已經在這個海了") return end
+			call(info[2])
+		end })
+	end
+	local fruit = world:CreateSection({ Name = "果實", Key = "BF fruit", Size = 90, Side = "Left" })
+	runner(fruit, "自動撿地上的果實", "Fruit")
+	toggle(fruit, "自動收進倉庫", "Store")
+
+	local shop = world:CreateSection({ Name = "商店", Key = "BF shop", Size = 150, Side = "Right" })
+	local ITEMS = {
+		{ "武裝色", "BuyHaki", "Buso" }, { "空中跳", "BuyHaki", "Geppo" }, { "剃", "BuyHaki", "Soru" }, { "見聞色", "KenTalk", "Buy" },
+		-- 武術要站在師傅旁邊才買得到，第四格是師傅的名字
+		{ "黑腳", "BuyBlackLeg", nil, "Dark Step Teacher" }, { "電擊", "BuyElectro", nil, "Mad Scientist" },
+		{ "魚人空手道", "BuyFishmanKarate", nil, "Water Kung-fu Teacher" }, { "超人", "BuySuperhuman", nil, "Martial Arts Master" },
+		{ "死亡腳", "BuyDeathStep", nil, "Phoeyu, the Reformed" }, { "鯊魚空手道", "BuySharkmanKarate", nil, "Sharkman Teacher" },
+		{ "電爪", "BuyElectricClaw", nil, "Previous Hero" }, { "龍爪", "BuyDragonTalon", nil, "Uzoth" },
+		{ "神人", "BuyGodhuman", nil, "Ancient Monk" }, { "血色藝術", "BuySanguineArt", nil, "Shafi" },
+	}
+	local item, labels = 1, {}
+	for i, entry in ipairs(ITEMS) do labels[i] = entry[1] end
+	shop:CreateDropdown({ Name = "商品", State = 1, Options = labels, NoSave = true, Callback = function(i) item = i end })
+	shop:CreateButton({ Name = "購買（武術會先飛到師傅旁）", Confirm = true, Callback = function()
+		local entry = ITEMS[item]
+		if entry[4] then buying = entry return end
+		notify("購買 " .. entry[1] .. "：" .. tostring((call(entry[2], entry[3]))))
+	end })
+	local code = ""
+	shop:CreateTextbox({ Name = "兌換碼", State = "", NoSave = true, Callback = function(text) code = text end })
+	shop:CreateButton({ Name = "兌換", Callback = function()
+		if code == "" or not remotes:FindFirstChild("Redeem") then return end
+		local ok, result = pcall(remotes.Redeem.InvokeServer, remotes.Redeem, code)
+		notify("兌換結果：" .. tostring(ok and result or "失敗"))
+	end })
+
+	local server = world:CreateSection({ Name = "伺服器", Key = "BF server", Size = 270, Side = "Right" })
+	toggle(server, "防止閒置被踢", "AntiAfk")
+	local hopping = false
+	local function hop(fewest)
+		local browser = ReplicatedStorage:FindFirstChild("__ServerBrowser")
+		if hopping or not browser then return end
+		hopping = true
+		notify("找伺服器中…")
+		local found = {}
+		for page = 1, 10 do
+			local ok, list = pcall(browser.InvokeServer, browser, page)
+			for id, info in pairs(ok and type(list) == "table" and list or {}) do
+				local count = type(info) == "table" and tonumber(info.Count)
+				if id ~= game.JobId and count and count <= Players.MaxPlayers - 2 then
+					found[#found + 1] = { id = id, count = count, order = math.random() }
+				end
+			end
+		end
+		table.sort(found, function(a, b)
+			if fewest and a.count ~= b.count then return a.count < b.count end
+			return a.order < b.order
+		end)
+		if found[1] and alive then
+			pcall(browser.InvokeServer, browser, "teleport", found[1].id)
+		else
+			notify("找不到可以換的伺服器")
+		end
+		hopping = false
+	end
+	server:CreateButton({ Name = "換伺服器", Callback = function() task.spawn(hop, false) end })
+	server:CreateButton({ Name = "換到人少的伺服器", Callback = function() task.spawn(hop, true) end })
+	server:CreateButton({ Name = "複製這個伺服器的 JobId", Callback = function()
+		if setclipboard then setclipboard(game.JobId) notify("已複製 JobId") end
+	end })
+	local jobId = ""
+	server:CreateTextbox({ Name = "JobId", State = "", NoSave = true, Callback = function(text) jobId = text:gsub("%s", "") end })
+	server:CreateButton({ Name = "進這個 JobId", Callback = function()
+		local browser = ReplicatedStorage:FindFirstChild("__ServerBrowser")
+		if browser and #jobId > 20 then pcall(browser.InvokeServer, browser, "teleport", jobId) end
+	end })
+	for _, team in ipairs({ { "換成海賊", "Pirates" }, { "換成海軍", "Marines" } }) do
+		server:CreateButton({ Name = team[1], Confirm = true, Callback = function() call("SetTeam2", team[2]) end })
+	end
+	-- 找不到目標時換伺服器：連續 20 秒都沒有才換
+	local absentAt = {}
+	function S.absent(key, found, switch)
+		if found or not cfg[switch] then absentAt[key] = nil return end
+		absentAt[key] = absentAt[key] or os.clock()
+		if os.clock() - absentAt[key] > 20 then
+			absentAt[key] = os.clock() + 20
+			task.spawn(hop, false)
+		end
+	end
+	-- 背包：名稱 → { Quantity, Mastery, IsOwned, type }；10 秒內重複問用同一份
+	local bag, bagAt = {}, -100
+	function S.inventory()
+		if os.clock() - bagAt < 10 then return bag end
+		local list = net("RF/GetAllItemValues")
+		if type(list) ~= "table" then return bag end
+		bagAt = os.clock()
+		local fresh = {}
+		isolated(function()
+			local items, names = require(ReplicatedStorage.ItemConfig), {}
+			for _, entry in ipairs(list) do
+				local id = entry.ItemId
+				if names[id] == nil then
+					local ok, found = pcall(function()
+						local item = items.match(id)
+						item = item.unwrap and item:unwrap() or item
+						return { StorageKey = item.Index.StorageKey, IdType = item.Index.IdType, kind = item.Moveset and item.Moveset.Type }
+					end)
+					names[id] = ok and type(found) == "table" and found or false
+				end
+				local index = names[id]
+				if index then
+					local record = fresh[index.StorageKey] or { type = index.IdType, kind = index.kind }
+					record[entry.Key] = entry.Value
+					fresh[index.StorageKey] = record
+				end
+			end
+		end)
+		bag = fresh
+		return bag
+	end
+	loop(15, function() -- 輪流練劍：手上這把練滿就換下一把
+		if not cfg.SwordAll then return end
+		local lowest, name
+		local equipped
+		for _, holder in ipairs({ LP.Backpack, LP.Character or LP.Backpack }) do
+			for _, item in ipairs(holder:GetChildren()) do
+				if item:IsA("Tool") and item.ToolTip == "Sword" then equipped = item.Name end
+			end
+		end
+		for key, record in pairs(S.inventory()) do
+			local level = tonumber(record.Mastery)
+			if record.kind == "Sword" and record.IsOwned and level and level < 600 then
+				if key == equipped then return end
+				if not lowest or level > lowest then lowest, name = level, key end
+			end
+		end
+		if name then call("LoadItem", name) else once("swords", "所有的劍都練到 600 了") end
+	end)
+
+	for key, value in pairs({
+		call = call, net = net, body = body, travel = travel, release = release, hunt = hunt, fight = fight, bombard = bombard,
+		clear = clear, find = find, enemies = enemies, plain = plain, notify = notify, once = once, isolated = isolated, loop = loop,
+		connect = connect, toggle = toggle, runner = runner, slider = slider, picker = picker, tool = tool, hold = hold, equip = equip,
+		giver = giver, nearestOf = nearestOf, reach = reach, world = world, visit = visit, npcPosition = npcPosition, touch = touch, job = job, mapPart = mapPart, skills = skills, press = press,
+		currentTask = currentTask, hop = hop, remotes = remotes, livingRoot = livingRoot, CASTLE = CASTLE, TEMPLE = TEMPLE,
+		getQuests = function() return quests end, alive = function() return alive end, hasQuest = function() return quest ~= nil end,
+		level = function() return LP:FindFirstChild("Data") and LP.Data:FindFirstChild("Level") and LP.Data.Level.Value or 0 end,
+	}) do S[key] = value end
+	local parts = {}
+	do
+		local ok, result = pcall((function()
+-- 打王分頁：選王、菁英、突襲、召喚王、骨頭與蛋糕
+return function(window, S)
+	local cfg, call, SEA = S.cfg, S.call, S.SEA
+	for key, value in pairs({ BossQuest = true, BossHop = false, EliteHop = false, SweetChalice = false, CakeHop = false, TyrantHop = false }) do cfg[key] = value end
+
+	---- 選的王 ----
+	local function short(name) return (name:gsub("^The ", "")) end
+	local function bossQuest(boss) -- 有些任務寫的名字少了 The
+		for name, group in pairs(S.getQuests() or {}) do
+			for id, quest in pairs(type(group) == "table" and group or {}) do
+				local mob = type(quest) == "table" and type(quest.Task) == "table" and next(quest.Task)
+				if mob and quest.Task[mob] == 1 and short(mob) == short(boss) then return name, id, quest end
+			end
+		end
+	end
+	local claimedFor, claimAt = nil, 0
+	-- 打王前先去接對應的任務；接不到就算了，直接打
+	local function prepare(boss)
+		if not cfg.BossQuest or S.currentTask() and short(S.currentTask()) == short(boss) then return true end
+		if claimedFor == boss and os.clock() - claimAt < 300 then return true end
+		local name, id, quest = bossQuest(boss)
+		local position = name and S.level() >= (quest.LevelReq or 0) and S.giver(name, quest.LevelReq, boss)
+		if not position then return true end
+		if S.travel(CFrame.new(position + Vector3.new(0, 4, 2)), 6) then
+			if S.hasQuest() then call("AbandonQuest") task.wait(0.3) end
+			call("StartQuest", name, id)
+			claimedFor, claimAt = boss, os.clock()
+			task.wait(0.5)
+			return true
+		end
+		return false
+	end
+	local function kill(names)
+		local target = S.find(names)
+		if not target then return false end
+		if prepare(S.plain(target.Name)) then S.fight(target) end
+		return true
+	end
+	S.kill = kill
+	S.job(400, "Boss", function()
+		if not cfg.BossName then return false end
+		local found = kill({ cfg.BossName })
+		S.absent("boss", found, "BossHop")
+		return found
+	end)
+	S.job(410, "AnyBoss", function()
+		local origin = workspace:FindFirstChild("_WorldOrigin")
+		local folder = origin and origin:FindFirstChild("EnemySpawns")
+		local names = {}
+		for _, part in ipairs(folder and folder:GetChildren() or {}) do
+			if part.Name:find("Boss]", 1, true) then names[#names + 1] = S.plain(part.Name) end
+		end
+		return kill(names)
+	end)
+
+	---- 菁英、突襲、工廠 ----
+	local ELITES = { "Deandre", "Diablo", "Urban" }
+	local eliteAt = -100
+	S.job(300, "Elite", function()
+		if SEA ~= 3 then S.once("elite", "菁英獵人只在第三海") return false end
+		local target = S.find(ELITES)
+		S.absent("elite", target, "EliteHop")
+		if not target then return false end
+		if not table.find(ELITES, S.currentTask() or "") and os.clock() - eliteAt > 60 then
+			local arrived = S.visit("Elite Hunter")
+			if arrived == false then return true end
+			if S.hasQuest() then call("AbandonQuest") task.wait(0.3) end
+			call("EliteHunter")
+			eliteAt = os.clock()
+			task.wait(0.5)
+		end
+		return S.fight(target)
+	end)
+	S.job(310, "PirateRaid", function() -- 海上城堡的海賊突襲
+		return SEA == 3 and S.clear(Vector3.new(-5496, 313, -2841), 600)
+	end)
+	S.job(320, "Factory", function() -- 工廠核心
+		local core = SEA == 2 and S.find({ "Core" })
+		return core and S.fight(core) or false
+	end)
+
+	---- 召喚 ----
+	local function offer(item, place, ...) -- 身上有召喚道具就拿去祭壇
+		if not S.tool(item) then return false end
+		local altar, going = S.reach(place, ...)
+		if not altar then return going end
+		S.hold(item)
+		S.touch(altar)
+		return true
+	end
+	S.job(330, "Darkbeard", function()
+		return SEA == 2 and (kill({ "Darkbeard" }) or offer("Fist of Darkness", "Dark Arena", "DarkbeardArena", "Summoner", "Detection"))
+	end)
+	S.job(340, "SoulReaper", function()
+		return SEA == 3 and (kill({ "Soul Reaper" }) or offer("Hallow Essence", "Haunted Castle", "Haunted Castle", "Summoner", "Detection"))
+	end)
+	-- rip_indra：三個色塊要換上對應的武裝色顏色去踩，踩亮了才能放聖杯
+	local HAKI = { ["Hot pink"] = "Winter Sky", ["Really red"] = "Pure Red", ["Oyster"] = "Snow White" }
+	S.job(350, "Indra", function()
+		if SEA ~= 3 then return false end
+		if kill({ "rip_indra True Form", "rip_indra" }) then return true end
+		if not S.tool("God's Chalice") then return false end
+		local ground, going = S.reach(S.CASTLE, "Boat Castle", "Summoner", "Circle")
+		if not ground then return going end
+		local circle = S.mapPart("Boat Castle", "Summoner", "Circle")
+		for _, button in ipairs(circle and circle:GetChildren() or {}) do
+			local light = button:IsA("BasePart") and button:FindFirstChild("Part")
+			local color = light and HAKI[button.BrickColor.Name]
+			if color and light.BrickColor.Name ~= "Lime green" then
+				call("activateColor", color)
+				S.touch(button)
+				return true
+			end
+		end
+		return offer("God's Chalice", S.CASTLE, "Boat Castle", "Summoner", "Detection")
+	end)
+
+	---- 蛋糕王子、麵團王 ----
+	local CAKE = { "Cookie Crafter", "Cake Guard", "Baking Staff", "Head Baker" }
+	local function farmAny(names, center) -- 幾種怪輪流打，場上有哪種先打哪種
+		local target = S.nearestOf(names)
+		if target then return S.fight(target) end
+		for _, name in ipairs(names) do
+			if S.hunt(name) then return true end
+		end
+		return false
+	end
+	local cakeAt = -100
+	S.job(710, "Cake", function()
+		if SEA ~= 3 then S.once("cake", "蛋糕王子只在第三海") return false end
+		if kill({ "Cake Prince", "Dough King" }) then return true end
+		if cfg.SweetChalice and S.tool("God's Chalice") and not S.tool("Sweet Chalice") then
+			local cocoa = S.inventory()["Conjured Cocoa"]
+			if cocoa and (tonumber(cocoa.Quantity) or 0) >= 10 then
+				if S.visit("Sweet Crafter") then call("SweetChaliceNpc") task.wait(1) end
+				return true
+			end
+		end
+		if os.clock() - cakeAt > 5 then
+			cakeAt = os.clock()
+			local text = call("CakePrinceSpawner", true)
+			if type(text) == "string" and text:find("open the portal", 1, true) then call("CakePrinceSpawner") end
+		end
+		return farmAny(CAKE)
+	end)
+
+	---- 骨頭、天空暴君 ----
+	S.job(700, "Bones", function()
+		if SEA ~= 3 then S.once("bones", "骨頭只在第三海的鬧鬼城堡") return false end
+		return farmAny({ "Reborn Skeleton", "Living Zombie", "Demonic Soul", "Posessed Mummy" })
+	end)
+	S.loop(5, function()
+		if cfg.BoneGacha and SEA == 3 then call("Bones", "Buy", 1, 1) end
+	end)
+	S.job(720, "Tyrant", function()
+		if SEA ~= 3 then S.once("tyrant", "天空暴君只在第三海的提基前哨") return false end
+		return kill({ "Tyrant of the Skies" }) or farmAny({ "Serpent Hunter", "Skull Slayer", "Isle Champion", "Sun-kissed Warrior" })
+	end)
+
+	---- 材料 ----
+	local MATERIALS = {
+		{ "皮革＋廢鐵", { "Brute", "Pirate" }, { "Marine Captain", "Pirate Millionaire" }, { "Jungle Pirate", "Pirate Millionaire" } },
+		{ "天使之翼", { "Shanda", "Royal Squad", "Royal Soldier" } },
+		{ "岩漿礦", { "Military Soldier", "Military Spy" }, { "Magma Ninja", "Lava Pirate" } },
+		{ "魚尾", { "Fishman Warrior", "Fishman Commando" }, nil, { "Fishman Raider", "Fishman Captain" } },
+		{ "放射性材料", nil, { "Factory Staff" } },
+		{ "神秘水滴", nil, { "Sea Soldier", "Water Fighter" } },
+		{ "靈質", nil, { "Ship Deckhand", "Ship Engineer", "Ship Steward", "Ship Officer" } },
+		{ "吸血鬼獠牙", nil, { "Vampire" } },
+		{ "迷你象牙", nil, nil, { "Mythological Pirate" } },
+		{ "龍鱗", nil, nil, { "Dragon Crew Archer", "Dragon Crew Warrior" } },
+		{ "火藥", nil, nil, { "Pistol Billionaire" } },
+		{ "魔法可可", nil, nil, { "Cocoa Warrior", "Chocolate Bar Battler", "Sweet Thief", "Candy Rebel" } },
+		{ "惡魔殘息", nil, nil, { "Demonic Soul" } },
+	}
+	cfg.MaterialIndex = 1
+	S.job(750, "Material", function()
+		local entry = MATERIALS[cfg.MaterialIndex]
+		local names = entry and entry[(SEA or 1) + 1]
+		if not names then S.once("material" .. tostring(cfg.MaterialIndex), "這個海打不到這種材料：" .. entry[1]) return false end
+		return farmAny(names)
+	end)
+	S.farmAny = farmAny
+
+	---- 介面 ----
+	local page = window:CreatePage({ Label = "打王", Icon = window.Style and "" or "rbxassetid://114280087699339" })
+	local boss = page:CreateSection({ Name = "王", Key = "BF boss", Size = 230, Side = "Left" })
+	S.runner(boss, "打選的王", "Boss")
+	local refresh = S.picker(boss, "王", "BossName", "EnemySpawns", true, "Boss]")
+	boss:CreateButton({ Name = "重新整理王清單", Callback = refresh })
+	S.runner(boss, "場上有王就打", "AnyBoss")
+	S.toggle(boss, "打王前先接任務", "BossQuest")
+	S.toggle(boss, "選的王不在就換伺服器", "BossHop")
+	local event = page:CreateSection({ Name = "菁英與突襲", Key = "BF event", Size = 150, Side = "Left" })
+	S.runner(event, "菁英獵人（第三海）", "Elite")
+	S.toggle(event, "沒有菁英就換伺服器", "EliteHop")
+	S.runner(event, "海賊突襲（第三海城堡）", "PirateRaid")
+	S.runner(event, "工廠核心（第二海）", "Factory")
+	local summon = page:CreateSection({ Name = "召喚與打召喚王", Key = "BF summon", Size = 210, Side = "Right" })
+	S.runner(summon, "黑鬍子（第二海）", "Darkbeard")
+	S.runner(summon, "靈魂收割者", "SoulReaper")
+	S.runner(summon, "rip_indra（含踩色塊）", "Indra")
+	S.runner(summon, "蛋糕王子／麵團王", "Cake")
+	S.toggle(summon, "有聖杯就做甜聖杯", "SweetChalice")
+	S.runner(summon, "天空暴君", "Tyrant")
+	local gather = page:CreateSection({ Name = "骨頭與材料", Key = "BF material", Size = 150, Side = "Right" })
+	S.runner(gather, "刷骨頭", "Bones")
+	S.toggle(gather, "自動用骨頭抽獎", "BoneGacha")
+	S.runner(gather, "刷材料", "Material")
+	local labels = {}
+	for i, entry in ipairs(MATERIALS) do labels[i] = entry[1] end
+	gather:CreateDropdown({ Name = "材料", State = 1, Options = labels, Callback = function(i) cfg.MaterialIndex = i end })
+	return function() end
+end
+		end)(), window, S)
+		if ok then parts[#parts + 1] = result else warn("[PW] bf_boss 沒有載入：" .. tostring(result)) end
+	end
+	do
+		local ok, result = pcall((function()
+-- 副本分頁：果實副本、Law、洞窟地下城
+return function(window, S)
+	local cfg, call, SEA, LP = S.cfg, S.call, S.SEA, S.LP
+	local CHIPS = { "Flame", "Ice", "Quake", "Light", "Dark", "Spider", "Magma", "Buddha", "Sand", "Phoenix", "Dough" }
+	cfg.Chip, cfg.ChipPay, cfg.RaidBuy, cfg.RaidStart, cfg.Awaken = "Flame", "Beli", false, false, false
+
+	local function clickButton(part) -- 站到按鈕旁再按
+		local detector = part and part:FindFirstChildOfClass("ClickDetector")
+		if not detector then return false end
+		if S.travel(part.CFrame + Vector3.new(0, 4, 0), 8) and fireclickdetector then
+			fireclickdetector(detector)
+			task.wait(1)
+		end
+		return true
+	end
+	S.clickButton = clickButton
+	-- 副本裡的島叫 Island 1～5，號碼最大的那座就是現在該去的
+	local function raidIsland()
+		local _, root = S.body()
+		local origin = workspace:FindFirstChild("_WorldOrigin")
+		local places = origin and origin:FindFirstChild("Locations")
+		if not root or not places then return end
+		for number = 5, 1, -1 do
+			for _, place in ipairs(places:GetChildren()) do
+				if place.Name == "Island " .. number and (place.Position - root.Position).Magnitude < 4500 then return place end
+			end
+		end
+	end
+	local function cheapFruit() -- 拿最便宜的果實換晶片：只用身上的，不動倉庫
+		for _, item in ipairs(LP.Backpack:GetChildren()) do
+			if item:IsA("Tool") and item:GetAttribute("OriginalName") and item.Name:find("Fruit", 1, true) then return item end
+		end
+	end
+	local buyAt, startAt = -100, -100
+	S.job(100, "Raid", function()
+		if SEA == 1 then S.once("raid", "副本要到第二海或第三海") return false end
+		local island = raidIsland()
+		if island then
+			if S.clear(island.Position, 1200) then return true end
+			S.travel(CFrame.new(island.Position + Vector3.new(0, 70, 0)), 20)
+			return true
+		end
+		if S.tool("Special Microchip") then
+			if not cfg.RaidStart or os.clock() - startAt < 15 then return false end
+			local building = SEA == 2 and "CircleIsland" or "Boat Castle"
+			local near = SEA == 2 and Vector3.new(-6438, 130, -4501) or Vector3.new(-5034, 195, -2950)
+			local button, going = S.reach(near, building, "RaidSummon2", "Button", "Main")
+			if not button then return going end
+			local _, root = S.body()
+			local close = root and (root.Position - button.Position).Magnitude < 12
+			clickButton(button)
+			if close then startAt = os.clock() end
+			return true
+		end
+		if cfg.RaidBuy and os.clock() - buyAt > 10 then
+			buyAt = os.clock()
+			local fruit = cfg.ChipPay == "Fruit" and cheapFruit() or nil
+			if cfg.ChipPay ~= "Fruit" or fruit then
+				local result = call("RaidsNpc", "Select", cfg.Chip, cfg.ChipPay, fruit)
+				if result == 0 then S.once("raidlevel", "副本要 1100 等")
+				elseif type(result) == "string" then S.once("raid" .. result, "買晶片：" .. result) end
+			end
+		end
+		return false
+	end)
+	S.loop(4, function()
+		if cfg.Awaken and SEA ~= 1 and raidIsland() then
+			call("Awakener", "Check")
+			call("Awakener", "Awaken")
+		end
+	end)
+
+	---- Law ----
+	local lawAt = -100
+	S.job(110, "Law", function()
+		if SEA ~= 2 then S.once("law", "Law 副本在第二海") return false end
+		local law = S.find({ "Order" })
+		if law then return S.fight(law) end
+		if S.tool("Microchip") then
+			if os.clock() - lawAt < 15 then return false end
+			local button, going = S.reach(Vector3.new(-6438, 130, -4501), "CircleIsland", "RaidSummon", "Button", "Main")
+			if not button then return going end
+			local _, root = S.body()
+			if root and (root.Position - button.Position).Magnitude < 12 then lawAt = os.clock() end
+			return clickButton(button)
+		end
+		if cfg.LawBuy and os.clock() - buyAt > 10 then
+			buyAt = os.clock()
+			call("BlackbeardReward", "Microchip", "2")
+		end
+		return false
+	end)
+
+	---- 洞窟地下城：先清怪，再撿鑰匙，再去開門 ----
+	local tags = game:GetService("CollectionService")
+	local function pivot(item) return item:IsA("BasePart") and item.Position or item:IsA("Model") and item:GetPivot().Position end
+	local function closest(tag, accept)
+		local _, root = S.body()
+		local best, bestDistance = nil, 3000
+		for _, item in ipairs(root and tags:GetTagged(tag) or {}) do
+			local position = item:IsDescendantOf(workspace) and pivot(item)
+			if position and (not accept or accept(item)) then
+				local distance = (position - root.Position).Magnitude
+				if distance < bestDistance then best, bestDistance = item, distance end
+			end
+		end
+		return best
+	end
+	local function prompt(item) -- 走過去按互動鍵
+		local action = item:FindFirstChildWhichIsA("ProximityPrompt", true)
+		if S.travel(CFrame.new(pivot(item) + Vector3.new(0, 3, 0)), 6) and action and action.Enabled and fireproximityprompt then
+			fireproximityprompt(action)
+			task.wait(0.5)
+		end
+	end
+	S.prompt = prompt
+	local function hasPrompt(item)
+		local action = item:FindFirstChildWhichIsA("ProximityPrompt", true)
+		return action and action.Enabled
+	end
+	S.job(120, "Cave", function()
+		local foe = closest("CaveDungeonEnemy", function(item) return S.livingRoot(item) ~= nil end)
+		if foe then return S.fight(foe) end
+		local target = closest("CaveDungeonKey") or closest("CaveDungeonChest", hasPrompt) or closest("CaveDungeonDoor", hasPrompt)
+		if not target then return false end
+		prompt(target)
+		return true
+	end)
+
+	---- 介面 ----
+	local page = window:CreatePage({ Label = "副本", Icon = window.Style and "" or "rbxassetid://114280087699339" })
+	local raid = page:CreateSection({ Name = "果實副本", Key = "BF raid", Size = 230, Side = "Left" })
+	S.runner(raid, "自動打副本", "Raid")
+	local chips = { "火焰", "冰", "地震", "光", "黑暗", "蜘蛛", "岩漿", "大佛", "沙", "鳳凰（進階）", "麵團（進階）" }
+	raid:CreateDropdown({ Name = "晶片", State = 1, Options = chips, Callback = function(i) cfg.Chip = CHIPS[i] or "Flame" end })
+	local pays = { "Beli", "Fragments", "Fruit" }
+	raid:CreateDropdown({ Name = "用什麼買", State = 1, Options = { "貝里", "碎片", "身上的果實" }, Callback = function(i) cfg.ChipPay = pays[i] or "Beli" end })
+	S.toggle(raid, "自動買晶片", "RaidBuy")
+	S.toggle(raid, "自動按開始", "RaidStart")
+	S.toggle(raid, "打完自動覺醒", "Awaken")
+	local law = page:CreateSection({ Name = "Law 副本（第二海）", Key = "BF law", Size = 90, Side = "Right" })
+	S.runner(law, "自動打 Law", "Law")
+	S.toggle(law, "自動買 Law 晶片（花碎片）", "LawBuy")
+	local cave = page:CreateSection({ Name = "洞窟地下城", Key = "BF cave", Size = 60, Side = "Right" })
+	S.runner(cave, "清怪、撿鑰匙、開門", "Cave")
+	return function() end
+end
+		end)(), window, S)
+		if ok then parts[#parts + 1] = result else warn("[PW] bf_raid 沒有載入：" .. tostring(result)) end
+	end
+	do
+		local ok, result = pcall((function()
+-- 海上分頁：開船、海上事件、找島、狐狸島、史前島、莓果、釣魚
+return function(window, S)
+	local cfg, call, net, SEA, LP = S.cfg, S.call, S.net, S.SEA, S.LP
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local tags = game:GetService("CollectionService")
+	cfg.BoatName, cfg.Zone, cfg.FindWhat, cfg.SeaWeapon, cfg.SeaHeight = "Dinghy", 6, "MysticIsland", "Blox Fruit", 60
+	cfg.SeaFish, cfg.SeaShip, cfg.SeaBeast, cfg.FishReel = true, true, true, false
+
+	---- 開船：現在的船由伺服器模擬，只能坐上舵再給方向，不能直接搬船 ----
+	local drive, restoreInput = nil, nil
+	S.isolated(function()
+		pcall(function()
+			local input = require(ReplicatedStorage.Controllers.BoatController.Input)
+			local old = input.sampleAxes
+			input.sampleAxes = function()
+				if drive then return drive[1], drive[2] end
+				return old()
+			end
+			restoreInput = function() input.sampleAxes = old end
+		end)
+	end)
+	local driveAt = 0
+	S.loop(0.3, function() -- 沒人在指揮就放開油門
+		if drive and os.clock() - driveAt > 0.5 then drive = nil end
+	end)
+	local function myBoat()
+		local folder = workspace:FindFirstChild("Boats")
+		for _, boat in ipairs(folder and folder:GetChildren() or {}) do
+			local owner = boat:FindFirstChild("Owner")
+			if owner and (owner.Value == LP or tostring(owner.Value) == LP.Name) and boat:FindFirstChild("VehicleSeat") then return boat end
+		end
+	end
+	local boughtAt, sitAt = -100, -100
+	-- 往 target 開；沒船先買，沒坐上先坐上
+	local function sail(target)
+		local _, root, humanoid = S.body()
+		if not root then return end
+		local boat = myBoat()
+		if not boat then
+			local arrived = S.visit("Boat Dealer")
+			if arrived and os.clock() - boughtAt > 4 then
+				boughtAt = os.clock()
+				local result = call("BuyBoat", cfg.BoatName)
+				if result ~= 1 then S.once("boat" .. tostring(result), "買船沒成功（" .. tostring(result) .. "），可能錢或等級不夠，換一種船試試") end
+				task.wait(1.5)
+			end
+			return
+		end
+		local helm = boat.VehicleSeat
+		if helm:GetAttribute("ServerSeatOccupant") ~= LP.UserId or not humanoid.Sit then
+			if S.travel(helm.CFrame + Vector3.new(0, 4, 0), 10) and os.clock() - sitAt > 1.5 then
+				sitAt = os.clock()
+				S.release() -- 身上有推力會被踢下船
+				root.CFrame = helm.CFrame + Vector3.new(0, 3.5, 0)
+				root.AssemblyLinearVelocity = Vector3.zero
+				task.wait(0.2)
+				local seat = ReplicatedStorage.Modules.Net:FindFirstChild("RE/ServerSeat")
+				if seat then seat:FireServer("Sit", helm) end
+				task.wait(0.8)
+			end
+			return
+		end
+		S.release()
+		local offset = boat:GetPivot():PointToObjectSpace(target)
+		local angle = math.atan2(offset.X, -offset.Z)
+		drive, driveAt = { math.abs(angle) > 1.2 and 0.4 or 1, math.clamp(angle * 1.5, -1, 1) }, os.clock()
+		return Vector3.new(offset.X, 0, offset.Z).Magnitude
+	end
+	-- 第三海的危險海域 1～6，往西越遠越危險
+	local ZONES = { Vector3.new(-21998, 0, -682), Vector3.new(-26779, 0, -822), Vector3.new(-31171, 0, -2256),
+		Vector3.new(-34054, 0, -2560), Vector3.new(-38887, 0, -2162), Vector3.new(-44541, 0, -1244) }
+	local home, side = nil, 1
+	local function patrol() -- 在海域裡來回開
+		local center = SEA == 3 and ZONES[cfg.Zone]
+		if not center then
+			local _, root = S.body()
+			home = home or root and root.Position + root.CFrame.LookVector * 4000
+			center = home
+		end
+		if not center then return end
+		local distance = sail(Vector3.new(center.X, 0, center.Z + side * 1500))
+		if distance and distance < 250 then side = -side end
+	end
+
+	---- 海上事件 ----
+	local FISH = { "Shark", "Piranha", "Terrorshark", "Fish Crew Member" }
+	local function seaTarget()
+		local _, root = S.body()
+		if not root then return end
+		local best, bestDistance, kind = nil, 1500, nil
+		local function offer(part, what)
+			local distance = part and (part.Position - root.Position).Magnitude
+			if distance and distance < bestDistance then best, bestDistance, kind = part, distance, what end
+		end
+		local folder = workspace:FindFirstChild("Enemies")
+		for _, model in ipairs(folder and folder:GetChildren() or {}) do
+			local engine = model:FindFirstChild("Engine")
+			local health = model:FindFirstChild("Health")
+			if engine and cfg.SeaShip and not (health and health:IsA("ValueBase") and health.Value <= 0) then
+				offer(engine, "ship")
+			elseif cfg.SeaFish and table.find(FISH, S.plain(model.Name)) then
+				offer((S.livingRoot(model)), "fish")
+			end
+		end
+		local beasts = cfg.SeaBeast and workspace:FindFirstChild("SeaBeasts")
+		for _, beast in ipairs(beasts and beasts:GetChildren() or {}) do -- 海獸和利維坦都在這裡
+			local health = beast:FindFirstChild("Health")
+			if not (health and health:IsA("ValueBase") and health.Value <= 0) then
+				offer(beast:FindFirstChild("HumanoidRootPart") or beast:FindFirstChildWhichIsA("BasePart", true), "beast")
+			end
+		end
+		return best, kind
+	end
+	S.job(200, "SeaEvent", function()
+		if SEA == 1 then S.once("sea1", "海上事件要到第二海或第三海") return false end
+		local part, kind = seaTarget()
+		if part then
+			drive = nil
+			if kind == "fish" then return S.fight(part.Parent) end
+			return S.bombard(part, cfg.SeaHeight)
+		end
+		if cfg.FindIsland then return false end -- 交給找島去開船
+		patrol()
+		return true
+	end)
+
+	---- 找島 ----
+	local ISLANDS = {
+		{ "海市蜃樓島", "MysticIsland" }, { "狐狸島", "KitsuneIsland" }, { "史前島", "PrehistoricIsland" }, { "冰凍次元", "Frozen Dimension" },
+	}
+	local function islandOf(key)
+		local origin = workspace:FindFirstChild("_WorldOrigin")
+		local places = origin and origin:FindFirstChild("Locations")
+		local names = { MysticIsland = "Mirage Island", KitsuneIsland = "Kitsune Island", PrehistoricIsland = "Prehistoric Island" }
+		local model = S.mapPart(key)
+		local place = places and (places:FindFirstChild(names[key] or key))
+		if model then return model:GetPivot().Position end
+		return place and place.Position
+	end
+	S.islandOf = islandOf
+	-- 島在但還沒載入（太遠）就先飛過去；回傳島的模型
+	local function approach(key)
+		local model = S.mapPart(key)
+		if model then return model, true end
+		local position = islandOf(key)
+		if not position then return nil, false end
+		S.travel(CFrame.new(position + Vector3.new(0, 150, 0)), 30)
+		return nil, true
+	end
+	S.job(210, "FindIsland", function()
+		if SEA ~= 3 then S.once("find", "這些島只在第三海出現") return false end
+		if islandOf(cfg.FindWhat) then
+			S.notify("找到了！")
+			S.handles.FindIsland:Set(false)
+			return false
+		end
+		patrol()
+		return true
+	end)
+	S.job(220, "GoIsland", function()
+		local position = islandOf(cfg.FindWhat)
+		if not position then S.once("noisland", "這個伺服器現在沒有這座島") return false end
+		local dealer = cfg.FindWhat == "MysticIsland" and S.npcPosition("Advanced Fruit Dealer")
+			or cfg.FindWhat == "PrehistoricIsland" and S.npcPosition("Fossil Expert")
+		S.travel(CFrame.new((dealer or position + Vector3.new(0, 150, 0)) + Vector3.new(0, 4, 0)), 6)
+		return true
+	end)
+
+	---- 狐狸島：收藍火、交給神社 ----
+	S.job(180, "Kitsune", function()
+		local land, going = approach("KitsuneIsland")
+		if not land then return going end
+		for _, item in ipairs(workspace:GetChildren()) do
+			local ember = item.Name:find("Ember", 1, true) and (item:IsA("BasePart") and item or item:FindFirstChildWhichIsA("BasePart", true))
+			if ember then
+				S.travel(ember.CFrame, 3)
+				return true
+			end
+		end
+		local shrine = S.mapPart("KitsuneIsland", "ShrineDialogPart")
+		if shrine and S.travel(shrine.CFrame + Vector3.new(0, 5, 0), 8) then
+			local statue = ReplicatedStorage.Modules.Net:FindFirstChild("RE/TouchKitsuneStatue")
+			if statue then statue:FireServer() end
+			if cfg.KitsunePray then net("RF/KitsuneStatuePray") end
+			task.wait(1)
+		end
+		return true
+	end)
+
+	---- 史前島：啟動、打熔岩魔像、收骨頭和龍蛋 ----
+	S.job(190, "Prehistoric", function()
+		local island, going = approach("PrehistoricIsland")
+		if not island then return going end
+		local core = island:FindFirstChild("Core")
+		if not core then return false end
+		if S.clear(island:GetPivot().Position, 1500) then return true end
+		for _, item in ipairs(workspace:GetChildren()) do
+			if item.Name == "DinoBone" and item:IsA("BasePart") then
+				S.travel(item.CFrame, 3)
+				return true
+			end
+		end
+		for _, name in ipairs({ "SpawnedDragonEggs", "PrehistoricRelic" }) do
+			local holder = core:FindFirstChild(name)
+			local action = holder and holder:FindFirstChildWhichIsA("ProximityPrompt", true)
+			local part = action and action.Enabled and action:FindFirstAncestorWhichIsA("BasePart")
+			if part then
+				if S.travel(part.CFrame + Vector3.new(0, 4, 0), 6) and fireproximityprompt then
+					fireproximityprompt(action)
+					task.wait(1)
+				end
+				return true
+			end
+		end
+		return false
+	end)
+
+	---- 莓果 ----
+	local berryAt = -100
+	S.job(650, "Berry", function()
+		local _, root = S.body()
+		if not root then return false end
+		local best, bestKey, bestPosition, bestDistance = nil, nil, nil, math.huge
+		for _, streamed in ipairs(tags:GetTagged("BerryBushStreamed")) do
+			local bush = streamed.Parent
+			for key in pairs(streamed:GetAttributes()) do
+				local where = key:sub(1, 12) == "_BerryCFrame" and bush and bush:GetAttribute(key)
+				local base = bush and bush:GetAttribute("CFrame")
+				if typeof(where) == "CFrame" and typeof(base) == "CFrame" then
+					local position = (base * where).Position
+					local distance = (position - root.Position).Magnitude
+					if distance < bestDistance then best, bestKey, bestPosition, bestDistance = bush, key, position, distance end
+				end
+			end
+		end
+		if best then
+			if S.travel(CFrame.new(bestPosition + Vector3.new(0, 3, 0)), 8) and os.clock() - berryAt > 0.6 then
+				berryAt = os.clock()
+				net("RF/ClaimBerry", best.Name, bestKey)
+			end
+			return true
+		end
+		for _, bush in ipairs(tags:GetTagged("BerryBush")) do -- 還沒載入的叢，先飛過去看
+			local where = bush:GetAttribute("CFrame")
+			if typeof(where) == "CFrame" and not (S.seenBush and S.seenBush[bush]) then
+				if S.travel(where + Vector3.new(0, 20, 0), 25) then
+					S.seenBush = S.seenBush or {}
+					S.seenBush[bush] = true
+					task.wait(0.5)
+				end
+				return true
+			end
+		end
+		S.seenBush = nil
+		return false
+	end)
+
+	---- 釣魚：你拋竿，魚上鉤後自動收 ----
+	local fishing = ReplicatedStorage:FindFirstChild("FishReplicated")
+	fishing = fishing and fishing:FindFirstChild("FishingRequest")
+	for _, remote in ipairs(ReplicatedStorage.Modules.Net:GetChildren()) do
+		if remote.Name == "RE/FishingRemote" and remote:IsA("RemoteEvent") then
+			S.connect(remote.OnClientEvent, function(player, what)
+				if not cfg.FishReel or not fishing or player ~= LP or what ~= "SpawnFishOnBob" then return end
+				task.wait(0.3)
+				pcall(fishing.InvokeServer, fishing, "Catching", true, { fastBite = true })
+				task.wait(4)
+				pcall(fishing.InvokeServer, fishing, "Catch", 1, 0, 1)
+			end)
+		end
+	end
+
+	---- 介面 ----
+	local page = window:CreatePage({ Label = "海上", Icon = window.Style and "" or "rbxassetid://85332511060401" })
+	local boat = page:CreateSection({ Name = "船", Key = "BF boat", Size = 130, Side = "Left" })
+	local BOATS = { "Dinghy", "PirateSloop", "PirateBrigade", "PirateGrandBrigade", "MarineSloop", "MarineBrigade", "MarineGrandBrigade", "Miracle", "The Sentinel", "Guardian", "Lantern", "Sleigh", "Beast Hunter", "Brig" }
+	boat:CreateDropdown({ Name = "買哪種船", State = 1, Options = { "小艇（免費）", "海賊單桅船", "海賊雙桅船", "海賊大雙桅船", "海軍單桅船", "海軍雙桅船", "海軍大雙桅船", "奇蹟號", "哨兵號", "守護者號", "燈籠號", "雪橇", "獵獸號", "橫帆船" },
+		Callback = function(i) cfg.BoatName = BOATS[i] or "Dinghy" end })
+	S.slider(boat, "危險海域（第三海）", "Zone", 1, 6)
+	S.runner(boat, "自動開船到海域", "Sail")
+	S.job(230, "Sail", function() patrol() return true end)
+	local event = page:CreateSection({ Name = "海上事件", Key = "BF sea", Size = 230, Side = "Left" })
+	S.runner(event, "自動打海上事件", "SeaEvent")
+	S.toggle(event, "打鯊魚、食人魚、魚人船員", "SeaFish")
+	S.toggle(event, "打海賊船、鬼船", "SeaShip")
+	S.toggle(event, "打海獸、利維坦", "SeaBeast")
+	local weapons = { "Blox Fruit", "Melee", "Sword", "Gun" }
+	event:CreateDropdown({ Name = "打船和海獸用", State = 1, Options = { "果實技能", "近戰技能", "劍技能", "槍技能" }, Callback = function(i) cfg.SeaWeapon = weapons[i] or "Blox Fruit" end })
+	S.slider(event, "停在目標上方", "SeaHeight", 20, 300, 5)
+	local find = page:CreateSection({ Name = "找島", Key = "BF find", Size = 130, Side = "Right" })
+	local labels = {}
+	for i, entry in ipairs(ISLANDS) do labels[i] = entry[1] end
+	find:CreateDropdown({ Name = "哪座島", State = 1, Options = labels, Callback = function(i) cfg.FindWhat = ISLANDS[i][2] end })
+	S.runner(find, "開船找到為止", "FindIsland")
+	S.runner(find, "飛到那座島", "GoIsland")
+	find:CreateButton({ Name = "打開利維坦大門", Callback = function() call("OpenLeviathanGate") end })
+	local special = page:CreateSection({ Name = "特殊島", Key = "BF island", Size = 110, Side = "Right" })
+	S.runner(special, "狐狸島：收藍火", "Kitsune")
+	S.toggle(special, "自動把藍火獻給神社", "KitsunePray")
+	S.runner(special, "史前島：打魔像、收骨頭和蛋", "Prehistoric")
+	local small = page:CreateSection({ Name = "莓果與釣魚", Key = "BF berry", Size = 90, Side = "Right" })
+	S.runner(small, "自動採莓果", "Berry")
+	S.toggle(small, "魚上鉤自動收（要自己拋竿）", "FishReel")
+	return function()
+		drive = nil
+		if restoreInput then restoreInput() end
+	end
+end
+		end)(), window, S)
+		if ok then parts[#parts + 1] = result else warn("[PW] bf_sea 沒有載入：" .. tostring(result)) end
+	end
+	do
+		local ok, result = pcall((function()
+-- 任務分頁：開新海、名劍、種族、寶箱、狀態；進度都是問伺服器，做到哪接到哪
+return function(window, S)
+	local cfg, call, net, SEA, LP = S.cfg, S.call, S.net, S.SEA, S.LP
+	local visit = S.visit
+
+	-- 進度表不用每 0.1 秒問一次
+	local cache = {}
+	local function progress(command, ...)
+		local entry = cache[command]
+		if entry and os.clock() - entry.at < 1.5 then return entry.value end
+		local value = call(command, ...)
+		cache[command] = { at = os.clock(), value = value }
+		return value
+	end
+	local function refresh(command) cache[command] = nil end
+	-- 跟 NPC 講話：到了才送指令
+	local function talk(npc, command, ...)
+		local arrived = visit(npc)
+		if arrived then
+			call(command, ...)
+			refresh(command)
+			task.wait(0.8)
+		end
+		return arrived ~= nil
+	end
+
+	---- 開第二海 ----
+	S.job(500, "NewWorld", function()
+		if SEA ~= 1 then return false end
+		if S.level() < 700 then S.once("new", "開第二海要 700 等") return false end
+		local state = progress("DressrosaQuestProgress")
+		if type(state) ~= "table" then return false end
+		if not state.TalkedDetective then return talk("Military Detective", "DressrosaQuestProgress", "Detective") end
+		if not state.UsedKey then
+			local door, going = S.reach("Frozen Village", "Ice", "Door")
+			if door and S.travel(door.CFrame, 6) then
+				S.hold("Key")
+				call("DressrosaQuestProgress", "UseKey")
+				refresh("DressrosaQuestProgress")
+				task.wait(0.8)
+			end
+			return going
+		end
+		if not state.KilledIceBoss then
+			local boss = S.find({ "Ice Admiral" })
+			return boss and S.fight(boss) or false
+		end
+		talk("Experienced Captain", "DressrosaQuestProgress", "Dressrosa")
+		call("TravelDressrosa")
+		task.wait(3)
+		return true
+	end)
+
+	---- 開第三海 ----
+	S.job(510, "ThirdWorld", function()
+		if SEA ~= 2 then return false end
+		if S.level() < 1500 then S.once("third", "開第三海要 1500 等") return false end
+		local state = progress("BartiloQuestProgress")
+		if type(state) ~= "table" then return false end
+		if not state.KilledBandits then
+			if S.currentTask() == "Swan Pirate" then return S.hunt("Swan Pirate") end
+			if visit("Bartilo") then
+				if S.hasQuest() then call("AbandonQuest") task.wait(0.3) end
+				call("StartQuest", "BartiloQuest", 1)
+				task.wait(1)
+			end
+			return true
+		end
+		if not state.KilledSpring then
+			local boss = S.find({ "Jeremy" })
+			return boss and S.fight(boss) or false
+		end
+		if not state.DidPlates then
+			for i = 1, 8 do
+				local plate, going = S.reach(Vector3.new(-1836, 11, 1714), "Dressrosa", "BartiloPlates", "Plate" .. i)
+				if not plate then return going end
+				while S.alive() and cfg.ThirdWorld and not S.touch(plate) do task.wait(0.1) end
+				task.wait(0.4)
+			end
+			refresh("BartiloQuestProgress")
+			return true
+		end
+		-- 之後要拿一顆百萬以上的果實給 Trevor；那是使用者自己的果實，不自動交
+		S.once("trevor", "下一步要給 Trevor 一顆 100 萬以上的果實，請自己去交；交完會繼續")
+		local boss = S.find({ "rip_indra", "Don Swan" })
+		if boss then return S.fight(boss) end
+		if progress("ZQuestProgress", "Check") == nil then
+			call("ZQuestProgress", "Begin")
+			refresh("ZQuestProgress")
+		end
+		return false
+	end)
+
+	---- Saber 劍 ----
+	S.job(520, "Saber", function()
+		if SEA ~= 1 then return false end
+		local state = progress("ProQuestProgress")
+		if type(state) ~= "table" or state.KilledShanks then return false end
+		for i, done in ipairs(state.Plates or {}) do
+			if not done then
+				local button, going = S.reach("Jungle", "Jungle", "QuestPlates", "Plate" .. i, "Button")
+				if button and S.touch(button) then
+					call("ProQuestProgress", "Plate", i)
+					refresh("ProQuestProgress")
+					task.wait(0.4)
+				end
+				return going
+			end
+		end
+		if not state.UsedTorch then
+			if not S.tool("Torch") then
+				local torch, going = S.reach("Jungle", "Jungle", "Torch")
+				if torch and S.touch(torch) then
+					call("ProQuestProgress", "GetTorch")
+					task.wait(0.5)
+				end
+				return going
+			end
+			local burn, going = S.reach("Desert", "Desert", "Burn")
+			if burn and S.travel(burn.CFrame + Vector3.new(0, 3, 0), 5) then
+				S.hold("Torch")
+				call("ProQuestProgress", "DestroyTorch")
+				refresh("ProQuestProgress")
+				task.wait(0.5)
+			end
+			return going
+		end
+		if not state.UsedCup then
+			local cup = S.tool("Cup")
+			if not cup then
+				local spot, going = S.reach("Desert", "Desert", "Cup")
+				if spot and S.touch(spot) then
+					call("ProQuestProgress", "GetCup")
+					task.wait(0.5)
+				end
+				return going
+			end
+			if not S.cupFull then
+				local drop, going = S.reach("Frozen Village", "Ice", "ParticleDrop")
+				if drop and S.travel(drop.CFrame, 5) then
+					S.hold("Cup")
+					task.wait(0.3)
+					call("ProQuestProgress", "FillCup", S.tool("Cup"))
+					S.cupFull = true
+				end
+				return going
+			end
+			return talk("Sick Man", "ProQuestProgress", "SickMan")
+		end
+		if not state.TalkedSon then return talk("Rich Man", "ProQuestProgress", "RichSon") end
+		if not state.KilledMob then
+			if S.level() < 120 then S.once("leader", "下一步要打 120 等的 Mob Leader，先練到 120 等") return false end
+			local boss = S.find({ "Mob Leader" })
+			return boss and S.fight(boss) or false
+		end
+		if not state.UsedRelic then
+			if not S.tool("Relic") then return talk("Rich Man", "ProQuestProgress", "RichSon") end
+			local final, going = S.reach("Jungle", "Jungle", "Final")
+			if final and S.touch(final) then
+				S.hold("Relic")
+				call("ProQuestProgress", "PlaceRelic")
+				refresh("ProQuestProgress")
+				task.wait(0.5)
+			end
+			return going
+		end
+		if S.level() < 200 then S.once("saber", "打 Saber Expert 要 200 等") return false end
+		local boss = S.find({ "Saber Expert" })
+		return boss and S.fight(boss) or false
+	end)
+
+	---- 閻魔、Tushita ----
+	S.job(530, "Yama", function()
+		if SEA ~= 3 or S.tool("Yama") then return false end
+		local count = tonumber(progress("EliteHunter", "Progress")) or 0
+		if count < 30 then S.once("yama", "拔閻魔要先打 30 隻菁英，現在 " .. count) return false end
+		local handle, going = S.reach("Hydra Island", "Waterfall", "SealedKatana", "Handle")
+		if not handle then return going end
+		return S.clickButton(handle)
+	end)
+	S.job(540, "Tushita", function()
+		if SEA ~= 3 or S.level() < 2000 then return false end
+		local state = progress("TushitaProgress")
+		if type(state) ~= "table" or state.KilledLongma then return false end
+		if state.OpenedDoor then
+			local boss = S.find({ "Longma" })
+			return boss and S.fight(boss) or false
+		end
+		if not S.tool("Holy Torch") then return false end
+		S.hold("Holy Torch")
+		for i, lit in ipairs(state.Torches or {}) do
+			local torch, going = nil, false
+			if not lit then torch, going = S.reach("Floating Turtle", "Turtle", "QuestTorches", "Torch" .. i) end
+			if going and not torch then return true end
+			if torch then
+				if S.touch(torch) then
+					call("TushitaProgress", "Torch", i)
+					refresh("TushitaProgress")
+					task.wait(0.3)
+				end
+				return true
+			end
+		end
+		return false
+	end)
+
+	---- 彩虹霸氣：角男一次給一隻王 ----
+	S.job(550, "Rainbow", function()
+		if SEA ~= 3 then return false end
+		local BOSSES = { "Stone", "Hydra Leader", "Island Empress", "Kilo Admiral", "Captain Elephant", "Beautiful Pirate" }
+		local now = S.currentTask()
+		if table.find(BOSSES, now or "") then
+			local boss = S.find({ now })
+			return boss and S.fight(boss) or false
+		end
+		if visit("Horned Man") then
+			local answer = call("HornedMan") -- 文字 = 有下一隻王，1 = 全部打完
+			if answer == 1 then
+				S.notify("彩虹霸氣完成了")
+				S.handles.Rainbow:Set(false)
+				return false
+			end
+			if S.hasQuest() then call("AbandonQuest") task.wait(0.3) end
+			call("HornedMan", "Bet")
+			task.wait(2)
+		end
+		return true
+	end)
+
+	---- 種族 V2：三朵花 ----
+	S.job(560, "RaceV2", function()
+		if SEA ~= 2 then S.once("race", "種族 V2 在第二海做") return false end
+		-- 0 還沒開始、1 找花中、2 可以付錢、-1 錢不夠、-2 已經完成
+		local state = progress("Alchemist", "1")
+		if state == nil then return visit("Alchemist") == false end
+		if state == 0 then return talk("Alchemist", "Alchemist", "2") end
+		if state == 2 then return talk("Alchemist", "Alchemist", "3") end
+		if state ~= 1 then
+			S.once("alchemist", state == -1 and "煉金術士要 50 萬貝里，錢不夠" or state == -2 and "種族 V2 已經完成" or "煉金術士不接（代碼 " .. tostring(state) .. "）")
+			return false
+		end
+		for i = 1, 2 do
+			local flower = workspace:FindFirstChild("Flower" .. i)
+			if not S.tool("Flower " .. i) and flower and flower:IsA("BasePart") and flower.Transparency < 1 then
+				S.touch(flower)
+				return true
+			end
+		end
+		return not S.tool("Flower 3") and S.hunt("Swan Pirate") or false
+	end)
+
+	---- 種族 V3：每個種族要做的事不同，只負責接和交 ----
+	S.job(570, "RaceV3", function()
+		if SEA ~= 2 then S.once("race3", "種族 V3 在第二海做") return false end
+		local npc = S.npcPosition("Arowe") and "Arowe" or "arowe"
+		local state = progress("Wenlocktoad", "1")
+		if state == nil then return visit(npc) == false end
+		if state == 0 then return talk(npc, "Wenlocktoad", "2") end
+		if state == 2 then return talk(npc, "Wenlocktoad", "3") end
+		if state == 1 then S.once("v3", "種族 V3 要自己做：" .. tostring(call("Wenlocktoad", "info"))) end
+		return false
+	end)
+
+	---- 寶箱 ----
+	local tags = game:GetService("CollectionService")
+	local opened = {}
+	S.job(600, "Chest", function()
+		if cfg.ChestStop and (S.tool("God's Chalice") or S.tool("Fist of Darkness")) then
+			S.once("chalice", "撿到聖杯或黑暗之拳了，寶箱先停")
+			return false
+		end
+		local _, root = S.body()
+		local best, bestDistance = nil, math.huge
+		for _, chest in ipairs(root and tags:GetTagged("_ChestTagged") or {}) do
+			if chest:IsA("BasePart") and chest:IsDescendantOf(workspace) and not chest:GetAttribute("IsDisabled")
+				and os.clock() - (opened[chest] or -100) > 60 then
+				local distance = (chest.Position - root.Position).Magnitude
+				if distance < bestDistance then best, bestDistance = chest, distance end
+			end
+		end
+		S.absent("chest", best, "ChestHop")
+		if not best then return false end
+		if S.touch(best) then
+			task.wait(0.2)
+			opened[best] = os.clock()
+		end
+		return true
+	end)
+
+	---- 時間到就買 ----
+	S.loop(30, function()
+		if cfg.BuySword and SEA == 2 then call("LegendarySwordDealer", "2") end
+		if cfg.BuyColor and SEA ~= 1 then call("ColorsDealer", "2") end
+	end)
+
+	---- 介面 ----
+	local page = window:CreatePage({ Label = "任務", Icon = window.Style and "" or "rbxassetid://85332511060401" })
+	local sea = page:CreateSection({ Name = "開新海", Key = "BF unlock", Size = 90, Side = "Left" })
+	S.runner(sea, "開第二海（700 等）", "NewWorld")
+	S.runner(sea, "開第三海（1500 等）", "ThirdWorld")
+	local sword = page:CreateSection({ Name = "名劍與霸氣", Key = "BF sword", Size = 210, Side = "Left" })
+	S.runner(sword, "Saber 劍（第一海）", "Saber")
+	S.runner(sword, "閻魔（30 菁英後）", "Yama")
+	S.runner(sword, "Tushita（拿到聖火炬後）", "Tushita")
+	S.runner(sword, "彩虹霸氣", "Rainbow")
+	S.toggle(sword, "傳說劍商人來了就買（花貝里）", "BuySword")
+	S.toggle(sword, "霸氣顏色商人來了就買（花碎片）", "BuyColor")
+	local race = page:CreateSection({ Name = "種族", Key = "BF race", Size = 170, Side = "Left" })
+	S.runner(race, "種族 V2（三朵花）", "RaceV2")
+	S.runner(race, "種族 V3：自動接和交", "RaceV3")
+	race:CreateButton({ Name = "去時間神殿", Callback = function() call("RaceV4Progress", "Teleport") end })
+	race:CreateButton({ Name = "看月亮並開種族能力", Callback = function()
+		local camera = workspace.CurrentCamera
+		camera.CFrame = CFrame.lookAt(camera.CFrame.Position, camera.CFrame.Position + game:GetService("Lighting"):GetMoonDirection())
+		if S.remotes:FindFirstChild("CommE") then S.remotes.CommE:FireServer("ActivateAbility") end
+	end })
+	local chest = page:CreateSection({ Name = "寶箱", Key = "BF chest", Size = 110, Side = "Right" })
+	S.runner(chest, "自動開寶箱", "Chest")
+	cfg.ChestStop = true
+	S.toggle(chest, "拿到聖杯或黑暗之拳就停", "ChestStop")
+	S.toggle(chest, "開完就換伺服器", "ChestHop")
+	local dojo = page:CreateSection({ Name = "道場與龍獵人（第三海）", Key = "BF dojo", Size = 110, Side = "Right" })
+	-- 按鈕只登記要跑的腿，飛過去和送出都在工作裡做
+	S.job(20, "Errand", function()
+		local errand = S.errand
+		if not errand then return false end
+		local arrived = visit(errand[1])
+		if arrived == nil then S.errand = nil return false end
+		if arrived then
+			S.errand = nil
+			errand[2]()
+		end
+		return true
+	end)
+	cfg.Errand = true
+	S.onStop = function() S.errand = nil end
+	for _, info in ipairs({ { "接道場任務", "RequestQuest" }, { "交道場任務", "ClaimQuest" } }) do
+		dojo:CreateButton({ Name = info[1], Callback = function()
+			S.errand = { "Dojo Trainer", function() net("RF/InteractDragonQuest", { NPC = "Dojo Trainer", Command = info[2] }) end }
+		end })
+	end
+	dojo:CreateButton({ Name = "接龍獵人任務", Callback = function()
+		S.errand = { "Dragon Hunter", function() net("RF/DragonHunter", { Context = "RequestQuest" }) end }
+	end })
+
+	local status = page:CreateSection({ Name = "狀態", Key = "BF status", Size = 90, Side = "Right" })
+	status:CreateButton({ Name = "看伺服器狀態", Callback = function()
+		task.spawn(function()
+			local lines = {}
+			local function yes(value) return value and "有" or "沒有" end
+			if SEA == 3 then
+				local cake = call("CakePrinceSpawner", true)
+				lines[#lines + 1] = "菁英：" .. yes(S.find({ "Deandre", "Diablo", "Urban" }))
+				lines[#lines + 1] = "蛋糕王子還差：" .. (type(cake) == "string" and cake:gsub("<[^>]*>", ""):match("%d+") or "已開")
+				lines[#lines + 1] = "海市蜃樓：" .. yes(S.islandOf("MysticIsland"))
+				lines[#lines + 1] = "狐狸島：" .. yes(S.islandOf("KitsuneIsland"))
+				lines[#lines + 1] = "史前島：" .. yes(S.islandOf("PrehistoricIsland"))
+			end
+			lines[#lines + 1] = "月相：" .. tostring(game:GetService("Lighting"):GetAttribute("MoonPhase")) .. "（5 是滿月）"
+			S.notify(table.concat(lines, "\n"))
+		end)
+	end })
+	status:CreateButton({ Name = "看果實商店現貨", Callback = function()
+		task.spawn(function()
+			local names = {}
+			for _, fruit in ipairs(call("GetFruits", false) or {}) do
+				if fruit.OnSale then names[#names + 1] = (fruit.Name:match("^[^%-]+")) end
+			end
+			S.notify("現貨：" .. (#names > 0 and table.concat(names, "、") or "無"))
+		end)
+	end })
+
+	---- 世界分頁加一格：飛去 NPC ----
+	local people = S.world:CreateSection({ Name = "找 NPC", Key = "BF npc", Size = 110, Side = "Left" })
+	local function names()
+		local seen, list = {}, {}
+		for _, folder in ipairs({ workspace:FindFirstChild("NPCs") or false, game:GetService("ReplicatedStorage"):FindFirstChild("NPCs") or false }) do
+			for _, npc in ipairs(folder and folder:GetChildren() or {}) do
+				if not seen[npc.Name] then seen[npc.Name] = true list[#list + 1] = npc.Name end
+			end
+		end
+		table.sort(list)
+		if #list == 0 then list[1] = "(無)" end
+		return list
+	end
+	local list = names()
+	local content = people:CreateDropdown({ Name = "NPC", State = 1, Options = list, NoSave = true, Callback = function(i) cfg.NpcName = list[i] end })
+	cfg.NpcName = list[1]
+	people:CreateButton({ Name = "飛去這個 NPC", Callback = function()
+		S.errand = { cfg.NpcName, function() S.notify("到了") end }
+	end })
+	people:CreateButton({ Name = "重新整理 NPC 清單", Callback = function()
+		list = names()
+		content.Options = list
+		content:Set(table.find(list, cfg.NpcName) or 1)
+	end })
+	return function() end
+end
+		end)(), window, S)
+		if ok then parts[#parts + 1] = result else warn("[PW] bf_item 沒有載入：" .. tostring(result)) end
+	end
+
+	if not SEA then once("sea", "不認得這個地圖，自動練等不能用") end
+
+	return function()
+		alive = false
+		for _, connection in ipairs(connections) do connection:Disconnect() end
+		for _, unload in ipairs(parts) do pcall(unload) end
+		if restoreMouse then restoreMouse() end
+		release()
+	end
+end
+end)()
+local unload_bloxfruits = (PW_GAME and PW_GAME.add and PW_GAME.add.bloxfruits) and port_bloxfruits(window) or function() end
+
 -- 設定分頁（放在最後一格，要在其他控制項都建好之後）
 local settings = (function()
 -- 設定分頁：選單按鍵、主題、通知、設定檔
@@ -62158,6 +68979,8 @@ return function(window, library, createKeyList, createWatermark, createTextTools
 		toast.Parent = toasts
 		task.delay(cfg.Duration, function() toast:Destroy() end)
 	end
+
+	window.Notify = notify
 
 	---- 主題 ----
 	local pendingAccent, lastAccent = nil, 0
@@ -63215,322 +70038,686 @@ local EN = {
 	["播放器大小 (%)"] = "Player Size (%)",
 	["播放器位置 X (%)"] = "Player Position X (%)",
 	["播放器位置 Y (%)"] = "Player Position Y (%)",
-	["槍"] = "Gun",
-	["刀"] = "Knife",
-	["路線 1"] = "Route 1",
-	["地面移動"] = "Ground",
-	["空中移動"] = "Air",
-	["飛行與跳遠"] = "Flight & Long Jump",
-	["路徑錄製"] = "Route Recorder",
-	["自訂走速"] = "Custom Walk Speed",
-	["走速"] = "Walk Speed",
-	["自訂跳力"] = "Custom Jump Power",
-	["跳力"] = "Jump Power",
-	["滑行"] = "Slide",
-	["滑行鍵"] = "Slide Key",
-	["滑行速度"] = "Slide Speed",
-	["滑行時間 (秒)"] = "Slide Time (s)",
-	["空中無限跳"] = "Infinite Air Jumps",
-	["推進方向"] = "Push Direction",
-	["移動方向"] = "Move Direction",
-	["鏡頭方向"] = "Camera Look",
-	["向上速度"] = "Upward Velocity",
-	["前推力道"] = "Forward Force",
-	["空中自動轉向"] = "Auto Strafe",
-	["穿牆"] = "Noclip",
-	["穿牆鍵"] = "Noclip Key",
-	["飛行"] = "Flight",
-	["飛行鍵"] = "Flight Key",
-	["飛行速度"] = "Flight Speed",
-	["跳遠"] = "Long Jump",
-	["跳遠鍵"] = "Long Jump Key",
-	["跳遠力道"] = "Long Jump Force",
-	["跳遠高度"] = "Long Jump Height",
-	["新路線名稱"] = "New Route Name",
-	["錄製中"] = "Recording",
-	["錄製鍵"] = "Record Key",
-	["已存路線"] = "Saved Routes",
-	["重播選取的路線"] = "Replay Selected Route",
-	["停止重播"] = "Stop Replay",
-	["刪除選取的路線"] = "Delete Selected Route",
-	["重播速度"] = "Replay Speed",
-	["起點容許距離"] = "Start Range",
-	["循環重播"] = "Loop Replay",
-	["顯示路線"] = "Show Route",
-	["動作播放器"] = "Animation Player",
-	["角色上色"] = "Character Chams",
-	["第三人稱"] = "Third Person",
-	["果凍娃娃"] = "Jelly Doll",
-	["播放自訂動作"] = "Play Custom Animation",
-	["動作 ID"] = "Animation ID",
-	["播放速度"] = "Play Speed",
-	["開始位置 (%)"] = "Start (%)",
-	["結束位置 (%)"] = "End (%)",
-	["上色材質"] = "Chams Material",
-	["角色顏色"] = "Character Color",
-	["角色透明度 (%)"] = "Character Transparency (%)",
-	["去掉貼圖"] = "Strip Textures",
-	["強制第三人稱"] = "Force Third Person",
-	["鏡頭距離"] = "Camera Distance",
-	["左右偏移"] = "Side Offset",
+	["(這個遊戲還沒抓)"] = "(this game is not supported yet)",
+	["3D 立體模式"] = "3D Mode",
+	["APL 正常，沒有開任何自動功能"] = "APL is running, nothing is enabled",
+	["APL 自動功能全部停止"] = "All APL automation stopped",
+	["Boss Rush 所需戰力 %"] = "Boss Rush Required Power %",
+	["HUD X 偏移"] = "HUD Offset X",
+	["HUD Y 偏移"] = "HUD Offset Y",
+	["HUD 大小 (%)"] = "HUD Scale (%)",
+	["HUD 強調色"] = "HUD Accent Color",
+	["HUD 文字顏色"] = "HUD Text Color",
+	["KH 經典"] = "KH Classic",
+	["Law 副本在第二海"] = "The Law raid is in the Second Sea",
+	["Law 副本（第二海）"] = "Law raid (Sea 2)",
+	["Saber 劍（第一海）"] = "Saber (Sea 1)",
+	["Tushita（拿到聖火炬後）"] = "Tushita (needs Holy Torch)",
+	["rip_indra（含踩色塊）"] = "rip_indra (with haki pads)",
+	["一次抽幾隻"] = "Batch Size",
+	["一直開著"] = "Always On",
+	["一般"] = "Standard",
+	["一鍵掛機"] = "Full Auto",
+	["一鍵掛機（會花資源、賣裝備）"] = "Full Auto (spends resources, sells gear)",
+	["上"] = "Up",
 	["上下偏移"] = "Height Offset",
-	["鏡頭穿牆 (牆變透明)"] = "See Through Walls",
-	["啟用果凍娃娃"] = "Enable Jelly Doll",
-	["壓扁程度 (%)"] = "Squash (%)",
-	["變寬程度 (%)"] = "Widen (%)",
+	["上下傾斜"] = "Tilt Pitch",
+	["上色材質"] = "Chams Material",
+	["上色透明度 (%)"] = "Chams Transparency (%)",
+	["下"] = "Down",
+	["下一步要打 120 等的 Mob Leader，先練到 120 等"] = "Next is the level 120 Mob Leader, reach level 120 first",
+	["下一步要給 Trevor 一顆 100 萬以上的果實，請自己去交；交完會繼續"] = "Next, give Trevor a fruit worth 1M+ yourself; it continues afterwards",
+	["不瞄無敵保護中的"] = "Skip ForceField",
+	["不瞄隊友"] = "Team Check",
+	["不移動，打身邊的怪"] = "Kill aura (no movement)",
+	["不認得這個地圖，自動練等不能用"] = "Unknown map, auto level is unavailable",
+	["不限"] = "Any",
+	["不顯示隊友"] = "Hide Teammates",
+	["世界"] = "World",
+	["世界王與團戰"] = "World Boss & Raid",
+	["也開野獸蛋"] = "Include Beast Eggs",
+	["交道場任務"] = "Claim dojo quest",
+	["介面樣式"] = "UI Style",
+	["任務"] = "Quests",
+	["伺服器"] = "Server",
 	["作用距離"] = "Range",
-	["套用到玩家"] = "Players",
+	["依血量"] = "By Health",
+	["依距離縮放"] = "Scale With Distance",
+	["依音量上色"] = "Loudness Color",
+	["保留寶石"] = "Keep Gems",
+	["保留寶石設太高，目前不會召喚"] = "Keep Gems is too high, summons are paused",
+	["保留礦石"] = "Keep Ore",
+	["停在目標上方"] = "Height above target",
+	["停止重播"] = "Stop Replay",
+	["偵測距離"] = "Detect Range",
+	["偽裝"] = "Spoof",
+	["傳說"] = "Legendary",
+	["傳說劍商人來了就買（花貝里）"] = "Buy legendary swords (Beli)",
+	["傳送後自動載入"] = "Auto Load After Teleport",
+	["優先順序"] = "Priority",
+	["元素連戰所需戰力 %"] = "Elemental Rush Required Power %",
+	["先把隊伍練等"] = "Level Team First",
+	["先練快滿等的"] = "Closest to max first",
+	["先練稀有度高的"] = "Rarity first",
+	["光"] = "Light",
+	["光環半徑"] = "Ring Radius",
+	["光環彩虹"] = "Rainbow Ring",
+	["光環粒子"] = "Ring Particles",
+	["光環粗細"] = "Ring Thickness",
+	["光環轉速"] = "Ring Spin",
+	["兌換"] = "Redeem",
+	["兌換碼"] = "Code",
+	["內建動作"] = "Built-in Animation",
+	["全部"] = "All",
+	["全部停止"] = "Stop All",
+	["全部大寫"] = "UPPERCASE",
+	["全部小寫"] = "lowercase",
+	["其他玩家"] = "Other Players",
+	["其他聲音"] = "Other Sounds",
+	["冰"] = "Ice",
+	["冰凍次元"] = "Frozen Dimension",
+	["刀"] = "Knife",
+	["分段子彈拉到目標 (飛行子彈)"] = "Stretch Bullet Segment (projectiles)",
+	["刪除選取的路線"] = "Delete Selected Route",
+	["到了"] = "Arrived",
+	["刷怪"] = "Farm",
+	["刷材料"] = "Farm material",
+	["刷附近的怪"] = "Farm Nearby Mobs",
+	["刷骨頭"] = "Farm bones",
+	["剃"] = "Soru",
+	["前"] = "Front",
+	["前推力道"] = "Forward Force",
+	["副本"] = "Raids",
+	["副本要 1100 等"] = "Raids need level 1100",
+	["副本要到第二海或第三海"] = "Raids are in Sea 2 or 3",
+	["劇情所需戰力 %"] = "Story Required Power %",
+	["劇情模式"] = "Story Mode",
+	["劇情與戰鬥"] = "Story & Battle",
+	["劇情輸了幾分後再試"] = "Retry Failed Story (min)",
+	["劍"] = "Sword",
+	["劍技能"] = "Sword skills",
+	["加上網路延遲"] = "Add network ping",
+	["動作 ID"] = "Animation ID",
+	["動作播放器"] = "Animation Player",
+	["包含假人 / NPC"] = "Include Dummies / NPCs",
+	["包含假人目標"] = "Include NPCs",
+	["升級穿著的裝備"] = "Upgrade Worn Gear",
+	["卡池"] = "Banner",
+	["危險海域（第三海）"] = "Danger zone (Sea 3)",
+	["原樣"] = "As Is",
+	["原版"] = "Original",
+	["去掉貼圖"] = "Strip Textures",
+	["去時間神殿"] = "Go to Temple of Time",
+	["去第一海"] = "Go to First Sea",
+	["去第三海"] = "Go to Third Sea",
+	["去第二海"] = "Go to Second Sea",
+	["反應延遲 (毫秒)"] = "Reaction Delay (ms)",
+	["只刷選的怪"] = "Farm Selected Mob",
+	["只打無限"] = "Infinite only",
+	["召喚每日"] = "Summon & Daily",
+	["召喚與打召喚王"] = "Summoned bosses",
+	["召喚英雄"] = "Hero Summon",
+	["史前島"] = "Prehistoric Island",
+	["史前島："] = "Prehistoric Island: ",
+	["史前島：打魔像、收骨頭和蛋"] = "Prehistoric: golems, bones, eggs",
+	["史詩"] = "Epic",
+	["右"] = "Right",
+	["名劍與霸氣"] = "Swords & haki",
+	["名稱"] = "Name",
+	["向上速度"] = "Upward Velocity",
+	["吸血鬼獠牙"] = "Vampire Fang",
+	["命中機率 (%)"] = "Hit Chance (%)",
+	["哨兵號"] = "The Sentinel",
+	["哪座島"] = "Which island",
+	["商品"] = "Item",
+	["商店"] = "Shop",
+	["啟動方式"] = "Activation",
+	["啟用改皮"] = "Enable Skin Changer",
+	["啟用果凍娃娃"] = "Enable Jelly Doll",
+	["啟用準星下 HUD"] = "Enable Crosshair HUD",
+	["啟用無擴散"] = "Enable No Spread",
+	["啟用聲音透視"] = "Enable Sound ESP",
+	["啟用自動射擊"] = "Enable Auto Shoot",
+	["啟用自動格擋"] = "Enable Auto Parry",
+	["啟用自瞄"] = "Enable Aimbot",
+	["啟用透視"] = "Enable ESP",
+	["啟用靜默瞄準"] = "Enable Silent Aim",
+	["固定槍械亂數"] = "Fix Gun Randomness",
+	["固定比例"] = "Fixed Ratio",
+	["圓點大小"] = "Dot Size",
+	["圓點實心"] = "Filled Dot",
+	["圓點與指引線"] = "Head Dot & Tracers",
+	["團戰所需戰力 %"] = "Raid Required Power %",
+	["團戰的王"] = "Raid Boss",
+	["團戰間隔 (分)"] = "Raid Interval (min)",
+	["團戰難度"] = "Raid Difficulty",
+	["地震"] = "Quake",
+	["地面移動"] = "Ground",
+	["坦克＋3 輸出"] = "Tank + 3 DPS",
+	["坦克＋補師＋2 輸出"] = "Tank + Healer + 2 DPS",
+	["場上有王就打"] = "Kill any boss that is up",
+	["填色"] = "Fill Color",
+	["填色透明度 (%)"] = "Fill Transparency (%)",
+	["壓扁程度 (%)"] = "Squash (%)",
+	["外框色"] = "Outline Color",
+	["外框透明度 (%)"] = "Outline Transparency (%)",
+	["大佛"] = "Buddha",
+	["天使之翼"] = "Angel Wings",
+	["天空暴君"] = "Tyrant of the Skies",
+	["天空暴君只在第三海的提基前哨"] = "Tyrant of the Skies is at Tiki Outpost (Sea 3)",
+	["失敗"] = "failed",
+	["奇蹟號"] = "Miracle",
+	["套用到"] = "Apply To",
 	["套用到假人 / NPC"] = "Dummies / NPCs",
+	["套用到玩家"] = "Players",
 	["套用到自己"] = "Yourself",
 	["娃娃音樂"] = "Doll Music",
 	["娃娃音量"] = "Doll Volume",
-	["玩家透視"] = "Player ESP",
-	["圓點與指引線"] = "Head Dot & Tracers",
-	["透視上色"] = "ESP Chams",
-	["透視文字"] = "ESP Text",
-	["啟用透視"] = "Enable ESP",
-	["方框"] = "Box",
-	["方框貼合"] = "Box Fit",
-	["貼合身體"] = "Fit Body",
-	["固定比例"] = "Fixed Ratio",
-	["方框粗細"] = "Box Thickness",
-	["方框填色"] = "Fill Box",
-	["填色透明度 (%)"] = "Fill Transparency (%)",
-	["血條"] = "Health Bar",
-	["血條顏色方式"] = "Health Color Mode",
-	["依血量"] = "By Health",
-	["跟方框同色"] = "Same As Box",
-	["不顯示隊友"] = "Hide Teammates",
-	["用隊伍顏色"] = "Use Team Colors",
-	["包含假人 / NPC"] = "Include Dummies / NPCs",
-	["敵人顏色"] = "Enemy Color",
-	["隊友顏色"] = "Teammate Color",
-	["最遠距離"] = "Max Distance",
-	["頭部圓點"] = "Head Dot",
-	["圓點大小"] = "Dot Size",
-	["圓點實心"] = "Filled Dot",
-	["指引線"] = "Tracer Line",
-	["線的起點"] = "Line From",
-	["畫面下方"] = "Screen Bottom",
-	["畫面中央"] = "Screen Center",
-	["滑鼠"] = "Mouse",
-	["線的終點"] = "Line To",
-	["頭"] = "Head",
-	["身體"] = "Body",
-	["腳下"] = "Feet",
-	["線的粗細"] = "Line Thickness",
-	["整身上色"] = "Chams",
-	["填色"] = "Fill Color",
-	["上色透明度 (%)"] = "Chams Transparency (%)",
-	["外框色"] = "Outline Color",
-	["外框透明度 (%)"] = "Outline Transparency (%)",
-	["隔牆也看得到"] = "Visible Through Walls",
-	["名稱"] = "Name",
-	["用顯示名稱"] = "Use Display Names",
-	["手上拿的東西"] = "Held Item",
-	["透視字型"] = "ESP Font",
-	["英文大小寫"] = "Text Case",
-	["原樣"] = "As Is",
-	["全部大寫"] = "UPPERCASE",
-	["全部小寫"] = "lowercase",
-	["文字描邊"] = "Text Outline",
-	["依距離縮放"] = "Scale With Distance",
-	["縮放基準距離"] = "Reference Distance",
-	["準星下 HUD"] = "Crosshair HUD",
-	["聲音透視"] = "Sound ESP",
-	["槍口光環與軌跡"] = "Muzzle Ring & Tracers",
-	["手持物"] = "Held Item",
-	["啟用準星下 HUD"] = "Enable Crosshair HUD",
-	["跟著槍口"] = "Follow Muzzle",
-	["跟隨平滑度"] = "Smoothing",
-	["瞄準時隱藏"] = "Hide While Aiming",
-	["顯示血量"] = "Health",
-	["顯示護盾"] = "Shield",
-	["顯示彈藥"] = "Ammo",
-	["顯示 WASD"] = "WASD Keys",
-	["顯示速度"] = "Speed",
-	["HUD 大小 (%)"] = "HUD Scale (%)",
-	["HUD X 偏移"] = "HUD Offset X",
-	["HUD Y 偏移"] = "HUD Offset Y",
-	["HUD 文字顏色"] = "HUD Text Color",
-	["啟用聲音透視"] = "Enable Sound ESP",
-	["聲音來自"] = "Sound Source",
-	["全部"] = "All",
-	["其他玩家"] = "Other Players",
-	["非玩家"] = "Non-players",
-	["聲音種類"] = "Sound Type",
-	["腳步聲"] = "Footsteps",
-	["其他聲音"] = "Other Sounds",
-	["最小音量"] = "Minimum Volume",
-	["偵測距離"] = "Detect Range",
-	["標記停留 (秒)"] = "Marker Time (s)",
-	["依音量上色"] = "Loudness Color",
-	["標記顏色"] = "Marker Color",
-	["槍口光環"] = "Muzzle Ring",
-	["槍口光環顏色"] = "Ring Color",
-	["光環彩虹"] = "Rainbow Ring",
-	["光環半徑"] = "Ring Radius",
-	["光環粗細"] = "Ring Thickness",
-	["距槍口距離"] = "Distance Behind Muzzle",
-	["光環轉速"] = "Ring Spin",
-	["光環粒子"] = "Ring Particles",
-	["槍口方向"] = "Muzzle Axis",
-	["前"] = "Front",
-	["後"] = "Back",
-	["上"] = "Up",
-	["下"] = "Down",
-	["右"] = "Right",
-	["左"] = "Left",
 	["子彈軌跡"] = "Bullet Tracers",
-	["軌跡顏色"] = "Tracer Color",
-	["軌跡寬度"] = "Tracer Width",
-	["軌跡停留 (秒)"] = "Tracer Time (s)",
-	["軌跡發光"] = "Tracer Glow",
+	["子彈速度"] = "Bullet Speed",
+	["守護者號"] = "Guardian",
+	["寵物"] = "Pets",
+	["寵物這個稀有度以上不賣"] = "Keep Pet Rarity",
+	["寶箱"] = "Chests",
+	["對拼時連按"] = "Spam during clashes",
+	["小艇（免費）"] = "Dinghy (free)",
+	["岩漿"] = "Magma",
+	["岩漿礦"] = "Magma Ore",
+	["島"] = "Island",
+	["工具"] = "Tools",
+	["工廠核心（第二海）"] = "Factory core (Sea 2)",
+	["左"] = "Left",
+	["左右偏移"] = "Side Offset",
+	["左右傾斜"] = "Tilt Yaw",
+	["已存路線"] = "Saved Routes",
+	["已經在這個海了"] = "Already in this sea",
+	["已複製 JobId"] = "JobId copied",
+	["已開"] = "open",
+	["平滑度 (1 = 直接鎖)"] = "Smoothness (1 = Snap)",
+	["延遲飆高時再提早"] = "Press earlier on lag spikes",
+	["強制第三人稱"] = "Force Third Person",
+	["彩虹霸氣"] = "Rainbow Haki",
+	["彩虹霸氣完成了"] = "Rainbow Haki finished",
+	["彩虹："] = "Rainbow: ",
+	["後"] = "Back",
+	["循環重播"] = "Loop Replay",
+	["快速攻擊"] = "Fast Attack",
+	["怪物"] = "Mob",
+	["怪血量低於 %"] = "Enemy health below %",
+	["惡魔殘息"] = "Demonic Wisp",
+	["成長"] = "Stats",
+	["戰鬥"] = "Combat",
+	["所有的劍都練到 600 了"] = "All swords are at 600 mastery",
+	["手上拿的東西"] = "Held Item",
+	["手持物"] = "Held Item",
 	["手持物高亮"] = "Highlight Held Item",
-	["高亮顏色"] = "Highlight Color",
-	["高亮填色透明度 (%)"] = "Highlight Fill Transparency (%)",
-	["高亮外框透明度 (%)"] = "Highlight Outline Transparency (%)",
-	["高亮蓋在最上層"] = "Highlight On Top",
-	["線框"] = "Wireframe",
-	["線框粗細"] = "Wireframe Width",
-	["調整握持位置"] = "Adjust Grip",
+	["打 Saber Expert 要 200 等"] = "Saber Expert needs level 200",
+	["打字時也格擋 (會跳出輸入框)"] = "Parry while typing (leaves the text box)",
+	["打完自動覺醒"] = "Auto awaken after raid",
+	["打怪時放技能"] = "Use skills while farming",
+	["打怪設定"] = "Combat Settings",
+	["打海獸、利維坦"] = "Attack sea beasts & Leviathan",
+	["打海賊船、鬼船"] = "Attack pirate & ghost ships",
+	["打王"] = "Bosses",
+	["打王前先接任務"] = "Take the boss quest first",
+	["打船和海獸用"] = "Against ships & beasts use",
+	["打選的王"] = "Kill selected boss",
+	["打開利維坦大門"] = "Open Leviathan gate",
+	["打鯊魚、食人魚、魚人船員"] = "Attack sharks, piranhas, fish crew",
+	["找 NPC"] = "Find NPC",
+	["找不到可以換的伺服器"] = "No server to hop to",
+	["找不到遊戲模組"] = "Game modules not found",
+	["找伺服器中…"] = "Looking for a server...",
+	["找到了！"] = "Found it!",
+	["找島"] = "Find island",
+	["技能"] = "Abilities",
+	["抽到這隻英雄就停"] = "Stop on Hero",
+	["拉開距離 (格)"] = "Keep-away distance (studs)",
+	["拿到聖杯或黑暗之拳就停"] = "Stop at God's Chalice / Fist of Darkness",
+	["指引線"] = "Tracer Line",
+	["按一下切換"] = "Toggle",
+	["按住"] = "Hold",
+	["按住幾秒"] = "Hold seconds",
+	["按住自瞄鍵才開火"] = "Only While Aim Key Held",
+	["按住連射"] = "Hold to Spray",
+	["掛機"] = "Auto Farm",
+	["掛機時保留寶石"] = "Keep Gems (Full Auto)",
+	["掛機隊伍類型"] = "Full Auto Team Style",
+	["接道場任務"] = "Take dojo quest",
+	["接龍獵人任務"] = "Take Dragon Hunter quest",
+	["推下一關"] = "Next stage",
+	["推進方向"] = "Push Direction",
+	["提前時間 (毫秒)"] = "Lead time (ms)",
+	["換伺服器"] = "Server Hop",
+	["換到人少的伺服器"] = "Hop to a Quiet Server",
+	["換成海賊"] = "Join Pirates",
+	["換成海軍"] = "Join Marines",
 	["握持 X"] = "Grip X",
 	["握持 Y"] = "Grip Y",
 	["握持 Z"] = "Grip Z",
 	["握持俯仰"] = "Grip Pitch",
 	["握持偏轉"] = "Grip Yaw",
 	["握持翻滾"] = "Grip Roll",
-	["自瞄"] = "Aimbot",
-	["靜默瞄準"] = "Silent Aim",
-	["目標篩選"] = "Target Filters",
-	["範圍圈與標記"] = "FOV & Marker",
-	["啟用自瞄"] = "Enable Aimbot",
-	["自瞄鍵"] = "Aim Key",
-	["啟動方式"] = "Activation",
-	["按住"] = "Hold",
-	["按一下切換"] = "Toggle",
-	["一直開著"] = "Always On",
-	["移動方式"] = "Aim Method",
-	["轉鏡頭"] = "Camera",
-	["移滑鼠"] = "Mouse",
-	["瞄準部位"] = "Target Part",
-	["最靠近準星"] = "Closest to Crosshair",
-	["自瞄範圍 (像素)"] = "Aim FOV (px)",
-	["平滑度 (1 = 直接鎖)"] = "Smoothness (1 = Snap)",
-	["鎖定同一個目標"] = "Sticky Target",
-	["移動預判"] = "Prediction",
-	["子彈速度"] = "Bullet Speed",
-	["啟用靜默瞄準"] = "Enable Silent Aim",
-	["靜默部位"] = "Silent Target Part",
-	["靜默範圍 (像素)"] = "Silent FOV (px)",
-	["命中機率 (%)"] = "Hit Chance (%)",
+	["搜尋皮膚"] = "Search Skins",
+	["播放動作"] = "Play Animation",
+	["播放自訂動作"] = "Play Custom Animation",
+	["播放速度"] = "Play Speed",
+	["撿到聖杯或黑暗之拳了，寶箱先停"] = "Got a God's Chalice or Fist of Darkness, chests paused",
+	["擴散數值清零"] = "Zero Spread Values",
+	["收皮膚失敗"] = "Skin capture failed",
+	["改命中封包 (Strike Force 式)"] = "Rewrite Hit Packet (Strike Force style)",
+	["改封包方向 FireServer"] = "Redirect FireServer Direction",
 	["改射線 Raycast"] = "Redirect Raycast",
-	["改舊式射線 FindPartOnRay"] = "Redirect FindPartOnRay",
+	["改暫存射線 (Arsenal 式)"] = "Redirect Cached Raycast (Arsenal style)",
 	["改滑鼠位置 Mouse.Hit"] = "Redirect Mouse.Hit",
 	["改畫面射線 ScreenPointToRay"] = "Redirect ScreenPointToRay",
-	["改封包方向 FireServer"] = "Redirect FireServer Direction",
-	["KH 經典"] = "KH Classic",
-	["轉盤"] = "Wheel",
-	["分段子彈拉到目標 (飛行子彈)"] = "Stretch Bullet Segment (projectiles)",
-	["傳送後自動載入"] = "Auto Load After Teleport",
-	["改暫存射線 (Arsenal 式)"] = "Redirect Cached Raycast (Arsenal style)",
-	["改開槍鏡頭方向 (Aero 式)"] = "Rewrite gun aim direction (Aero type)",
-	["改開槍函式 (Flick 式)"] = "Rewrite gun fire call (Flick type)",
-	["改命中封包 (Strike Force 式)"] = "Rewrite Hit Packet (Strike Force style)",
-	["開槍當下重抓位置 (移動靶)"] = "Live Position at Fire (moving targets)",
-	["不瞄隊友"] = "Team Check",
-	["隔牆不瞄"] = "Wall Check",
-	["不瞄無敵保護中的"] = "Skip ForceField",
-	["包含假人目標"] = "Include NPCs",
-	["優先順序"] = "Priority",
-	["距離最近"] = "Closest Distance",
-	["血量最少"] = "Lowest Health",
-	["瞄準最遠距離"] = "Max Aim Distance",
-	["顯示自瞄範圍圈"] = "Show Aim FOV",
-	["自瞄圈顏色"] = "Aim FOV Color",
-	["顯示靜默範圍圈"] = "Show Silent FOV",
-	["靜默圈顏色"] = "Silent FOV Color",
-	["範圍中心"] = "FOV Center",
-	["自動"] = "Auto",
-	["標出目前目標"] = "Mark Target",
-	["3D 立體模式"] = "3D Mode",
-	["左右傾斜"] = "Tilt Yaw",
-	["上下傾斜"] = "Tilt Pitch",
-	["HUD 強調色"] = "HUD Accent Color",
-	["無擴散"] = "No Spread",
-	["啟用無擴散"] = "Enable No Spread",
-	["擴散數值清零"] = "Zero Spread Values",
-	["固定槍械亂數"] = "Fix Gun Randomness",
-	["播放動作"] = "Play Animation",
-	["內建動作"] = "Built-in Animation",
-	["自訂 ID（留空用內建）"] = "Custom ID (empty = built-in)",
-	["顯示人機 / NPC"] = "Show Bots / NPC",
-	["自動射擊"] = "Auto Shoot",
-	["啟用自動射擊"] = "Enable Auto Shoot",
-	["開火時機"] = "Fire When",
-	["準星對到敵人"] = "Crosshair on Enemy",
-	["自瞄或靜默有目標"] = "Aim/Silent Has Target",
-	["按住自瞄鍵才開火"] = "Only While Aim Key Held",
-	["按住連射"] = "Hold to Spray",
-	["反應延遲 (毫秒)"] = "Reaction Delay (ms)",
-	["點射間隔 (毫秒)"] = "Tap Interval (ms)",
 	["改皮"] = "Skin Changer",
-	["啟用改皮"] = "Enable Skin Changer",
-	["武器"] = "Weapon",
-	["皮膚"] = "Skin",
-	["花紋"] = "Pattern",
-	["重新讀取皮膚"] = "Reload Skins",
-	["(這個遊戲還沒抓)"] = "(this game is not supported yet)",
-	["偽裝"] = "Spoof",
-	["音樂"] = "Music",
-	["移動"] = "Movement",
-	["角色"] = "Character",
-	["透視"] = "ESP",
-	["設定"] = "Settings",
-	["戰鬥"] = "Combat",
-	["介面樣式"] = "UI Style",
-	["原版"] = "Original",
-	["彩虹："] = "Rainbow: ",
-	["皮膚圖庫"] = "Skin Gallery",
-	["套用到"] = "Apply To",
-	["皮膚目錄"] = "Skin Catalog",
-	["搜尋皮膚"] = "Search Skins",
-	["穿牆改起點 (要關隔牆不瞄)"] = "Wallbang origin (turn off wall check)",
-	["起點最遠偏移 (格)"] = "Max origin offset (studs)",
-	["起點往上最高 (格)"] = "Max origin height (studs)",
-	["稀有度"] = "Rarity",
-	["劍"] = "Sword",
-	["格擋"] = "Parry",
-	["自動格擋"] = "Auto Parry",
-	["啟用自動格擋"] = "Enable Auto Parry",
-	["技能"] = "Abilities",
-	["衝刺無冷卻"] = "No dash cooldown",
-	["走位"] = "Movement",
-	["伺服器"] = "Server",
-	["沒人就換伺服器"] = "Hop server when empty",
-	["沒人幾秒後換"] = "Hop after empty for (s)",
+	["改舊式射線 FindPartOnRay"] = "Redirect FindPartOnRay",
+	["改開槍函式 (Flick 式)"] = "Rewrite gun fire call (Flick type)",
+	["改開槍鏡頭方向 (Aero 式)"] = "Rewrite gun aim direction (Aero type)",
+	["攻擊距離"] = "Attack Range",
+	["攻擊間隔 (秒)"] = "Attack Interval (s)",
+	["放射性材料"] = "Radioactive Material",
+	["整身上色"] = "Chams",
+	["敵人顏色"] = "Enemy Color",
+	["文字描邊"] = "Text Outline",
+	["新路線名稱"] = "New Route Name",
+	["方框"] = "Box",
+	["方框填色"] = "Fill Box",
+	["方框粗細"] = "Box Thickness",
+	["方框貼合"] = "Box Fit",
+	["普通"] = "Common",
+	["晶片"] = "Chip",
 	["曲線球"] = "Curve ball",
 	["曲線角度 (度)"] = "Curve angle (deg)",
 	["曲線高度 (度)"] = "Curve height (deg)",
-	["自動拉開距離"] = "Auto keep distance",
-	["拉開距離 (格)"] = "Keep-away distance (studs)",
-	["自動走向最近的人"] = "Auto walk to nearest player",
-	["走近到 (格)"] = "Stop within (studs)",
-	["遊戲的格擋鍵"] = "Game block key",
-	["提前時間 (毫秒)"] = "Lead time (ms)",
-	["貼身距離 (格)"] = "Point-blank range (studs)",
-	["加上網路延遲"] = "Add network ping",
+	["最小音量"] = "Minimum Volume",
+	["最快戰鬥速度"] = "Max Battle Speed",
+	["最遠距離"] = "Max Distance",
+	["最靠近準星"] = "Closest to Crosshair",
+	["最高傷害"] = "Max Damage",
+	["最高戰力"] = "Max Power",
+	["有"] = "yes",
+	["有聖杯就做甜聖杯"] = "Turn God's Chalice into Sweet Chalice",
+	["材料"] = "Material",
+	["果凍娃娃"] = "Jelly Doll",
+	["果實"] = "Fruit",
+	["果實副本"] = "Fruit raid",
+	["果實技能"] = "Fruit skills",
+	["格擋"] = "Parry",
+	["槍"] = "Gun",
+	["槍口光環"] = "Muzzle Ring",
+	["槍口光環與軌跡"] = "Muzzle Ring & Tracers",
+	["槍口光環顏色"] = "Ring Color",
+	["槍口方向"] = "Muzzle Axis",
+	["槍技能"] = "Gun skills",
+	["標出目前目標"] = "Mark Target",
+	["標記停留 (秒)"] = "Marker Time (s)",
+	["標記顏色"] = "Marker Color",
+	["橫帆船"] = "Brig",
+	["武器"] = "Weapon",
+	["武裝色"] = "Buso Haki",
+	["死亡腳"] = "Death Step",
+	["殘血換武器練熟練度"] = "Finish with mastery weapon",
+	["每日"] = "Daily",
+	["每種至少留幾件"] = "Keep Best per Type",
+	["沒人就換伺服器"] = "Hop server when empty",
+	["沒人幾秒後換"] = "Hop after empty for (s)",
 	["沒彈開多久後再按 (毫秒)"] = "Press again after (ms)",
-	["打字時也格擋 (會跳出輸入框)"] = "Parry while typing (leaves the text box)",
+	["沒有"] = "no",
+	["沒有菁英就換伺服器"] = "Hop if no elite",
+	["沙"] = "Sand",
+	["洞窟地下城"] = "Cave dungeon",
+	["海上"] = "Sea",
+	["海上事件"] = "Sea events",
+	["海上事件要到第二海或第三海"] = "Sea events are in Sea 2 or 3",
+	["海市蜃樓島"] = "Mirage Island",
+	["海市蜃樓："] = "Mirage Island: ",
+	["海賊單桅船"] = "Pirate Sloop",
+	["海賊大雙桅船"] = "Pirate Grand Brigade",
+	["海賊突襲（第三海城堡）"] = "Pirate raid (Castle, Sea 3)",
+	["海賊雙桅船"] = "Pirate Brigade",
+	["海軍單桅船"] = "Marine Sloop",
+	["海軍大雙桅船"] = "Marine Grand Brigade",
+	["海軍雙桅船"] = "Marine Brigade",
+	["清怪、撿鑰匙、開門"] = "Clear, get keys, open doors",
+	["準星下 HUD"] = "Crosshair HUD",
+	["準星對到敵人"] = "Crosshair on Enemy",
+	["滑行"] = "Slide",
+	["滑行時間 (秒)"] = "Slide Time (s)",
+	["滑行速度"] = "Slide Speed",
+	["滑行鍵"] = "Slide Key",
+	["滑鼠"] = "Mouse",
+	["火焰"] = "Flame",
+	["火藥"] = "Gunpowder",
+	["無擴散"] = "No Spread",
+	["煉金術士要 50 萬貝里，錢不夠"] = "The Alchemist needs $500,000",
+	["照隊伍分頁的設定"] = "Use Team tab setting",
+	["熟練度"] = "Mastery",
+	["燈籠號"] = "Lantern",
+	["特殊島"] = "Special islands",
+	["狀態"] = "Status",
+	["狐狸島"] = "Kitsune Island",
+	["狐狸島："] = "Kitsune Island: ",
+	["狐狸島：收藍火"] = "Kitsune: collect embers",
+	["獵獸號"] = "Beast Hunter",
+	["王"] = "Boss",
+	["玩家透視"] = "Player ESP",
+	["現貨："] = "In stock: ",
 	["球停住時推算位置"] = "Predict a frozen ball",
-	["收皮膚失敗"] = "Skin capture failed",
+	["用 C 技能"] = "Use C",
+	["用 F 技能"] = "Use F",
+	["用 V 技能"] = "Use V",
+	["用 X 技能"] = "Use X",
+	["用 Z 技能"] = "Use Z",
+	["用什麼打"] = "Weapon",
+	["用什麼買"] = "Pay with",
+	["用滿等戰力來比"] = "Compare at Max Level",
+	["用隊伍顏色"] = "Use Team Colors",
+	["用顯示名稱"] = "Use Display Names",
+	["畫面下方"] = "Screen Bottom",
+	["畫面中央"] = "Screen Center",
+	["皮膚"] = "Skin",
+	["皮膚圖庫"] = "Skin Gallery",
 	["皮膚存檔失敗"] = "Skin save failed",
-	["對拼時連按"] = "Spam during clashes",
-	["預判近距離返彈"] = "Pre-parry point-blank returns",
-	["延遲飆高時再提早"] = "Press earlier on lag spikes",
+	["皮膚目錄"] = "Skin Catalog",
+	["皮革＋廢鐵"] = "Leather + Scrap Metal",
+	["目標篩選"] = "Target Filters",
+	["看伺服器狀態"] = "Show server status",
+	["看月亮並開種族能力"] = "Look at moon & use race ability",
+	["看果實商店現貨"] = "Show fruit stock",
+	["看目前狀態"] = "Show Status",
+	["瞄準時隱藏"] = "Hide While Aiming",
+	["瞄準最遠距離"] = "Max Aim Distance",
+	["瞄準部位"] = "Target Part",
+	["碎片"] = "Fragments",
+	["神人"] = "Godhuman",
+	["神秘水滴"] = "Mystic Droplet",
+	["神聖"] = "Divine",
+	["神話"] = "Mythic",
+	["神話以上抽到幾隻就停 (0 不停)"] = "Stop at Mythic+ Count (0 = never)",
+	["秘密"] = "Secret",
+	["移動"] = "Movement",
+	["移動方向"] = "Move Direction",
+	["移動方式"] = "Aim Method",
+	["移動速度"] = "Travel Speed",
+	["移動預判"] = "Prediction",
+	["移滑鼠"] = "Mouse",
+	["稀有"] = "Rare",
+	["稀有度"] = "Rarity",
+	["種族"] = "Race",
+	["種族 V2 在第二海做"] = "Race V2 is done in Sea 2",
+	["種族 V2 已經完成"] = "Race V2 is already done",
+	["種族 V2（三朵花）"] = "Race V2 (3 flowers)",
+	["種族 V3 在第二海做"] = "Race V3 is done in Sea 2",
+	["種族 V3：自動接和交"] = "Race V3: take & hand in",
+	["空中無限跳"] = "Infinite Air Jumps",
+	["空中移動"] = "Air",
+	["空中自動轉向"] = "Auto Strafe",
+	["空中跳"] = "Skyjump",
+	["穿牆"] = "Noclip",
+	["穿牆改起點 (要關隔牆不瞄)"] = "Wallbang origin (turn off wall check)",
+	["穿牆鍵"] = "Noclip Key",
+	["突破穿著的裝備"] = "Limit Break Worn Gear",
+	["站在怪上方"] = "Height Above Mob",
+	["第三人稱"] = "Third Person",
+	["等待遊戲資料"] = "Waiting for game data",
+	["範圍中心"] = "FOV Center",
+	["範圍圈與標記"] = "FOV & Marker",
 	["紀錄"] = "Recording",
-	["記錄對戰"] = "Record matches (saves bb_seg files)",
+	["紋章目標稀有度"] = "Crest Target Rarity",
+	["結束位置 (%)"] = "End (%)",
+	["線框"] = "Wireframe",
+	["線框粗細"] = "Wireframe Width",
+	["線的粗細"] = "Line Thickness",
+	["線的終點"] = "Line To",
+	["線的起點"] = "Line From",
+	["編隊"] = "Formation",
+	["練哪個"] = "Mastery weapon",
+	["練等時帶幾隻主力"] = "Leveling Carries",
+	["練等隊"] = "Level Farm",
+	["練等順序"] = "Leveling Order",
+	["縮放基準距離"] = "Reference Distance",
+	["聚怪"] = "Bring Mobs",
+	["聚怪數量"] = "Bring Count",
+	["聲音來自"] = "Sound Source",
+	["聲音種類"] = "Sound Type",
+	["聲音透視"] = "Sound ESP",
+	["腳下"] = "Feet",
+	["腳步聲"] = "Footsteps",
+	["自動"] = "Auto",
+	["自動 Boss Rush"] = "Auto Boss Rush",
+	["自動世界王"] = "Auto World Boss",
+	["自動元素連戰"] = "Auto Elemental Rush",
+	["自動兌換碼（會上網查）"] = "Auto Redeem Codes (looks up online)",
+	["自動免費召喚"] = "Auto Free Summon",
+	["自動刷怪"] = "Auto Farm",
+	["自動勳章"] = "Auto Medal",
+	["自動升星（吃重複英雄）"] = "Auto Star Up (uses duplicates)",
+	["自動升等"] = "Auto Level Up",
+	["自動召喚（花寶石）"] = "Auto Summon (spends gems)",
+	["自動合成寵物"] = "Auto Fuse Pets",
+	["自動單人團戰"] = "Auto Solo Raid",
+	["自動射擊"] = "Auto Shoot",
+	["自動廚房"] = "Auto Kitchen",
+	["自動戰鬥"] = "Auto Battle",
+	["自動打 Law"] = "Auto Law",
+	["自動打副本"] = "Auto raid",
+	["自動打海上事件"] = "Auto sea events",
+	["自動把藍火獻給神社"] = "Offer embers to the shrine",
+	["自動拉開距離"] = "Auto keep distance",
+	["自動按開始"] = "Auto start",
+	["自動採莓果"] = "Auto berries",
+	["自動推劇情"] = "Auto Story",
+	["自動換最強隊伍"] = "Equip Best Team",
+	["自動撿地上的果實"] = "Auto Pick Up Fruit",
+	["自動收進倉庫"] = "Auto Store Fruit",
+	["自動格擋"] = "Auto Parry",
+	["自動用骨頭抽獎"] = "Auto spend bones",
+	["自動穿最強裝備"] = "Equip Best Gear",
+	["自動紋章"] = "Auto Crest",
+	["自動練等（接任務）"] = "Auto Level (quests)",
+	["自動裝最強寵物"] = "Equip Best Pet",
+	["自動覺醒"] = "Auto Awaken",
+	["自動買 Law 晶片（花碎片）"] = "Auto buy Law chip (Fragments)",
+	["自動買晶片"] = "Auto buy chip",
+	["自動賣寵物"] = "Auto Sell Pets",
+	["自動賣裝備"] = "Auto Sell Gear",
+	["自動走向最近的人"] = "Auto walk to nearest player",
+	["自動酒館派遣"] = "Auto Tavern",
+	["自動重鑄"] = "Auto Reforge",
+	["自動開寶箱"] = "Auto chests",
+	["自動開武裝色"] = "Auto Buso Haki",
+	["自動開種族能力"] = "Auto Race Ability",
+	["自動開種族覺醒"] = "Auto race awakening",
+	["自動開船到海域"] = "Auto sail to zone",
+	["自動開蛋"] = "Auto Open Eggs",
+	["自動開見聞色"] = "Auto Observation",
+	["自動領公會獎勵"] = "Auto Guild Claims",
+	["自動領獎勵"] = "Auto Claim Rewards",
+	["自動點能力值"] = "Auto Stats",
+	["自動（看戰力）"] = "Auto (by power)",
+	["自瞄"] = "Aimbot",
+	["自瞄圈顏色"] = "Aim FOV Color",
+	["自瞄或靜默有目標"] = "Aim/Silent Has Target",
+	["自瞄範圍 (像素)"] = "Aim FOV (px)",
+	["自瞄鍵"] = "Aim Key",
+	["自訂 ID（留空用內建）"] = "Custom ID (empty = built-in)",
+	["自訂走速"] = "Custom Walk Speed",
+	["自訂跳力"] = "Custom Jump Power",
+	["船"] = "Boat",
+	["花紋"] = "Pattern",
+	["英文大小寫"] = "Text Case",
+	["英雄養成"] = "Hero Upgrades",
+	["莓果與釣魚"] = "Berries & fishing",
+	["菁英獵人只在第三海"] = "Elite Hunter is in Sea 3",
+	["菁英獵人（第三海）"] = "Elite Hunter (Sea 3)",
+	["菁英與突襲"] = "Elites & raids",
+	["菁英："] = "Elite: ",
+	["蛋糕王子只在第三海"] = "Cake Prince is in Sea 3",
+	["蛋糕王子還差："] = "Cake Prince needs: ",
+	["蛋糕王子／麵團王"] = "Cake Prince / Dough King",
+	["蜘蛛"] = "Spider",
+	["血少往上躲"] = "Retreat on Low Health",
+	["血條"] = "Health Bar",
+	["血條顏色方式"] = "Health Color Mode",
+	["血色藝術"] = "Sanguine Art",
+	["血量低於 %"] = "Health Below %",
+	["血量最少"] = "Lowest Health",
+	["衝刺無冷卻"] = "No dash cooldown",
 	["補按最低球速"] = "Re-arm min ball speed",
+	["裝備"] = "Gear",
+	["複製這個伺服器的 JobId"] = "Copy this server's JobId",
+	["見聞色"] = "Observation Haki",
+	["角色"] = "Character",
+	["角色上色"] = "Character Chams",
+	["角色透明度 (%)"] = "Character Transparency (%)",
+	["角色顏色"] = "Character Color",
+	["記錄對戰"] = "Record matches (saves bb_seg files)",
+	["設定"] = "Settings",
+	["調整握持位置"] = "Adjust Grip",
+	["變寬程度 (%)"] = "Widen (%)",
+	["貝里"] = "Beli",
+	["買哪種船"] = "Boat to buy",
+	["貼合身體"] = "Fit Body",
+	["貼身距離 (格)"] = "Point-blank range (studs)",
+	["賣裝備"] = "Sell Gear",
+	["購買（武術會先飛到師傅旁）"] = "Buy (flies to the teacher for styles)",
+	["走位"] = "Movement",
+	["走近到 (格)"] = "Stop within (studs)",
+	["走速"] = "Walk Speed",
+	["起點容許距離"] = "Start Range",
+	["起點往上最高 (格)"] = "Max origin height (studs)",
+	["起點最遠偏移 (格)"] = "Max origin offset (studs)",
+	["超人"] = "Superhuman",
+	["距槍口距離"] = "Distance Behind Muzzle",
+	["距離最近"] = "Closest Distance",
+	["跟方框同色"] = "Same As Box",
+	["跟著槍口"] = "Follow Muzzle",
+	["跟隨平滑度"] = "Smoothing",
+	["路徑錄製"] = "Route Recorder",
+	["路線 1"] = "Route 1",
+	["跳力"] = "Jump Power",
+	["跳遠"] = "Long Jump",
+	["跳遠力道"] = "Long Jump Force",
+	["跳遠鍵"] = "Long Jump Key",
+	["跳遠高度"] = "Long Jump Height",
+	["身上的果實"] = "Fruit in backpack",
+	["身體"] = "Body",
+	["軌跡停留 (秒)"] = "Tracer Time (s)",
+	["軌跡寬度"] = "Tracer Width",
+	["軌跡發光"] = "Tracer Glow",
+	["軌跡顏色"] = "Tracer Color",
+	["輪流打"] = "Rotate",
+	["輪流練所有的劍到 600"] = "Rotate all swords to 600",
+	["轉盤"] = "Wheel",
+	["轉鏡頭"] = "Camera",
+	["近戰"] = "Melee",
+	["近戰技能"] = "Melee skills",
+	["迷你象牙"] = "Mini Tusk",
+	["透視"] = "ESP",
+	["透視上色"] = "ESP Chams",
+	["透視字型"] = "ESP Font",
+	["透視文字"] = "ESP Text",
+	["這些島只在第三海出現"] = "These islands only appear in Sea 3",
+	["這個伺服器現在沒有這座島"] = "This server does not have that island now",
+	["這個執行器不能關 3D 畫面"] = "This executor cannot turn off 3D rendering",
+	["這個海找不到適合等級的任務"] = "No quest for your level in this sea",
+	["這個稀有度以上不賣"] = "Keep Rarity",
+	["這個等第以上不賣"] = "Keep Grade",
+	["連戰"] = "Rushes",
+	["進這個 JobId"] = "Join this JobId",
+	["遊戲的格擋鍵"] = "Game block key",
+	["道場與龍獵人（第三海）"] = "Dojo & Dragon Hunter (Sea 3)",
+	["選的王不在就換伺服器"] = "Hop if the boss is not up",
+	["重播速度"] = "Replay Speed",
+	["重播選取的路線"] = "Replay Selected Route",
+	["重新整理 NPC 清單"] = "Refresh NPC list",
+	["重新整理島嶼清單"] = "Refresh Islands",
+	["重新整理怪物清單"] = "Refresh Mobs",
+	["重新整理王清單"] = "Refresh boss list",
+	["重新讀取皮膚"] = "Reload Skins",
+	["重複同一關"] = "Repeat stage",
+	["重鑄目標等第"] = "Reforge Target Grade",
+	["錄製中"] = "Recording",
+	["錄製鍵"] = "Record Key",
+	["鎖定同一個目標"] = "Sticky Target",
+	["鏡頭方向"] = "Camera Look",
+	["鏡頭穿牆 (牆變透明)"] = "See Through Walls",
+	["鏡頭距離"] = "Camera Distance",
+	["開始位置 (%)"] = "Start (%)",
+	["開完就換伺服器"] = "Hop when all opened",
+	["開新海"] = "Unlock seas",
+	["開槍當下重抓位置 (移動靶)"] = "Live Position at Fire (moving targets)",
+	["開火時機"] = "Fire When",
+	["開第三海要 1500 等"] = "Third Sea needs level 1500",
+	["開第三海（1500 等）"] = "Unlock Sea 3 (Lv 1500)",
+	["開第二海要 700 等"] = "Second Sea needs level 700",
+	["開第二海（700 等）"] = "Unlock Sea 2 (Lv 700)",
+	["開船找到為止"] = "Sail until found",
+	["閻魔（30 菁英後）"] = "Yama (after 30 elites)",
+	["關閉 3D 畫面（省效能）"] = "Disable 3D Rendering (saves power)",
+	["防止閒置被踢"] = "Anti-AFK",
+	["防禦"] = "Defense",
+	["附近範圍"] = "Nearby Range",
+	["限定"] = "Limited",
+	["隊伍裝備"] = "Team & Gear",
+	["隊伍類型"] = "Team Style",
+	["隊友顏色"] = "Teammate Color",
+	["隔牆不瞄"] = "Wall Check",
+	["隔牆也看得到"] = "Visible Through Walls",
+	["雪橇"] = "Sleigh",
+	["電擊"] = "Electro",
+	["電爪"] = "Electric Claw",
+	["霸氣顏色商人來了就買（花碎片）"] = "Buy haki colors (Fragments)",
+	["靈質"] = "Ectoplasm",
+	["靈魂收割者"] = "Soul Reaper",
+	["靜默圈顏色"] = "Silent FOV Color",
+	["靜默瞄準"] = "Silent Aim",
+	["靜默範圍 (像素)"] = "Silent FOV (px)",
+	["靜默部位"] = "Silent Target Part",
+	["非玩家"] = "Non-players",
+	["音樂"] = "Music",
+	["預判近距離返彈"] = "Pre-parry point-blank returns",
+	["頭"] = "Head",
+	["頭部圓點"] = "Head Dot",
+	["顯示 WASD"] = "WASD Keys",
+	["顯示人機 / NPC"] = "Show Bots / NPC",
+	["顯示彈藥"] = "Ammo",
+	["顯示自瞄範圍圈"] = "Show Aim FOV",
+	["顯示血量"] = "Health",
+	["顯示護盾"] = "Shield",
+	["顯示路線"] = "Show Route",
+	["顯示速度"] = "Speed",
+	["顯示靜默範圍圈"] = "Show Silent FOV",
+	["飛到那座島"] = "Fly to that island",
+	["飛去這個 NPC"] = "Fly to this NPC",
+	["飛去選的島"] = "Fly to Island",
+	["飛行"] = "Flight",
+	["飛行傳送"] = "Travel",
+	["飛行與跳遠"] = "Flight & Long Jump",
+	["飛行速度"] = "Flight Speed",
+	["飛行鍵"] = "Flight Key",
+	["骨頭只在第三海的鬧鬼城堡"] = "Bones are at the Haunted Castle (Sea 3)",
+	["骨頭與材料"] = "Bones & materials",
+	["高亮填色透明度 (%)"] = "Highlight Fill Transparency (%)",
+	["高亮外框透明度 (%)"] = "Highlight Outline Transparency (%)",
+	["高亮蓋在最上層"] = "Highlight On Top",
+	["高亮顏色"] = "Highlight Color",
+	["魔法可可"] = "Conjured Cocoa",
+	["魚上鉤自動收（要自己拋竿）"] = "Auto reel in (cast yourself)",
+	["魚人空手道"] = "Fishman Karate",
+	["魚尾"] = "Fish Tail",
+	["鯊魚空手道"] = "Sharkman Karate",
+	["鳳凰（進階）"] = "Phoenix (advanced)",
+	["麵團（進階）"] = "Dough (advanced)",
+	["黑暗"] = "Dark",
+	["黑腳"] = "Black Leg",
+	["黑鬍子（第二海）"] = "Darkbeard (Sea 2)",
+	["點哪一項"] = "Stat",
+	["點射間隔 (毫秒)"] = "Tap Interval (ms)",
+	["龍爪"] = "Dragon Talon",
+	["龍鱗"] = "Dragon Scale",
 }
 -- 原本就是英文的字，中文模式要翻回來
 local ZH = { ["Menu key"] = "選單按鍵", ["Color"] = "顏色", ["Input"] = "色碼", ["Animation"] = "動畫", ["None"] = "無", ["Rainbow"] = "彩虹", ["Speed"] = "速度", ["Mode"] = "模式", ["Toggle"] = "切換", ["Key: None"] = "按鍵：無", ["Key: ..."] = "按鍵：…", ["Search"] = "搜尋", ["Clear Search"] = "清除搜尋", ["Loading catalog"] = "讀取中", ["No items available"] = "沒有項目", ["This catalog does not have any items yet."] = "這個分類目前沒有東西。", ["No matches"] = "找不到", ["Try a different search."] = "換個關鍵字試試。" }
@@ -63643,30 +70830,36 @@ local unloadSettings = settings(window, library, keyList, watermark, textTools)
 
 -- 重複執行時先清掉上一份
 local function PW_UNLOAD_SELF()
-	setSync(false)
-	setFade(false)
-	setAura(false)
-	setTrail(false)
-	setLine(false)
-	unloadWorld()
-	unloadSelf()
-	unload_aim()
-	unload_movement()
-	unload_character()
-	unload_esp()
-	unload_hud()
-	unload_skins()
-	unload_bladeball()
-	unload_bladeskin()
-	do
+	local function guard(name, run)
+		local ok, err = pcall(run)
+		if not ok then print("[PW] unload " .. name .. ": " .. tostring(err)) end
+	end
+	guard("setSync", function() setSync(false) end)
+	guard("setFade", function() setFade(false) end)
+	guard("setAura", function() setAura(false) end)
+	guard("setTrail", function() setTrail(false) end)
+	guard("setLine", function() setLine(false) end)
+	guard("unloadWorld", function() unloadWorld() end)
+	guard("unloadSelf", function() unloadSelf() end)
+	guard("unload_aim", function() unload_aim() end)
+	guard("unload_movement", function() unload_movement() end)
+	guard("unload_character", function() unload_character() end)
+	guard("unload_esp", function() unload_esp() end)
+	guard("unload_hud", function() unload_hud() end)
+	guard("unload_skins", function() unload_skins() end)
+	guard("unload_bladeball", function() unload_bladeball() end)
+	guard("unload_bladeskin", function() unload_bladeskin() end)
+	guard("unload_apl", function() unload_apl() end)
+	guard("unload_bloxfruits", function() unload_bloxfruits() end)
+	guard("do", function() do
 		local env = getgenv and getgenv() or _G
 		if env.PW_TP_CONN then env.PW_TP_CONN:Disconnect() env.PW_TP_CONN = nil end
-	end
-	unloadSettings()
-	unloadSpoof()
-	unloadMusic()
-	for _, c in pairs(library.Connections) do c:Disconnect() end
-	window.ScreenGui:Destroy()
+	end end)
+	guard("unloadSettings", function() unloadSettings() end)
+	guard("unloadSpoof", function() unloadSpoof() end)
+	guard("unloadMusic", function() unloadMusic() end)
+	guard("for _", function() for _, c in pairs(library.Connections) do c:Disconnect() end end)
+	guard("window.ScreenGui", function() window.ScreenGui:Destroy() end)
 end
 if (getgenv and getgenv() or _G).PW_RUN_TOKEN ~= PW_RUN.token then
 	pcall(PW_UNLOAD_SELF)
