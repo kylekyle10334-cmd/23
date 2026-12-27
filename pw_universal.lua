@@ -66980,9 +66980,20 @@ return function(window)
 		end
 		return list
 	end
+	-- 正在打的那隻：沒死之前不換。怪聚成一堆時大家距離差不多，每次都挑最近的會一直換來換去
+	local locked
+	local fightAt = -100
+	local function keepLocked(range, accept)
+		local _, root = body()
+		local target = locked and locked.Parent and livingRoot(locked)
+		if not (root and target and accept(locked)) then return end
+		if (target.Position - root.Position).Magnitude <= (range or 400) then return locked end
+	end
 	local function nearest(name, range)
 		local _, root = body()
 		if not root then return end
+		local same = keepLocked(range, function(model) return model:IsDescendantOf(workspace) and (not name or plain(model.Name) == name) end)
+		if same then return same end
 		local best, bestDistance = nil, range or math.huge
 		for _, model in ipairs(enemies(name)) do
 			local distance = (model.HumanoidRootPart.Position - root.Position).Magnitude
@@ -67000,6 +67011,8 @@ return function(window)
 	end
 	local function nearestOf(names) -- 幾種怪裡面最近的一隻
 		local _, root = body()
+		local same = keepLocked(nil, function(model) return model:IsDescendantOf(workspace) and table.find(names, plain(model.Name)) end)
+		if same then return same end
 		local best, bestDistance = nil, math.huge
 		for _, model in ipairs(root and enemies() or {}) do
 			local distance = (model.HumanoidRootPart.Position - root.Position).Magnitude
@@ -67157,6 +67170,22 @@ return function(window)
 			end
 		end
 		if #hits == 0 then return end
+		-- 鎖定的那隻排第一；沒有鎖定（不移動模式）就挑最近的，鎖到牠死
+		local first
+		for i, hit in ipairs(hits) do
+			if hit[1] == locked then first = i break end
+		end
+		if not first then
+			local bestDistance = math.huge
+			for i, hit in ipairs(hits) do
+				local distance = (hit[2].Position - root.Position).Magnitude
+				if distance < bestDistance then first, bestDistance = i, distance end
+			end
+			if os.clock() - fightAt >= 1 then locked = hits[first][1] end
+		end
+		local main = table.remove(hits, first)
+		-- 平常一拳只算一隻，而且算的是清單裡的第一隻，所以清單要空著；變身佛才能一次多隻
+		if not root:FindFirstChild("Buddha") then table.clear(hits) end
 		local sweep = sweeping and sweepOf(character:FindFirstChildOfClass("Tool"))
 		if sweep then
 			-- 伺服器會檢查段數要照順序來，太快也不算；範圍那段不用送打到誰
@@ -67164,11 +67193,11 @@ return function(window)
 			sweepIndex = os.clock() - sweepAt < 1 and sweepIndex % sweep.count + 1 or 1
 			sweepAt = os.clock()
 			registerAttack:FireServer(0.4, sweepIndex)
-			if sweepIndex ~= sweep.hit then registerHit:FireServer(table.remove(hits, 1)[2], hits) end
+			if sweepIndex ~= sweep.hit then registerHit:FireServer(main[2], hits) end
 			return
 		end
 		registerAttack:FireServer(0)
-		registerHit:FireServer(table.remove(hits, 1)[2], hits)
+		registerHit:FireServer(main[2], hits)
 	end
 
 	---- 技能：送按鍵，瞄準點改掉遊戲自己的滑鼠模組 ----
@@ -67220,7 +67249,6 @@ return function(window)
 
 	---- 掛機流程 ----
 	local spotIndex, spotAt, lastClaim, blind, blindUntil, claimedAt = {}, 0, 0, nil, 0, nil
-	local fightAt = -100
 	local SWEEP_HEIGHT = 0 -- 範圍普攻的高度差：5 格以上就完全打不到
 	local sweepReady = false
 	local burstAt, diving = -100, false -- 上次下去放技能的時間、這輪技能是不是下去放的
@@ -67234,7 +67262,7 @@ return function(window)
 	local function fight(target)
 		local root, humanoid = livingRoot(target)
 		if not root then return false end
-		fightAt = os.clock()
+		fightAt, locked = os.clock(), target
 		local finishing = cfg.Mastery and humanoid.Health / math.max(humanoid.MaxHealth, 1) * 100 <= cfg.MasteryHp
 		S.finishing = finishing
 		equip(finishing and cfg.MasteryWeapon or nil)
@@ -67285,6 +67313,10 @@ return function(window)
 	-- 清掉某個點附近的怪；清完回傳 false
 	local function clear(center, range, filter)
 		local _, root = body()
+		local same = keepLocked(nil, function(model)
+			return model:IsDescendantOf(workspace) and (model.HumanoidRootPart.Position - center).Magnitude <= range and (not filter or filter(model))
+		end)
+		if same then return fight(same) end
 		local best, bestDistance = nil, math.huge
 		for _, model in ipairs(enemies()) do
 			local position = model.HumanoidRootPart.Position
