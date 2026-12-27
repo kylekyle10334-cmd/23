@@ -67681,6 +67681,22 @@ return function(window)
 		end
 		return travel(CFrame.new(position + Vector3.new(0, 3, 3)), 6)
 	end
+	-- 剛被打時買東西常常不成，先飛到商人上面高處躲開，再下去買。
+	-- 遊戲的 InCombat 標記打怪時不會亮（實測），所以五秒內被扣過血也算
+	function S.inCombat()
+		return LP.Character ~= nil and LP.Character:GetAttribute("InCombat") == true or os.clock() - (S.hurtAt or -60) < 5
+	end
+	do
+	local calmFrom, calmSeen = 0, -60
+	function S.calm(position) -- 可以買了沒。等超過一分鐘就照樣去試
+		if not position or not S.inCombat() then calmSeen = -60 return true end
+		if os.clock() - calmSeen > 5 then calmFrom = os.clock() end
+		calmSeen = os.clock()
+		if os.clock() - calmFrom > 60 then return true end
+		travel(CFrame.new(position + Vector3.new(0, 150, 0)), 6)
+		return false
+	end
+	end
 	-- 找地圖上的東西；離太遠遊戲會把整座島卸掉，這時先飛去那座島再找
 	-- 回傳 (部位, 是否還在路上)
 	local reachAt = {}
@@ -67833,21 +67849,25 @@ return function(window)
 			tell("這個海的抽果 NPC 位置還沒查到，走到牠附近就會自己抽")
 			return false
 		end
-		if not travel(CFrame.new(position + Vector3.new(0, 3, 3)), 6) then return true end
-		gachaWait = os.time() + 60 -- 有任何意外就一分鐘後再試
+		if not S.calm(position) or not travel(CFrame.new(position + Vector3.new(0, 3, 3)), 6) then return true end
+		-- 有任何意外：前三次五秒後就在旁邊再試，還不行就一分鐘後
+		S.gachaFails = (S.gachaFails or 0) + 1
+		gachaWait = os.time() + (S.gachaFails % 4 == 0 and 60 or 5)
 		local info = gacha("Check")
-		if type(info) ~= "table" then return false end
+		if type(info) ~= "table" then return S.gachaFails % 4 ~= 0 end
 		local price, level, cooldown = info.Price or {}, info.Level or {}, info.Cooldown or {}
 		if cooldown.RequirementMet == false and tonumber(cooldown.TimeEnds) then
+			S.gachaFails = 0
 			rememberGacha(cooldown.TimeEnds + 5, price.Value)
 			tell(("抽果冷卻中，%d 分鐘後再來抽"):format(math.ceil((gachaWait - os.time()) / 60)))
 			return false
 		elseif level.RequirementMet == false then
-			gachaWait = os.time() + 1800
+			gachaWait, S.gachaFails = os.time() + 1800, 0
 			tell("等級不夠，還不能抽果：需要 " .. tostring(level.Value) .. " 等")
 			return false
 		elseif price.RequirementMet == false and not info.RequirementsMet then
-			rememberGacha(gachaWait, price.Value)
+			S.gachaFails = 0
+			rememberGacha(os.time() + 60, price.Value)
 			tell("錢不夠抽果：需要 " .. tostring(price.Value))
 			return false
 		end
@@ -67855,10 +67875,10 @@ return function(window)
 		for _, item in ipairs(LP.Backpack:GetChildren()) do before[item] = true end
 		local won, detail = gacha("Purchase")
 		if not won then
-			tell("沒抽成功：" .. tostring(type(detail) == "table" and detail.ErrorMessage or info.ErrorMessage or "伺服器沒回答"))
-			return false
+			tell("沒抽成功：" .. tostring(type(detail) == "table" and detail.ErrorMessage or info.ErrorMessage or "伺服器沒回答") .. "，等一下再試")
+			return S.gachaFails % 4 ~= 0
 		end
-		gachaTold = nil
+		gachaTold, S.gachaFails = nil, 0
 		local name
 		for _ = 1, 20 do
 			for _, item in ipairs(LP.Backpack:GetChildren()) do
@@ -67932,16 +67952,25 @@ return function(window)
 			fruitLook = os.clock() + 60
 			local found = lookForFruit()
 			if not found or not cfg.BuyFruit or buyFruit(found) then return false end
-			fruitTarget = found -- 遠端買不了，飛去商人旁邊
+			fruitTarget, S.fruitTries = found, 0 -- 遠端買不了，飛去商人旁邊
 		end
-		local target = fruitTarget
-		local arrived = visit(target.npc)
-		if arrived == false then return true end
+		if not S.calm(npcPosition(fruitTarget.npc, true)) then return true end
+		local arrived = visit(fruitTarget.npc)
+		if arrived == false or arrived and os.clock() < (S.fruitNext or 0) then return true end
+		-- 每次買之前重看一次貨、錢和現在吃的，才不會買錯或重複買
+		local target = arrived and lookForFruit()
+		if target and target.npc ~= fruitTarget.npc then fruitTarget = target return true end
+		if target and buyFruit(target) then fruitTarget, S.fruitRounds = nil, 0 return false end
+		if target and S.fruitTries < 4 then -- 沒買成就留在旁邊，三秒後再試，最多五次
+			S.fruitTries, S.fruitNext = S.fruitTries + 1, os.clock() + 3
+			return true
+		end
+		local zh = fruitTarget.zh
 		fruitTarget = nil
-		if not (arrived and buyFruit(target)) then
-			fruitLook = os.clock() + 600
-			notify("沒買成 " .. target.zh .. "，十分鐘後再試")
-		end
+		if arrived and not target then return false end -- 貨換掉了或已經有了，不用買
+		S.fruitRounds = (S.fruitRounds or 0) + 1
+		fruitLook = os.clock() + (S.fruitRounds > 2 and 600 or 60)
+		notify("沒買成 " .. zh .. "，" .. (S.fruitRounds > 2 and "十" or "一") .. "分鐘後再試")
 		return false
 	end)
 	job(800, "Mob", function()
@@ -67955,6 +67984,8 @@ return function(window)
 	local function step()
 		local _, root, humanoid = body()
 		if not root then return end
+		if humanoid.Health < (S.lastHealth or 0) - 1 then S.hurtAt = os.clock() end
+		S.lastHealth = humanoid.Health
 		local farming = retreating or os.clock() - fightAt < 3
 		local ratio = humanoid.Health / math.max(humanoid.MaxHealth, 1) * 100
 		-- 副本死掉就白費一個晶片，所以有自己的開關和比較早的門檻
@@ -67981,7 +68012,7 @@ return function(window)
 			if not position then
 				buying = nil
 				notify("這個海沒有賣「" .. label(entry) .. "」的人")
-			elseif travel(CFrame.new(position + Vector3.new(0, 3, 3)), 6) then
+			elseif S.calm(position) and travel(CFrame.new(position + Vector3.new(0, 3, 3)), 6) then
 				buying = nil
 				purchase(entry, true)
 			end
@@ -68481,6 +68512,12 @@ return function(window)
 				notify(name .. "：" .. (result == 1 and "買到了" or reply[result] or entry.need or "商人還不肯賣，條件還沒到"))
 				return
 			end
+			entry.blocked = result == 4 and arrived and (entry.blocked or 0) + 1 or nil
+			if entry.blocked and entry.blocked <= 10 then -- 還在戰鬥中：留在旁邊再試，不用自己再按
+				task.wait(3)
+				buying = buying or entry
+				return
+			end
 			local good = result == (entry[2] == "KenTalk" and 0 or 1)
 			notify(name .. "：" .. (good and (entry.known and "換好了" or "買到了") or result == 2 and "你現在就是用這個" or result == 4 and "還在戰鬥中，等幾秒再按一次" or type(result) == "string" and "師傅說「" .. result .. "」"
 				or short(entry) or entry[2] == "KenTalk" and "NPC 不肯教，等級或條件還沒到" or result == 3 and "師傅說條件還沒到"
@@ -68692,7 +68729,8 @@ return function(window)
 					return
 				elseif answer:find("✔", 1, true) then
 					if wishTries >= 3 then endWish("「" .. label(entry) .. "」試了 3 次都買不到，先停了") return end
-					wishTries, wishAt, wishState = wishTries + 1, os.clock() + 60, "正在買"
+					-- 戰鬥中沒買成不算一次
+					wishTries, wishAt, wishState = wishTries + (S.inCombat() and 0 or 1), os.clock() + 60, "正在買"
 					buyNow(entry)
 				else
 					wishAt, wishState = os.clock() + 10, "還在等，" .. answer:gsub("^✘ 還不能買：", "")
