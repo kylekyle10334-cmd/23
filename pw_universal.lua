@@ -67415,6 +67415,16 @@ return function(window)
 		task.wait(seconds or 0.05)
 		keyboard:SendKeyEvent(false, key, false, game)
 	end
+	function S.skillLocked(key) -- 熟練度還沒到、按了只會跳紅字的技能。要求寫在畫面的技能欄上
+		local tool = LP.Character and LP.Character:FindFirstChildOfClass("Tool")
+		local mastery = tool and tool:FindFirstChild("Level")
+		local item = LP:FindFirstChild("PlayerGui")
+		for _, name in ipairs({ "Main", "SkillsLayer", "Panel", "SkillList", key, "Level" }) do
+			item = item and item:FindFirstChild(name)
+		end
+		local need = item and mastery and tonumber(item.Text:match("%d+"))
+		return need ~= nil and mastery.Value < need
+	end
 	-- 對著 position 把勾選的技能放一輪；target 給函式的話會一直跟著目標
 	local function skills(target, all) -- all：不管使用者勾了哪些鍵都放（解任務用）
 		if casting then return end
@@ -67428,6 +67438,7 @@ return function(window)
 						if not position then break end
 						continue
 					end
+					if S.skillLocked(key) then continue end
 					aim = CFrame.new(position)
 					press(key, cfg.Hold)
 					task.wait(0.1)
@@ -67900,9 +67911,9 @@ return function(window)
 	local FRUITS = {}
 	for zh, name, price in ([[火箭 Rocket 5000,旋轉 Spin 7500,刀刃 Blade 30000,彈簧 Spring 60000,炸彈 Bomb 80000,煙霧 Smoke 100000,尖刺 Spike 180000,火焰 Flame 250000,冰 Ice 350000,
 沙 Sand 420000,暗 Dark 500000,老鷹 Eagle 550000,鑽石 Diamond 600000,光 Light 650000,橡膠 Rubber 750000,幽靈 Ghost 940000,岩漿 Magma 960000,地震 Quake 1000000,大佛 Buddha 1200000,愛心 Love 1300000,
-創造 Creation 1400000,蜘蛛 Spider 1500000,聲音 Sound 1700000,鳳凰 Phoenix 1800000,傳送門 Portal 1900000,雷電 Lightning 2100000,疼痛 Pain 2300000,暴風雪 Blizzard 2400000,重力 Gravity 2500000,
-猛瑪象 Mammoth 2700000,暴龍 T-Rex 2700000,麵團 Dough 2800000,暗影 Shadow 2900000,毒氣 Gas 3200000,靈魂 Spirit 3400000,老虎 Tiger 5000000,雪怪 Yeti 5000000,磁鐵 Magnet 6000000,毒液 Venom 6000000,
-九尾狐 Kitsune 8000000,控制 Control 9000000,龍 Dragon 15000000]]):gmatch("([^%s,]+) (%S+) (%d+)") do
+創造 Creation 1400000,蜘蛛 Spider 1500000,聲音 Sound 1700000,鳳凰 Phoenix 1800000,傳送門 Portal 1900000,閃電 Lightning 2100000,疼痛 Pain 2300000,暴風雪 Blizzard 2400000,重力 Gravity 2500000,
+猛瑪象 Mammoth 2700000,暴龍 T-Rex 2700000,麵團 Dough 2800000,暗影 Shadow 2900000,瓦斯 Gas 3200000,靈魂 Spirit 3400000,老虎 Tiger 5000000,雪怪 Yeti 5000000,磁鐵 Magnet 6000000,毒液 Venom 6000000,
+狐狸 Kitsune 8000000,控制 Control 9000000,龍 Dragon 15000000]]):gmatch("([^%s,]+) (%S+) (%d+)") do
 		FRUITS[#FRUITS + 1] = { id = name .. "-" .. name, zh = zh, name = name, price = tonumber(price) }
 	end
 	local function fruitInfo(id)
@@ -68030,16 +68041,30 @@ return function(window)
 			end
 			return
 		end
-		local busy = false
+		local busy, waiting = false, false
 		for _, entry in ipairs(tasks) do
 			if cfg[entry.key] then
+				waiting = waiting or S.handles[entry.key] ~= nil
 				S.current = entry.key
 				busy = entry.run()
 				if busy then break end
 			end
 		end
 		if not busy then S.current = nil end
-		if not busy and goal then release() end
+		if busy then S.perch = nil return end
+		if not goal then return end
+		-- 開關還開著、只是在等（等王、等晚上）：腳下有怪就停在高處，不要掉下去站著挨打
+		if waiting and not S.perch then
+			for _, model in ipairs(enemies()) do
+				if (model.HumanoidRootPart.Position - root.Position).Magnitude < 250 then
+					S.perch = CFrame.new(root.Position + Vector3.new(0, 120, 0))
+					break
+				end
+			end
+		end
+		if waiting and S.perch then travel(S.perch, 5) return end
+		S.perch = nil
+		release()
 	end
 
 	local function loop(interval, callback)
@@ -68169,16 +68194,84 @@ return function(window)
 	end
 	-- 怪和島的清單是遊戲給的，每個海不同，所以不存進設定檔
 	-- 遊戲把第二海王座後面的密室叫「???」，看不懂，換個名字顯示、排到最後
+	S.NAMES = (function()
+-- 遊戲裡的英文名 → 台灣玩家的叫法（2026-12 對照攻略站和遊戲翻譯）。清單顯示成「中文 英文」
+return {
+	["Colosseum"] = "競技場", ["Desert"] = "沙漠", ["Fountain City"] = "噴泉城", ["Frozen Village"] = "冰雪村", ["Jungle"] = "叢林",
+	["Magma Village"] = "岩漿村", ["Marine Fortress"] = "海軍要塞", ["Marine Starter"] = "海軍出生島", ["Pirate Starter"] = "海賊出生島", ["Middle Town"] = "中央城鎮",
+	["North Pole"] = "北極", ["Observatory"] = "天文台", ["Pirate Village"] = "海盜村", ["Prison"] = "監獄", ["Sea"] = "海上",
+	["Sewers"] = "下水道", ["Skylands"] = "空島", ["Upper Skylands"] = "上層空島", ["Underwater City"] = "海底城", ["Volcano Cave"] = "火山洞",
+	["Whirlpool"] = "漩渦", ["Jean-Luc Island"] = "尚盧克島", ["Kingdom of Rose"] = "玫瑰王國", ["Cafe"] = "咖啡廳", ["Mansion"] = "豪宅",
+	["Factory"] = "工廠", ["Green Zone"] = "綠色區域", ["Graveyard"] = "墓園島", ["Graveyard Island"] = "墓園島", ["Snow Mountain"] = "雪山",
+	["Hot and Cold"] = "冰火島", ["Cursed Ship"] = "詛咒船", ["Ice Castle"] = "冰堡", ["Forgotten Island"] = "被遺忘之島", ["Dark Arena"] = "黑暗競技場",
+	["Remote Island"] = "偏遠小島", ["Cave Island"] = "洞穴島", ["Indra Island"] = "因德拉島", ["Port Town"] = "港口城鎮", ["Hydra Island"] = "九頭蛇島",
+	["Great Tree"] = "巨樹", ["Floating Turtle"] = "漂浮龜島", ["Castle on the Sea"] = "海上城堡", ["Haunted Castle"] = "鬧鬼城堡", ["Sea of Treats"] = "糖果海域",
+	["Peanut Land"] = "花生島", ["Peanut Island"] = "花生島", ["Ice Cream Land"] = "冰淇淋島", ["Ice Cream Island"] = "冰淇淋島", ["Cake Land"] = "蛋糕島",
+	["Loaf Island"] = "蛋糕島", ["Chocolate Land"] = "巧克力島", ["Chocolate Island"] = "巧克力島", ["Candy Cane Land"] = "拐杖糖島", ["Tiki Outpost"] = "提基前哨站",
+	["Submerged Island"] = "淹沒島", ["Temple of Time"] = "時間神殿", ["Dragon Dojo"] = "龍道場", ["Mirage Island"] = "幻影島", ["Kitsune Island"] = "狐狸島",
+	["Prehistoric Island"] = "史前島", ["Frozen Dimension"] = "冰凍次元", ["Bandit"] = "強盜", ["Brute"] = "蠻漢", ["Chef"] = "廚師",
+	["Chief Petty Officer"] = "海軍士官長", ["Cyborg"] = "機器人", ["Dangerous Prisoner"] = "危險囚犯", ["Dark Master"] = "黑暗大師", ["Desert Bandit"] = "沙漠強盜",
+	["Desert Officer"] = "沙漠軍官", ["Fishman Commando"] = "魚人突擊隊", ["Fishman Lord"] = "魚人領主", ["Fishman Warrior"] = "魚人戰士", ["Galley Captain"] = "帆船船長",
+	["Galley Pirate"] = "帆船海賊", ["Gladiator"] = "角鬥士", ["God's Guard"] = "神之守衛", ["Gorilla"] = "大猩猩", ["Ice Admiral"] = "冰之海軍上將",
+	["Lightning God"] = "雷神", ["Magma General"] = "岩漿將軍", ["Military Soldier"] = "軍隊士兵", ["Military Spy"] = "軍隊間諜", ["Mob Boss"] = "黑幫老大",
+	["Monkey"] = "猴子", ["Pirate"] = "海賊", ["Prisoner"] = "囚犯", ["Royal Soldier"] = "皇家士兵", ["Royal Squad"] = "皇家小隊",
+	["Ruthless Prisoner"] = "殘暴囚犯", ["Saber Expert"] = "軍刀專家", ["Shanda"] = "香朵族", ["Sky Bandit"] = "天空強盜", ["Sky Warlord"] = "天空戰將",
+	["Snow Bandit"] = "雪地強盜", ["Snowman"] = "雪人", ["The Gorilla King"] = "大猩猩王", ["Toga Warrior"] = "長袍戰士", ["Trainee"] = "海軍新兵",
+	["Vice Admiral"] = "海軍中將", ["Warden"] = "監獄看守長", ["Yeti"] = "雪怪", ["Greybeard"] = "灰鬍子", ["The Saw"] = "鋸王",
+	["Raider"] = "突襲者", ["Mercenary"] = "傭兵", ["Swan Pirate"] = "天鵝海盜", ["Factory Staff"] = "工廠員工", ["Marine Lieutenant"] = "海軍中尉",
+	["Marine Captain"] = "海軍上尉", ["Zombie"] = "殭屍", ["Vampire"] = "吸血鬼", ["Snow Trooper"] = "雪地部隊", ["Winter Warrior"] = "冬季戰士",
+	["Lab Subordinate"] = "實驗室部下", ["Horned Warrior"] = "角戰士", ["Magma Ninja"] = "岩漿忍者", ["Lava Pirate"] = "熔岩海賊", ["Ship Deckhand"] = "甲板水手",
+	["Ship Engineer"] = "輪機長", ["Ship Steward"] = "船務員", ["Ship Officer"] = "船副", ["Arctic Warrior"] = "極地戰士", ["Snow Lurker"] = "雪地潛伏者",
+	["Sea Soldier"] = "海上士兵", ["Water Fighter"] = "水鬥士", ["Diamond"] = "鑽石", ["Jeremy"] = "傑瑞米", ["Orbitus"] = "歐比圖斯",
+	["Fajita"] = "法吉塔", ["Don Swan"] = "唐·史旺", ["Smoke Admiral"] = "煙霧上將", ["Awakened Ice Admiral"] = "覺醒冰上將", ["Tide Keeper"] = "潮汐守護者",
+	["Darkbeard"] = "黑鬍子", ["Cursed Captain"] = "詛咒船長", ["Order"] = "秩序", ["Pirate Millionaire"] = "海盜百萬富翁", ["Pistol Billionaire"] = "手槍億萬富翁",
+	["Dragon Crew Warrior"] = "龍族戰士", ["Dragon Crew Archer"] = "龍族弓手", ["Hydra Enforcer"] = "九頭蛇執法者", ["Venomous Assailant"] = "劇毒突擊者", ["Marine Commodore"] = "海軍准將",
+	["Marine Rear Admiral"] = "海軍少將", ["Fishman Raider"] = "魚人突襲者", ["Fishman Captain"] = "魚人隊長", ["Forest Pirate"] = "森林海盜", ["Mythological Pirate"] = "神話海盜",
+	["Jungle Pirate"] = "叢林海盜", ["Musketeer Pirate"] = "火槍手海盜", ["Reborn Skeleton"] = "重生骷髏", ["Living Zombie"] = "活殭屍", ["Demonic Soul"] = "惡魔之魂",
+	["Possessed Mummy"] = "附身木乃伊", ["Posessed Mummy"] = "附身木乃伊", ["Peanut Scout"] = "花生斥候", ["Peanut President"] = "花生總統", ["Ice Cream Chef"] = "冰淇淋廚師",
+	["Ice Cream Commander"] = "冰淇淋指揮官", ["Cookie Crafter"] = "餅乾工匠", ["Cake Guard"] = "蛋糕守衛", ["Baking Staff"] = "烘焙人員", ["Head Baker"] = "首席烘焙師",
+	["Cocoa Warrior"] = "可可戰士", ["Chocolate Bar Battler"] = "巧克棒戰士", ["Sweet Thief"] = "甜點小偷", ["Candy Rebel"] = "糖果叛軍", ["Candy Pirate"] = "糖果海賊",
+	["Snow Demon"] = "雪魔", ["Isle Outlaw"] = "島嶼亡命徒", ["Island Boy"] = "島嶼少年", ["Sun-kissed Warrior"] = "日照戰士", ["Isle Champion"] = "島嶼冠軍",
+	["Serpent Hunter"] = "巨蛇獵人", ["Skull Slayer"] = "骷髏殺手", ["Reef Bandit"] = "礁岩強盜", ["Coral Pirate"] = "珊瑚海盜", ["Sea Chanter"] = "海吟者",
+	["Ocean Prophet"] = "海洋先知", ["High Disciple"] = "高階門徒", ["Grand Devotee"] = "大祭司", ["Stone"] = "石頭", ["Hydra Leader"] = "九頭蛇領袖",
+	["Kilo Admiral"] = "公斤上將", ["Captain Elephant"] = "大象船長", ["Beautiful Pirate"] = "美麗海盜", ["Longma"] = "龍馬", ["Cake Queen"] = "蛋糕女王",
+	["Cake Prince"] = "蛋糕王子", ["Dough King"] = "麵團王", ["Soul Reaper"] = "鐮刀死神", ["rip_indra"] = "因陀羅", ["rip_indra True Form"] = "因陀羅真身",
+	["Tyrant of the Skies"] = "天空暴君", ["Cursed Skeleton"] = "詛咒骷髏", ["Cursed Skeleton Boss"] = "詛咒骷髏首領", ["Heaven's Guardian"] = "天堂守護者", ["Hell's Messenger"] = "地獄信使",
+	["Leviathan"] = "利維坦", ["Ability Teacher"] = "能力老師", ["Instinct Teacher"] = "見聞色老師", ["Advanced Marines Boat Dealer"] = "海軍高級船商", ["Marines Boat Dealer"] = "海軍船商",
+	["Boat Dealer"] = "船商", ["Luxury Boat Dealer"] = "豪華船商", ["Advanced Weapon Dealer"] = "高級武器商人", ["Weapon Dealer"] = "武器商人", ["Sword Dealer"] = "劍商人",
+	["Sword Dealer of the East"] = "東方劍商人", ["Sword Dealer of the West"] = "西方劍商人", ["Master Sword Dealer"] = "大師劍商人", ["Legendary Sword Dealer"] = "傳說劍商人", ["Adventurer"] = "冒險家",
+	["Pirate Adventurer"] = "海盜冒險家", ["Desert Adventurer"] = "沙漠冒險家", ["Sky Adventurer"] = "空島冒險家", ["Angel Guard"] = "天使守衛", ["Angler"] = "釣客",
+	["Fisherman"] = "漁夫", ["Aura Editor"] = "霸氣編輯器", ["Blacksmith"] = "鐵匠", ["Blox Fruit Dealer"] = "果實商人", ["Advanced Fruit Dealer"] = "進階果實商人",
+	["Blox Fruit Gacha"] = "果實轉蛋", ["Remove Blox Fruit"] = "移除果實", ["Colosseum Emperor"] = "競技場皇帝", ["Dark Step Teacher"] = "黑腳老師", ["Mad Scientist"] = "瘋狂科學家（教電擊）",
+	["Water Kung-fu Teacher"] = "魚人空手道老師", ["Desert Merchant"] = "沙漠商人", ["Experienced Captain"] = "資深船長（去第二海）", ["Military Detective"] = "軍事偵探", ["Hasan"] = "劍士帽商人",
+	["Parlus"] = "黑色披風商人", ["Yoshi"] = "勾玉戒指商人", ["Greedy Elf"] = "貪心精靈", ["Magic Elf"] = "魔法精靈", ["Tree Elf"] = "聖誕樹精靈",
+	["Santa Claus"] = "聖誕老人", ["Santa Claws"] = "聖誕爪爪", ["Head Jailer"] = "典獄長", ["Jail Keeper"] = "獄卒", ["King Neptune"] = "海神王",
+	["Living Skeleton"] = "活骷髏", ["Marine Leader"] = "海軍隊長", ["Marine Recruiter"] = "加入海軍", ["Pirate Recruiter"] = "加入海賊", ["Rich Man"] = "有錢人",
+	["Sick Man"] = "生病的老人", ["Set Home Point"] = "設定重生點", ["The Mayor"] = "市長", ["Villager"] = "村民", ["Mole"] = "鼴鼠",
+	["Martial Arts Master"] = "武術大師（教超人拳）", ["Phoeyu, the Reformed"] = "死亡舞步老師", ["Sharkman Teacher"] = "鯊魚人空手道老師", ["Previous Hero"] = "前代英雄（教電爪）", ["Uzoth"] = "烏佐斯（教龍爪）",
+	["Dragon Talon Sage"] = "龍爪賢者", ["Ancient Monk"] = "古代僧侶（教神人拳）", ["Shafi"] = "沙菲（教血拳）", ["Sabi"] = "教龍息的人", ["Alchemist"] = "煉金術士（種族 V2）",
+	["Arowe"] = "阿羅威（種族 V3）", ["arowe"] = "阿羅威（種族 V3）", ["Ancient One"] = "遠古之人（種族 V4）", ["Sealed King"] = "封印之王（種族 V4）", ["Mysterious Force"] = "神秘力量（去時間神殿）",
+	["Bartilo"] = "巴提羅", ["King Red Head"] = "紅髮之王", ["Mr. Captain"] = "船長先生（去第三海）", ["Sea Captain"] = "海上船長", ["Awakenings Expert"] = "覺醒專家",
+	["Mysterious Man"] = "神祕男子（真三刀）", ["The Strongest God"] = "最強之神（兜弓）", ["El Rodolfo"] = "羅多爾夫（詛咒船商人）", ["El Admin"] = "詛咒船兌換員", ["El Perro"] = "食屍鬼面具商人",
+	["Experimic"] = "研究員（食屍鬼種族）", ["Crew Captain"] = "船團長", ["Plokster"] = "重置能力點", ["tort"] = "隨機換種族", ["Barista"] = "咖啡師",
+	["Barista Cousin"] = "霸氣顏色商人", ["Citizen"] = "居民", ["Hungry Man"] = "飢餓的人", ["Horned Man"] = "角男（彩虹霸氣）", ["Death King"] = "死亡之王",
+	["Crypt Master"] = "地穴守門人", ["Elite Hunter"] = "精英獵人", ["Player Hunter"] = "玩家獵人", ["Dragon Hunter"] = "龍獵人", ["Dojo Trainer"] = "道場訓練師",
+	["Shark Hunter"] = "鯊魚獵人", ["Beast Hunter"] = "海獸獵人", ["Shipwright Teacher"] = "造船師老師", ["Sweet Crafter"] = "甜點師傅", ["Nerd"] = "裝備宅宅",
+	["Manager"] = "經理", ["Customer"] = "客人",
+}
+	end)()
 	local function shown(list)
 		local secret = table.find(list, "???")
 		if secret then table.insert(list, table.remove(list, secret)) end
 		local names = table.clone(list)
-		if secret then names[#names] = "??? 密室（種族 V3 的 Arowe）" end
+		for i, name in ipairs(names) do names[i] = S.NAMES[name] and S.NAMES[name] .. " " .. name or name end
+		if secret then names[#names] = "密室 ???（種族 V3 的阿羅威）" end
 		return names
 	end
+	S.shown = shown
 	local function picker(section, name, key, folderName, clean, filter)
 		local list = namesOf(folderName, clean, filter)
-		local content = section:CreateDropdown({ Name = name, State = 1, Options = shown(list), NoSave = true, Callback = function(i)
+		local content = section:CreateDropdown({ Name = name, Width = 178, State = 1, Options = shown(list), NoSave = true, Callback = function(i)
 			cfg[key] = list[i] ~= "(無)" and list[i] or nil
 		end })
 		return function()
@@ -68348,18 +68441,18 @@ return function(window)
 		-- npc = 遠端買沒反應時飛去找誰；near = 一定要在 NPC 旁邊買；need = 條件沒到時要怎麼做
 		local SHELF = {
 			{
-				{ "空中跳", "BuyHaki", "Geppo", nil, 10000 }, { "武裝色", "BuyHaki", "Buso", nil, 25000 },
-				{ "瞬步（剃）", "BuyHaki", "Soru", nil, 100000 }, { "見聞色", "KenTalk", "Buy", nil, 750000 },
+				{ "空中跳躍", "BuyHaki", "Geppo", nil, 10000 }, { "武裝色", "BuyHaki", "Buso", nil, 25000 },
+				{ "瞬步", "BuyHaki", "Soru", nil, 100000 }, { "見聞色", "KenTalk", "Buy", nil, 750000 },
 				{ "黑腳", "BuyBlackLeg", nil, "Dark Step Teacher", 150000 }, { "電擊", "BuyElectro", nil, "Mad Scientist", 500000 },
 				{ "魚人空手道", "BuyFishmanKarate", nil, "Water Kung-fu Teacher", 750000 },
-				{ "武士刀", "BuyItem", "Katana", nil, 1000, npc = "Sword Dealer" }, { "短彎刀", "BuyItem", "Cutlass", nil, 1000, npc = "Sword Dealer" },
-				{ "雙武士刀", "BuyItem", "Dual Katana", nil, 12000, npc = "Sword Dealer of the West" }, { "鐵錘", "BuyItem", "Iron Mace", nil, 25000, npc = "Sword Dealer of the West" },
-				{ "三刀流", "BuyItem", "Triple Katana", nil, 60000, npc = "Sword Dealer of the East" }, { "鐵管", "BuyItem", "Pipe", nil, 100000, npc = "Sword Dealer of the East" },
-				{ "雙頭刀", "BuyItem", "Dual-Headed Blade", nil, 400000, npc = "Master Sword Dealer" }, { "薙刀", "BuyItem", "Bisento", nil, 1000000, npc = "Master Sword Dealer" },
+				{ "武士刀", "BuyItem", "Katana", nil, 1000, npc = "Sword Dealer" }, { "彎刀", "BuyItem", "Cutlass", nil, 1000, npc = "Sword Dealer" },
+				{ "雙刀", "BuyItem", "Dual Katana", nil, 12000, npc = "Sword Dealer of the West" }, { "鐵錘", "BuyItem", "Iron Mace", nil, 25000, npc = "Sword Dealer of the West" },
+				{ "三刀", "BuyItem", "Triple Katana", nil, 60000, npc = "Sword Dealer of the East" }, { "水管", "BuyItem", "Pipe", nil, 100000, npc = "Sword Dealer of the East" },
+				{ "雙頭刃", "BuyItem", "Dual-Headed Blade", nil, 400000, npc = "Master Sword Dealer" }, { "白鬍子刀", "BuyItem", "Bisento", nil, 1000000, npc = "Master Sword Dealer" },
 				{ "彈弓", "BuyItem", "Slingshot", nil, 5000, npc = "Weapon Dealer" }, { "火槍", "BuyItem", "Musket", nil, 8000, npc = "Weapon Dealer" },
-				{ "燧發槍", "BuyItem", "Flintlock", nil, 10500, npc = "Weapon Dealer" }, { "精製彈弓", "BuyItem", "Refined Slingshot", nil, 30000, npc = "Advanced Weapon Dealer" },
+				{ "燧發槍", "BuyItem", "Flintlock", nil, 10500, npc = "Weapon Dealer" }, { "精煉彈弓", "BuyItem", "Refined Slingshot", nil, 30000, npc = "Advanced Weapon Dealer" },
 				{ "雙燧發槍", "BuyItem", "Dual Flintlock", nil, 65000, npc = "Advanced Weapon Dealer" }, { "大砲", "BuyItem", "Cannon", nil, 100000, npc = "Advanced Weapon Dealer" },
-				{ "黑披風", "BuyItem", "Black Cape", nil, 50000, npc = "Parlus" }, { "勾玉戒指", "BuyItem", "Tomoe Ring", nil, 500000, npc = "Yoshi" },
+				{ "黑色披風", "BuyItem", "Black Cape", nil, 50000, npc = "Parlus" }, { "勾玉戒指", "BuyItem", "Tomoe Ring", nil, 500000, npc = "Yoshi" },
 				{ "劍士帽", "BuyItem", "Swordsman Hat", nil, 150000, npc = "Hasan", need = "要先去沙漠金字塔救 Hasan" },
 				{ "小艇", "BuyBoat", "Dinghy", nil, 0, npc = "Boat Dealer", near = true }, { "單桅船", "BuyBoat", "Sloop", nil, 300, npc = "Boat Dealer", near = true },
 				{ "雙桅船", "BuyBoat", "Brigade", nil, 1000, npc = "Boat Dealer", near = true }, { "大雙桅船", "BuyBoat", "GrandBrigade", nil, 4000, npc = "Boat Dealer", near = true },
@@ -68369,15 +68462,15 @@ return function(window)
 				{ "黑腳", "BuyBlackLeg", nil, "Dark Step Teacher", 150000 }, { "電擊", "BuyElectro", nil, "Mad Scientist", 500000 },
 				{ "魚人空手道", "BuyFishmanKarate", nil, "Water Kung-fu Teacher", 750000 },
 				{ "龍息", talk = true, ask = { "BlackbeardReward", "DragonClaw", "1" }, buy = { "BlackbeardReward", "DragonClaw", "2" }, reuse = 1, npc = "Sabi", 0, 1500 },
-				{ "超人", "BuySuperhuman", nil, "Martial Arts Master", 3000000 },
-				{ "死亡腳", "BuyDeathStep", nil, "Phoeyu, the Reformed", 2500000, 5000 },
-				{ "鯊魚空手道", "BuySharkmanKarate", nil, "Sharkman Teacher", 2500000, 5000 },
+				{ "超人拳", "BuySuperhuman", nil, "Martial Arts Master", 3000000 },
+				{ "死亡舞步", "BuyDeathStep", nil, "Phoeyu, the Reformed", 2500000, 5000 },
+				{ "鯊魚人空手道", "BuySharkmanKarate", nil, "Sharkman Teacher", 2500000, 5000 },
 				{ "傳說劍", talk = true, ask = { "LegendarySwordDealer", "1" }, buy = { "LegendarySwordDealer", "2" }, named = true, npc = "Legendary Sword Dealer", 2000000, need = "商人現在不在這個伺服器" },
-				{ "真三刀流", talk = true, ask = { "MysteriousMan", "1" }, buy = { "MysteriousMan", "2" }, own = -1, npc = "Mysterious Man", 2000000, need = "要先把三把傳說劍都練滿" },
-				{ "雷神棍二型", talk = true, ask = { "ThunderGodTalk", true }, buy = { "ThunderGodTalk" }, own = 2, npc = "Thunder God", 0, 5000, need = "要先把雷神棍一型和雷電果實的技能全部解開" },
-				{ "超級彈弓", talk = true, ask = { "BlackbeardReward", "Slingshot", "1" }, buy = { "BlackbeardReward", "Slingshot", "2" }, own = 1, npc = "The Strongest God", 0, 1500 },
+				{ "真三刀", talk = true, ask = { "MysteriousMan", "1" }, buy = { "MysteriousMan", "2" }, own = -1, npc = "Mysterious Man", 2000000, need = "要先把三把傳說劍都練滿" },
+				{ "長棍第二形態", talk = true, ask = { "ThunderGodTalk", true }, buy = { "ThunderGodTalk" }, own = 2, npc = "Thunder God", 0, 5000, need = "改版後改成拿著長棍去第三海給閃電打，這裡可能買不到了" },
+				{ "兜弓", talk = true, ask = { "BlackbeardReward", "Slingshot", "1" }, buy = { "BlackbeardReward", "Slingshot", "2" }, own = 1, npc = "The Strongest God", 0, 1500 },
 				{ "霸氣顏色", talk = true, ask = { "ColorsDealer", "1" }, buy = { "ColorsDealer", "2" }, named = true, weak = 1, npc = "Barista Cousin", 0, need = "現在沒有在賣" },
-				{ "怪異左輪", ghost = 1, "Bizarre Revolver", 25 }, { "食屍鬼面具", ghost = 2, "Ghoul Mask", 50 },
+				{ "詭異左輪", ghost = 1, "Bizarre Revolver", 25 }, { "食屍鬼面具", ghost = 2, "Ghoul Mask", 50 },
 			{ "午夜之刃", ghost = 3, "Midnight Blade", 100 }, { "食屍鬼種族", ghost = 4, "Ghoul Race", 100, need = "NPC 還不肯換，要先帶地獄火炬去找他" },
 			{ "生化人種族", talk = true, ask = { "CyborgTrainer", "Check" }, buy = { "CyborgTrainer", "Buy" }, own = 2, 0, 2500 },
 				{ "隨機換種族", talk = true, ask = { "BlackbeardReward", "Reroll", "1" }, buy = { "BlackbeardReward", "Reroll", "2" }, npc = "tort", 0, 3000 },
@@ -68391,39 +68484,41 @@ return function(window)
 			{
 				{ "電爪", "BuyElectricClaw", nil, "Previous Hero", 3000000, 5000 },
 				{ "龍爪", "BuyDragonTalon", nil, "Uzoth", 3000000, 5000 },
-				{ "神人", "BuyGodhuman", nil, "Ancient Monk", 5000000, 5000 },
-				{ "血色藝術", "BuySanguineArt", nil, "Shafi", 5000000, 5000 },
+				{ "神人拳", "BuyGodhuman", nil, "Ancient Monk", 5000000, 5000 },
+				{ "血拳", "BuySanguineArt", nil, "Shafi", 5000000, 5000 },
 			},
 		}
+		S.ENGLISH = { ["黑腳"] = "Dark Step", ["電擊"] = "Electric", ["魚人空手道"] = "Water Kung Fu", ["龍息"] = "Dragon Breath", ["超人拳"] = "Superhuman", ["死亡舞步"] = "Death Step", ["鯊魚人空手道"] = "Sharkman Karate", ["電爪"] = "Electric Claw", ["龍爪"] = "Dragon Talon", ["神人拳"] = "Godhuman", ["血拳"] = "Sanguine Art", ["真三刀"] = "True Triple Katana", ["長棍第二形態"] = "Pole (2nd Form)", ["兜弓"] = "Kabucha", ["詭異左輪"] = "Bizarre Revolver", ["食屍鬼面具"] = "Ghoul Mask", ["午夜之刃"] = "Midnight Blade", ["空中跳躍"] = "Air Jump", ["瞬步"] = "Flash Step", ["武裝色"] = "Aura", ["見聞色"] = "Instinct", ["食屍鬼種族"] = "Ghoul", ["生化人種族"] = "Cyborg" }
+		S.renamed = { ["超人"] = "超人拳", ["死亡腳"] = "死亡舞步", ["鯊魚空手道"] = "鯊魚人空手道", ["神人"] = "神人拳", ["血色藝術"] = "血拳", ["短彎刀"] = "彎刀", ["雙武士刀"] = "雙刀", ["三刀流"] = "三刀", ["真三刀流"] = "真三刀", ["鐵管"] = "水管", ["雙頭刀"] = "雙頭刃", ["薙刀"] = "白鬍子刀", ["精製彈弓"] = "精煉彈弓", ["超級彈弓"] = "兜弓", ["怪異左輪"] = "詭異左輪", ["黑披風"] = "黑色披風", ["雷神棍二型"] = "長棍第二形態", ["空中跳"] = "空中跳躍", ["瞬步（剃）"] = "瞬步" }
 		-- 給新手看的：分類、這是什麼、還要什麼條件
 		local INFO = {
-			["空中跳"] = { "能力", "在空中還能再跳，可以連跳好幾下。" },
+			["空中跳躍"] = { "能力", "在空中還能再跳，可以連跳好幾下。" },
 			["武裝色"] = { "能力", "身體變黑變硬，打人比較痛，也打得到會元素化的敵人。" },
-			["瞬步（剃）"] = { "能力", "一瞬間往前衝一段，用來追人或逃跑。" },
+			["瞬步"] = { "能力", "一瞬間往前衝一段，用來追人或逃跑。" },
 			["見聞色"] = { "能力", "自動閃掉幾次攻擊，也看得到附近的人在哪。", "等級不夠的話 NPC 不會教" },
 			["黑腳"] = { "拳法", "用腳踢的近戰，第一個便宜又好用的拳法。" },
 			["電擊"] = { "拳法", "帶電的近戰，速度快。", "要先在第一海解「閃電」任務" },
 			["魚人空手道"] = { "拳法", "用水攻擊的近戰，第一海最貴的拳法。", "要先在第一海解「折射光」謎題" },
-			["龍息"] = { "拳法", "噴火的近戰，也是學「超人」要用到的其中一種。" },
-			["超人"] = { "拳法", "第二海很強的近戰。", "黑腳、電擊、魚人空手道、龍息都要先練到熟練度 300" },
-			["死亡腳"] = { "拳法", "黑腳的加強版。", "黑腳熟練度 400，還要用圖書館鑰匙開門" },
-			["鯊魚空手道"] = { "拳法", "魚人空手道的加強版。", "魚人空手道熟練度 400，還要把水鑰匙給老師" },
+			["龍息"] = { "拳法", "噴火的近戰，也是學「超人拳」要用到的其中一種。" },
+			["超人拳"] = { "拳法", "第二海很強的近戰。", "黑腳、電擊、魚人空手道、龍息都要先練到熟練度 300" },
+			["死亡舞步"] = { "拳法", "黑腳的加強版。", "黑腳熟練度 400，還要用圖書館鑰匙開門" },
+			["鯊魚人空手道"] = { "拳法", "魚人空手道的加強版。", "魚人空手道熟練度 400，還要把水鑰匙給老師" },
 			["電爪"] = { "拳法", "電擊的加強版。", "電擊熟練度 400，還要解老師的任務" },
 			["龍爪"] = { "拳法", "龍息的加強版。", "龍息熟練度 400，還要一個火焰精華" },
-			["神人"] = { "拳法", "最強的拳法之一。", "前面幾種加強版拳法都練到 400，還要一些材料" },
-			["血色藝術"] = { "拳法", "會吸血的近戰。", "要利維坦心臟和其他材料" },
-			["武士刀"] = { "劍", "最便宜的入門劍。" }, ["短彎刀"] = { "劍", "入門劍，和武士刀差不多。" },
-			["雙武士刀"] = { "劍", "兩把刀，比入門劍強一點。" }, ["鐵錘"] = { "劍", "普攻一下能打到 3 隻，清怪很好用。" },
-			["三刀流"] = { "劍", "三把刀，第一海前期的劍。" }, ["鐵管"] = { "劍", "鐵水管，第一海中期的劍。" },
-			["雙頭刀"] = { "劍", "兩頭都有刀刃的長柄武器。" }, ["薙刀"] = { "劍", "大型長柄刀，普攻一下能打到 4 隻。" },
-			["傳說劍"] = { "劍", "三把傳說劍的其中一把，賣哪一把看運氣。三把都收齊練滿，就能換「真三刀流」。", "商人不一定在，要等他出現" },
-			["真三刀流"] = { "劍", "用三把傳說劍換來的強力劍。", "三把傳說劍都要先練滿" },
-			["雷神棍二型"] = { "劍", "雷神棍的加強版。", "雷神棍一型和雷電果實的技能要全部解開" },
+			["神人拳"] = { "拳法", "最強的拳法之一。", "前面幾種加強版拳法都練到 400，還要一些材料" },
+			["血拳"] = { "拳法", "會吸血的近戰。", "要利維坦心臟和其他材料" },
+			["武士刀"] = { "劍", "最便宜的入門劍。" }, ["彎刀"] = { "劍", "入門劍，和武士刀差不多。" },
+			["雙刀"] = { "劍", "兩把刀，比入門劍強一點。" }, ["鐵錘"] = { "劍", "普攻一下能打到 3 隻，清怪很好用。" },
+			["三刀"] = { "劍", "三把刀，第一海前期的劍。" }, ["水管"] = { "劍", "鐵水管，第一海中期的劍。" },
+			["雙頭刃"] = { "劍", "兩頭都有刀刃的長柄武器。" }, ["白鬍子刀"] = { "劍", "大型長柄刀，普攻一下能打到 4 隻。" },
+			["傳說劍"] = { "劍", "三把傳說劍的其中一把，賣哪一把看運氣。三把都收齊練滿，就能換「真三刀」。", "商人不一定在，要等他出現" },
+			["真三刀"] = { "劍", "用三把傳說劍換來的強力劍。", "三把傳說劍都要先練滿" },
+			["長棍第二形態"] = { "劍", "長棍的加強版。遊戲改版後改成：拿著長棍去第三海危險的海域，讓閃電打到就會變。這裡買的是舊方法，可能買不到。", "長棍第一形態熟練度要 180" },
 			["午夜之刃"] = { "劍", "詛咒船商人賣的劍。" },
 			["彈弓"] = { "槍", "最便宜的遠距離武器。" }, ["火槍"] = { "槍", "入門長槍。" }, ["燧發槍"] = { "槍", "入門手槍。" },
-			["精製彈弓"] = { "槍", "彈弓的加強版。" }, ["雙燧發槍"] = { "槍", "一次拿兩把手槍。" }, ["大砲"] = { "槍", "一發範圍大的重武器。" },
-			["超級彈弓"] = { "槍", "第二海的彈弓，比第一海的都強。" }, ["怪異左輪"] = { "槍", "詛咒船商人賣的左輪手槍。" },
-			["黑披風"] = { "配件", "所有傷害 +5%，血量 +100。便宜，早點買。" }, ["勾玉戒指"] = { "配件", "果實傷害 +10%，用果實打的人適合。" },
+			["精煉彈弓"] = { "槍", "彈弓的加強版。" }, ["雙燧發槍"] = { "槍", "一次拿兩把手槍。" }, ["大砲"] = { "槍", "一發範圍大的重武器。" },
+			["兜弓"] = { "槍", "第二海的彈弓，比第一海的都強。" }, ["詭異左輪"] = { "槍", "詛咒船商人賣的左輪手槍。" },
+			["黑色披風"] = { "配件", "所有傷害 +5%，血量 +100。便宜，早點買。" }, ["勾玉戒指"] = { "配件", "果實傷害 +10%，用果實打的人適合。" },
 			["劍士帽"] = { "配件", "劍的傷害 +10%，用劍打的人適合。", "要先去沙漠金字塔救 Hasan" }, ["食屍鬼面具"] = { "配件", "用拳法打怪會回一點血，跑也比較快。" },
 			["食屍鬼種族"] = { "種族", "把你的種族換成食屍鬼，晚上會變強。現在的種族會被換掉。", "要先帶地獄火炬去找他" },
 			["生化人種族"] = { "種族", "把你的種族換成生化人，比較耐打。現在的種族會被換掉。", "條件沒到 NPC 不會賣" },
@@ -68587,11 +68682,11 @@ return function(window)
 			notify(name .. "：" .. (result == 1 and (again and "換好了" or "買到了") or result == 0 and "錢或碎片不夠" or result == 2 and "你已經有了" or result == 4 and "還在戰鬥中，等幾秒再按一次"
 				or type(result) == "string" and "NPC 說「" .. result .. "」" or entry.need or "條件還沒到，NPC 不肯賣"))
 		end
-		local function ghostBuy(entry) -- 詛咒船的靈質商人：先問能不能換
+		local function ghostBuy(entry) -- 詛咒船的血漿商人：先問能不能換
 			local name, offer, heard = label(entry), call("Ectoplasm", "BuyCheck", entry.ghost)
 			if not heard then notify(name .. "：伺服器沒回答") return end
 			if offer == false or offer == nil then
-				notify(("%s：靈質不夠，要 %d，你有 %s"):format(name, entry[3], tostring(call("Ectoplasm", "Check") or 0)))
+				notify(("%s：血漿不夠，要 %d，你有 %s"):format(name, entry[3], tostring(call("Ectoplasm", "Check") or 0)))
 			elseif offer == 3 then notify(name .. "：" .. (entry.need or "條件還沒到"))
 			elseif offer == 0 or offer == 2 then notify(name .. "：你已經有了")
 			elseif offer == 1 and entry.ghost == 4 then
@@ -68647,7 +68742,7 @@ return function(window)
 				if offer == 0 or offer == 2 then return "✔ 你已經有了" end
 				if offer == 3 then return "✘ 還不能買：條件還沒到" end
 				local have = tonumber((call("Ectoplasm", "Check"))) or 0
-				return have >= entry[3] and "✔ 可以買" or ("✘ 還不能買：靈質不夠，你有 " .. have)
+				return have >= entry[3] and "✔ 可以買" or ("✘ 還不能買：血漿不夠，你有 " .. have)
 			end
 			if entry.talk then
 				local offer = call(table.unpack(entry.ask))
@@ -68675,7 +68770,7 @@ return function(window)
 			local parts = {}
 			local beli, fragments = entry[5], entry[6]
 			if entry.talk then beli, fragments = entry[2], entry[3] end
-			if entry.ghost then return entry[3] .. " 靈質（打詛咒船的怪會掉）" end
+			if entry.ghost then return entry[3] .. " 血漿（打詛咒船的怪會掉）" end
 			if beli > 0 then parts[1] = "$" .. comma(beli) end
 			if (fragments or 0) > 0 then parts[#parts + 1] = comma(fragments) .. " 碎片（打副本會給）" end
 			return #parts > 0 and table.concat(parts, " ＋ ") or entry[1] == "霸氣顏色" and "問不到，買之前先看遊戲裡的 NPC" or "免費"
@@ -68685,7 +68780,8 @@ return function(window)
 			if not dirty or not entry then return end
 			dirty = false
 			local info = INFO[entry[1]]
-			local text = info[2] .. "\n價錢：" .. price(entry) .. (info[3] and "\n條件：" .. info[3] or "")
+			local english = type(entry[3]) == "string" and entry[2] == "BuyItem" and entry[3] or S.ENGLISH[entry[1]]
+			local text = info[2] .. (english and "\n英文名：" .. english or "") .. "\n價錢：" .. price(entry) .. (info[3] and "\n條件：" .. info[3] or "")
 				.. (entry.candy and "\n糖果怎麼拿：去「賺東西」打開「自動打禮物盒拿糖果」" or "")
 			about:Set(text .. "\n查詢中…")
 			local answer = verdict(entry)
@@ -68697,6 +68793,7 @@ return function(window)
 		local function saveWish() pcall(writefile, wishFile, wish or "") end
 		pcall(function()
 			local name = readfile(wishFile)
+			name = S.renamed[name] or name -- 商品改過名，舊的存檔也要認得
 			if INFO[name] then wish, wishState = name, "準備中" end
 		end)
 		local wishLabel
@@ -69178,25 +69275,25 @@ return function(window, S)
 		if cfg.BoneGacha and SEA == 3 then call("Bones", "Buy", 1, 1) end
 	end)
 	S.job(720, "Tyrant", function()
-		if SEA ~= 3 then S.once("tyrant", "天空暴君只在第三海的提基前哨") return false end
+		if SEA ~= 3 then S.once("tyrant", "天空暴君只在第三海的提基前哨站") return false end
 		return kill({ "Tyrant of the Skies" }) or farmAny({ "Serpent Hunter", "Skull Slayer", "Isle Champion", "Sun-kissed Warrior" })
 	end)
 
 	---- 材料 ----
 	local MATERIALS = {
-		{ "皮革＋廢鐵", { "Brute", "Pirate" }, { "Marine Captain", "Pirate Millionaire" }, { "Jungle Pirate", "Pirate Millionaire" } },
-		{ "天使之翼", { "Shanda", "Royal Squad", "Royal Soldier" } },
+		{ "皮革＋廢金屬", { "Brute", "Pirate" }, { "Marine Captain", "Pirate Millionaire" }, { "Jungle Pirate", "Pirate Millionaire" } },
+		{ "天使翅膀", { "Shanda", "Royal Squad", "Royal Soldier" } },
 		{ "岩漿礦", { "Military Soldier", "Military Spy" }, { "Magma Ninja", "Lava Pirate" } },
 		{ "魚尾", { "Fishman Warrior", "Fishman Commando" }, nil, { "Fishman Raider", "Fishman Captain" } },
-		{ "放射性材料", nil, { "Factory Staff" } },
+		{ "放射性物質", nil, { "Factory Staff" } },
 		{ "神秘水滴", nil, { "Sea Soldier", "Water Fighter" } },
-		{ "靈質", nil, { "Ship Deckhand", "Ship Engineer", "Ship Steward", "Ship Officer" } },
+		{ "血漿", nil, { "Ship Deckhand", "Ship Engineer", "Ship Steward", "Ship Officer" } },
 		{ "吸血鬼獠牙", nil, { "Vampire" } },
-		{ "迷你象牙", nil, nil, { "Mythological Pirate" } },
+		{ "迷你尖牙", nil, nil, { "Mythological Pirate" } },
 		{ "龍鱗", nil, nil, { "Dragon Crew Archer", "Dragon Crew Warrior" } },
 		{ "火藥", nil, nil, { "Pistol Billionaire" } },
 		{ "魔法可可", nil, nil, { "Cocoa Warrior", "Chocolate Bar Battler", "Sweet Thief", "Candy Rebel" } },
-		{ "惡魔殘息", nil, nil, { "Demonic Soul" } },
+		{ "惡魔鬼火", nil, nil, { "Demonic Soul" } },
 	}
 	cfg.MaterialIndex = 1
 	S.job(750, "Material", function()
@@ -69223,26 +69320,26 @@ return function(window, S)
 	S.runner(S.only(event, 2), "工廠開門就去打核心（會掉果實）", "Factory", nil, "工廠核心（第二海）")
 	local summon = S.section(page, { 2, 3 }, { Name = "要用道具叫出來的王", Key = "BF summon", Size = 210, Side = "Right" })
 	S.hint(summon, "比較難，新手先不用管。")
-	S.runner(S.only(summon, 2), "打黑鬍子（要黑暗之拳）", "Darkbeard", nil, "黑鬍子（第二海）")
-	S.runner(S.only(summon, 3), "打靈魂收割者（要用骨頭抽到）", "SoulReaper", nil, "靈魂收割者")
-	S.runner(S.only(summon, 3), "打 rip_indra（要聖杯）", "Indra", nil, "rip_indra（含踩色塊）")
+	S.runner(S.only(summon, 2), "打黑鬍子（要暗黑之拳）", "Darkbeard", nil, "黑鬍子（第二海）")
+	S.runner(S.only(summon, 3), "打鐮刀死神（要用骨頭抽到）", "SoulReaper", nil, "靈魂收割者")
+	S.runner(S.only(summon, 3), "打因陀羅 rip_indra（要聖杯）", "Indra", nil, "rip_indra（含踩色塊）")
 	S.runner(S.only(summon, 3), "打蛋糕王子和麵團王", "Cake", nil, "蛋糕王子／麵團王")
-	S.toggle(S.only(summon, 3), "有聖杯就拿去做甜聖杯（叫麵團王用）", "SweetChalice", nil, "有聖杯就做甜聖杯")
+	S.toggle(S.only(summon, 3), "有聖杯就拿去做甜蜜聖杯（叫麵團王用）", "SweetChalice", nil, "有聖杯就做甜聖杯")
 	S.runner(S.only(summon, 3), "打天空暴君", "Tyrant", nil, "天空暴君")
 	-- 用途是從遊戲的鐵匠升級表和製作表算出來的：每種材料有幾把武器要用
 	local NOTES = {
 		{ "幾乎每把武器升級都要，用得最多。", "不用特別刷，練等時就會一直掉。", { "Leather", "Scrap Metal" } },
 		{ "升級第一海的劍和槍，閻魔也要。", "夠升級你在用的那把就好。", { "Angel Wings" } },
-		{ "升級很多劍和槍，以後學「神人」拳法也要。", "可以存 20 個，之後用得到。", { "Magma Ore" } },
-		{ "升級一些劍和槍，以後學「神人」拳法也要。", "可以存 20 個，之後用得到。", { "Fish Tail" } },
+		{ "升級很多劍和槍，以後學「神人拳」也要。", "可以存 20 個，之後用得到。", { "Magma Ore" } },
+		{ "升級一些劍和槍，以後學「神人拳」也要。", "可以存 20 個，之後用得到。", { "Fish Tail" } },
 		{ "只有 4 把劍升級要用。", "沒有要升級那幾把就不用刷。", { "Radioactive Material" } },
-		{ "升級三把傳說劍，以後學「神人」拳法也要。", "可以存 10 個，之後用得到。", { "Mystic Droplet" } },
+		{ "升級三把傳說劍，以後學「神人拳」也要。", "可以存 10 個，之後用得到。", { "Mystic Droplet" } },
 		{ "跟詛咒船商人換左輪、面具、午夜之刃和食屍鬼種族。", "想要那幾樣才值得刷。", { "Ectoplasm" } },
 		{ "升級煉獄劍和幾把槍。", "拿到煉獄劍再刷。", { "Vampire Fang" } },
-		{ "升級閻魔、Tushita、雙刀這些頂級劍。", "有那些劍才值得刷。", { "Mini Tusk" } },
-		{ "升級黑刀這類頂級武器，以後學「神人」拳法也要。", "可以存 10 個，之後用得到。", { "Dragon Scale" } },
+		{ "升級閻魔、杜希塔、御田雙刀這些頂級劍。", "有那些劍才值得刷。", { "Mini Tusk" } },
+		{ "升級黑刀這類頂級武器，以後學「神人拳」也要。", "可以存 10 個，之後用得到。", { "Dragon Scale" } },
 		{ "幾乎用不到，沒有武器升級要它。", "不值得刷。", { "Gunpowder" } },
-		{ "做甜聖杯（叫出麵團王），也能升級兩把劍。", "想打麵團王才值得刷。", { "Conjured Cocoa" } },
+		{ "做甜蜜聖杯（叫出麵團王），也能升級兩把劍。", "想打麵團王才值得刷。", { "Conjured Cocoa" } },
 		{ "只有 2 把頂級劍升級要用。", "有那些劍才值得刷。", { "Demonic Wisp" } },
 	}
 	local gather = S.pages.earn:CreateSection({ Name = "材料（升級武器要用）", Key = "BF material", Size = 230, Side = "Right" })
@@ -69277,9 +69374,9 @@ return function(window, S)
 	S.loop(30, function() dirty = true end)
 
 	-- 手上的武器升級要什麼：只問伺服器，不會真的升級
-	local ZH = { Leather = "皮革", ["Scrap Metal"] = "廢鐵", ["Angel Wings"] = "天使之翼", ["Magma Ore"] = "岩漿礦", ["Fish Tail"] = "魚尾", ["Radioactive Material"] = "放射性材料",
-		["Mystic Droplet"] = "神秘水滴", Ectoplasm = "靈質", ["Vampire Fang"] = "吸血鬼獠牙", ["Mini Tusk"] = "迷你象牙", ["Dragon Scale"] = "龍鱗", ["Conjured Cocoa"] = "魔法可可",
-		["Demonic Wisp"] = "惡魔殘息", ["Dark Fragment"] = "黑暗碎片", Meteorite = "隕石", Bones = "骨頭", ["Blaze Ember"] = "烈焰餘燼", ["Azure Ember"] = "藍火" }
+	local ZH = { Leather = "皮革", ["Scrap Metal"] = "廢金屬", ["Angel Wings"] = "天使翅膀", ["Magma Ore"] = "岩漿礦", ["Fish Tail"] = "魚尾", ["Radioactive Material"] = "放射性物質",
+		["Mystic Droplet"] = "神秘水滴", Ectoplasm = "血漿", ["Vampire Fang"] = "吸血鬼獠牙", ["Mini Tusk"] = "迷你尖牙", ["Dragon Scale"] = "龍鱗", ["Conjured Cocoa"] = "魔法可可",
+		["Demonic Wisp"] = "惡魔鬼火", ["Dark Fragment"] = "黑暗碎片", Meteorite = "隕石", Bones = "骨頭", ["Blaze Ember"] = "烈焰餘燼", ["Azure Ember"] = "藍火" }
 	local smith = S.pages.earn:CreateSection({ Name = "升級武器", Key = "BF smith", Size = 150, Side = "Right" })
 	local need = smith:CreateLabel({ Name = "升級說明", Text = "讀取中…" })
 	smith:CreateButton({ Name = "飛去找鐵匠", Callback = function()
@@ -69587,7 +69684,7 @@ return function(window, S)
 	raid:CreateDropdown({ Name = "用什麼付門票", SaveName = "用什麼換晶片", State = 1, Options = { "錢（進階用碎片）", "身上的果實（會不見）" }, Callback = function(i) cfg.ChipPay = i == 2 and "Fruit" or "Money" end })
 	S.toggle(raid, "血少先飛高回血（死了錢就白花）", "RaidSafe", nil, "副本裡血少先飛高回血")
 	S.toggle(raid, "打完幫我升級果實技能（花碎片）", "Awaken", nil, "打完自動覺醒果實技能（花碎片）")
-	local law = S.section(S.pages.boss, { 2 }, { Name = "Law（掉 Koko 劍）", Key = "BF law", Size = 90, Side = "Right" })
+	local law = S.section(S.pages.boss, { 2 }, { Name = "Law 王（也叫秩序，掉手術刀）", Key = "BF law", Size = 90, Side = "Right" })
 	S.hint(law, "要 1250 等。叫牠出來要花 1,000 碎片。")
 	S.runner(law, "Law 出來就打", "Law", nil, "自動打 Law")
 	S.toggle(law, "幫我花 1,000 碎片叫牠出來", "LawBuy", nil, "自動買 Law 晶片（花碎片）")
@@ -69633,6 +69730,40 @@ return function(window, S)
 		end
 	end
 	local boughtAt, sitAt = -100, -100
+	-- 前面有島就挑最接近目標、又空著的方向繞過去；卡住就倒車。回傳油門和方向
+	local helmState = { at = -100, angle = 0, movedAt = 0, backUntil = -100 }
+	local function steer(boat, target)
+		local now, pivot = os.clock(), boat:GetPivot()
+		if helmState.boat ~= boat or not helmState.spot or now - helmState.seen > 2 or (pivot.Position - helmState.spot).Magnitude > 12 then
+			helmState.boat, helmState.spot, helmState.movedAt = boat, pivot.Position, now
+		end
+		helmState.seen = now
+		if now - helmState.movedAt > 5 then
+			helmState.backUntil, helmState.movedAt = now + 3, now + 3
+		end
+		if now < helmState.backUntil then return -1, 1 end
+		if now - helmState.at > 0.3 then
+			helmState.at = now
+			local offset = pivot:PointToObjectSpace(target)
+			local wanted = math.atan2(offset.X, -offset.Z) -- 正的是右邊
+			local params = RaycastParams.new()
+			local ignore = { LP.Character }
+			for _, name in ipairs({ "Boats", "Characters", "Enemies", "SeaBeasts" }) do ignore[#ignore + 1] = workspace:FindFirstChild(name) end
+			params.FilterDescendantsInstances = ignore
+			local best, bestScore = wanted, -math.huge
+			for step = 0, 17 do
+				local angle = wanted + math.ceil(step / 2) * (step % 2 == 0 and 1 or -1) * math.rad(20)
+				angle = (angle + math.pi) % (math.pi * 2) - math.pi
+				local direction = pivot:VectorToWorldSpace(Vector3.new(math.sin(angle), 0, -math.cos(angle))) * Vector3.new(1, 0, 1)
+				local hit = workspace:Spherecast(Vector3.new(pivot.Position.X, 14, pivot.Position.Z), 10, direction.Unit * 260, params)
+				local score = (hit and hit.Distance or 260) - step * 4 -- 一樣空的話選比較不用繞的
+				if score > bestScore then best, bestScore = angle, score end
+				if not hit then break end
+			end
+			helmState.angle = best
+		end
+		return 1, math.clamp(helmState.angle * 1.5, -1, 1)
+	end
 	-- 往 target 開；沒船先買，沒坐上先坐上
 	local function sail(target)
 		local _, root, humanoid = S.body()
@@ -69664,29 +69795,48 @@ return function(window, S)
 		end
 		S.release()
 		local offset = boat:GetPivot():PointToObjectSpace(target)
-		local angle = math.atan2(offset.X, -offset.Z)
-		drive, driveAt = { math.abs(angle) > 1.2 and 0.4 or 1, math.clamp(angle * 1.5, -1, 1) }, os.clock()
+		drive, driveAt = { steer(boat, target) }, os.clock()
 		return Vector3.new(offset.X, 0, offset.Z).Magnitude
 	end
 	-- 第三海的危險海域 1～6，往西越遠越危險
 	local ZONES = { Vector3.new(-21998, 0, -682), Vector3.new(-26779, 0, -822), Vector3.new(-31171, 0, -2256),
 		Vector3.new(-34054, 0, -2560), Vector3.new(-38887, 0, -2162), Vector3.new(-44541, 0, -1244) }
 	local home, side = nil, 1
+	local function openWater(from) -- 附近離每座島都最遠的海面
+		local origin = workspace:FindFirstChild("_WorldOrigin")
+		local places = origin and origin:FindFirstChild("Locations")
+		local best, bestScore = from + Vector3.new(5000, 0, 0), -math.huge
+		for i = 0, 15 do
+			local direction = Vector3.new(math.cos(i * math.pi / 8), 0, math.sin(i * math.pi / 8))
+			local goalAt, score = from + direction * 5000, math.huge
+			for _, place in ipairs(places and places:GetChildren() or {}) do
+				local mesh = place:FindFirstChildWhichIsA("DataModelMesh")
+				local radius = mesh and mesh.Scale.X / 2 or 0
+				if radius > 0 then
+					local at = place.Position * Vector3.new(1, 0, 1)
+					for _, point in ipairs({ from + direction * 2500, from + direction * 3750, goalAt, goalAt + Vector3.new(0, 0, 1500), goalAt - Vector3.new(0, 0, 1500) }) do
+						score = math.min(score, (at - point).Magnitude - radius)
+					end
+				end
+			end
+			if score > bestScore then best, bestScore = goalAt, score end
+		end
+		return best
+	end
 	local function patrol() -- 在海域裡來回開
 		local center = SEA == 3 and ZONES[cfg.Zone]
 		if not center then
-			local _, root = S.body()
-			home = home or root and root.Position + root.CFrame.LookVector * 4000
-			center = home
+			local boat = not home and myBoat()
+			if boat then home = openWater(boat:GetPivot().Position * Vector3.new(1, 0, 1)) end
+			center = home or Vector3.zero -- 還沒有船的時候，sail 只會先去買船
 		end
-		if not center then return end
 		local distance = sail(Vector3.new(center.X, 0, center.Z + side * 1500))
 		if distance and distance < 250 then side = -side end
 	end
 
 	---- 海上事件 ----
 	local FISH = { "Shark", "Piranha", "Terrorshark", "Fish Crew Member" }
-	local function seaTarget()
+	local function seaTarget(beastOnly)
 		local _, root = S.body()
 		if not root then return end
 		local best, bestDistance, kind = nil, 1500, nil
@@ -69698,13 +69848,14 @@ return function(window, S)
 		for _, model in ipairs(folder and folder:GetChildren() or {}) do
 			local engine = model:FindFirstChild("Engine")
 			local health = model:FindFirstChild("Health")
+			if beastOnly then break end
 			if engine and cfg.SeaShip and not (health and health:IsA("ValueBase") and health.Value <= 0) then
 				offer(engine, "ship")
 			elseif cfg.SeaFish and table.find(FISH, S.plain(model.Name)) then
 				offer((S.livingRoot(model)), "fish")
 			end
 		end
-		local beasts = cfg.SeaBeast and workspace:FindFirstChild("SeaBeasts")
+		local beasts = (beastOnly or cfg.SeaBeast) and workspace:FindFirstChild("SeaBeasts")
 		for _, beast in ipairs(beasts and beasts:GetChildren() or {}) do -- 海獸和利維坦都在這裡
 			local health = beast:FindFirstChild("Health")
 			if not (health and health:IsA("ValueBase") and health.Value <= 0) then
@@ -69712,6 +69863,13 @@ return function(window, S)
 			end
 		end
 		return best, kind
+	end
+	S.patrol = patrol
+	function S.huntBeast() -- 只找海獸打（種族 V3 用）
+		local beast = seaTarget(true)
+		if not beast then patrol() return true end
+		drive = nil
+		return S.bombard(beast, cfg.SeaHeight)
 	end
 	S.job(200, "SeaEvent", function()
 		if SEA == 1 then S.once("sea1", "海上事件要到第二海或第三海") return false end
@@ -69728,7 +69886,7 @@ return function(window, S)
 
 	---- 找島 ----
 	local ISLANDS = {
-		{ "海市蜃樓島", "MysticIsland" }, { "狐狸島", "KitsuneIsland" }, { "史前島", "PrehistoricIsland" }, { "冰凍次元", "Frozen Dimension" },
+		{ "幻影島", "MysticIsland" }, { "狐狸島", "KitsuneIsland" }, { "史前島", "PrehistoricIsland" }, { "冰凍次元", "Frozen Dimension" },
 	}
 	local function islandOf(key)
 		local origin = workspace:FindFirstChild("_WorldOrigin")
@@ -69739,7 +69897,6 @@ return function(window, S)
 		if model then return model:GetPivot().Position end
 		return place and place.Position
 	end
-	S.islandOf = islandOf
 	-- 島在但還沒載入（太遠）就先飛過去；回傳島的模型
 	local function approach(key)
 		local model = S.mapPart(key)
@@ -69749,6 +69906,7 @@ return function(window, S)
 		S.travel(CFrame.new(position + Vector3.new(0, 150, 0)), 30)
 		return nil, true
 	end
+	S.islandOf, S.approach = islandOf, approach
 	S.job(210, "FindIsland", function()
 		if SEA ~= 3 then S.once("find", "這些島只在第三海出現") return false end
 		if islandOf(cfg.FindWhat) then
@@ -69940,6 +70098,28 @@ return function(window, S)
 		return arrived ~= nil
 	end
 
+	---- 只有「這次才解完」才送去下一個海 ----
+	-- 早就解完的人是自己想回來的，不能一到就把他送走。看到最後一隻王還沒打倒才記下來；寫進檔案，斷線重進也接得上
+	local seaFile = "pw_bf_sea_" .. LP.UserId .. ".txt"
+	local opening -- 正在幫他打開哪個海
+	local function saveOpening(text) pcall(function() writefile(seaFile, text) end) end
+	pcall(function() opening = tonumber(readfile(seaFile)) end) -- 沒有檔案就是沒在解
+	if opening and SEA and opening <= SEA then
+		opening = nil
+		saveOpening("")
+	end
+	local function unlocking(sea)
+		if opening == sea then return end
+		opening = sea
+		saveOpening(tostring(sea))
+	end
+	local function depart(sea, command)
+		saveOpening("") -- 只送這一次；沒送成的話這次還記得，會再試
+		call(command)
+		task.wait(3)
+		return true
+	end
+
 	---- 開第二海 ----
 	local function newWorld()
 		if SEA ~= 1 then return false end
@@ -69958,13 +70138,16 @@ return function(window, S)
 			return going
 		end
 		if not state.KilledIceBoss then
+			unlocking(2)
 			local boss = S.find({ "Ice Admiral" })
 			return boss and S.fight(boss) or false
 		end
+		if opening ~= 2 then
+			S.once("stay", "第二海你早就打開了，不會自動送你過去。想去的話按「地圖」分頁的「去第二海」")
+			return false
+		end
 		talk("Experienced Captain", "DressrosaQuestProgress", "Dressrosa")
-		call("TravelDressrosa")
-		task.wait(3)
-		return true
+		return depart(2, "TravelDressrosa")
 	end
 	S.job(500, "NewWorld", newWorld)
 
@@ -69988,18 +70171,17 @@ return function(window, S)
 
 	---- 開第三海 ----
 	local begunAt = -100
-	-- 準備一顆 100 萬以上的果實拿在手上：身上有就用身上的，沒有就從倉庫拿最便宜的那顆
-	local function fruitForTrevor()
+	-- 準備一顆 least 以上的果實拿在手上：身上有就用身上的，沒有就從倉庫拿最便宜的那顆。true = 拿在手上了、false = 完全沒有
+	local borrowed -- 從倉庫拿出來、用完要放回去的那顆
+	local function takeFruit(least, who)
 		local character = S.body()
-		for _, holder in ipairs({ LP.Backpack, character }) do
+		for _, holder in ipairs({ character or false, LP.Backpack }) do
 			for _, item in ipairs(holder and holder:GetChildren() or {}) do
 				local id = item:IsA("Tool") and item.Name:find("Fruit", 1, true) and item:GetAttribute("OriginalName")
 				local info = id and S.fruitInfo(id)
-				if info and info.price >= 1e6 then
+				if info and info.price >= least then
 					S.keepFruit, S.keepUntil = id, os.clock() + 30
 					S.hold(item.Name)
-					task.wait(0.5)
-					refresh("TalkTrevor")
 					return true
 				end
 			end
@@ -70007,19 +70189,37 @@ return function(window, S)
 		local best
 		for id, record in pairs(S.inventory()) do
 			local info = (tonumber(record.Quantity) or 0) >= 1 and S.fruitInfo(id)
-			if info and info.price >= 1e6 and (not best or info.price < best.price) then best = info end
+			if info and info.price >= least and (not best or info.price < best.price) then best = info end
 		end
-		if not best then
-			S.once("trevor1", "去第三海要給 Trevor 一顆 100 萬以上的果實，你身上和倉庫都沒有")
-			return false
-		end
-		if S.loadAt and os.clock() - S.loadAt < 20 then return false end -- 拿不出來就別一直送
+		if not best then return false end
+		if S.loadAt and os.clock() - S.loadAt < 20 then return nil end -- 拿不出來就別一直送
 		S.loadAt = os.clock()
 		S.keepFruit, S.keepUntil = best.id, os.clock() + 30
-		S.notify("從倉庫拿出「" .. best.zh .. "」，準備交給 Trevor")
+		borrowed = best.id
+		S.notify("從倉庫拿出「" .. best.zh .. "」，準備" .. who)
 		call("LoadFruit", best.id)
 		task.wait(1.5)
-		return true
+		return nil
+	end
+	local function returnFruit() -- 借出來的放回倉庫
+		if not borrowed then return end
+		for _, holder in ipairs({ LP.Backpack, LP.Character or false }) do
+			for _, item in ipairs(holder and holder:GetChildren() or {}) do
+				if item:IsA("Tool") and item:GetAttribute("OriginalName") == borrowed then call("StoreFruit", borrowed, item) end
+			end
+		end
+		borrowed, S.keepFruit = nil, nil
+	end
+	local function fruitForTrevor()
+		local ready = takeFruit(1e6, "交給 Trevor")
+		borrowed = nil -- 這顆是要給人的，不用放回去
+		if ready then
+			task.wait(0.5)
+			refresh("TalkTrevor")
+		elseif ready == false then
+			S.once("trevor1", "去第三海要給 Trevor 一顆 100 萬以上的果實，你身上和倉庫都沒有")
+		end
+		return ready ~= false
 	end
 	local function thirdWorld()
 		if SEA ~= 2 then return false end
@@ -70045,11 +70245,12 @@ return function(window, S)
 		-- 照遊戲對話：0 = 可以去打 rip_indra、1 = 打完了、沒有回答 = 還沒打倒 Don Swan
 		local gate = progress("ZQuestProgress", "Check")
 		if gate == 1 then
-			call("TravelZou")
-			task.wait(3)
-			return true
+			if opening == 3 then return depart(3, "TravelZou") end
+			S.once("stay", "第三海你早就打開了，不會自動送你過去。想去的話按「地圖」分頁的「去第三海」")
+			return false
 		end
 		if gate == 0 then
+			unlocking(3)
 			local boss = S.find({ "rip_indra" })
 			if boss then return S.fight(boss) end
 			if os.clock() - begunAt > 20 then
@@ -70066,7 +70267,7 @@ return function(window, S)
 		if trevor == 0 then
 			local boss = S.find({ "Don Swan" })
 			if boss then return S.fight(boss) end
-			S.once("donswan", "等 Don Swan 重生，出來就去打")
+			S.once("donswan", "等 唐·史旺重生，出來就去打")
 		elseif trevor == 2 and cfg.GiveFruit then
 			S.keepUntil = os.clock() + 30
 			return talk("Trevor", "TalkTrevor", "3")
@@ -70158,7 +70359,7 @@ return function(window, S)
 			end
 			return going
 		end
-		if S.level() < 200 then S.once("saber", "打 Saber Expert 要 200 等") return false end
+		if S.level() < 200 then S.once("saber", "打軍刀專家 要 200 等") return false end
 		local boss = S.find({ "Saber Expert" })
 		return boss and S.fight(boss) or false
 	end)
@@ -70181,8 +70382,8 @@ return function(window, S)
 			return boss and S.fight(boss) or false
 		end
 		if not S.tool("Holy Torch") then
-			-- 聖火炬在九頭蛇島的密室，rip_indra 真身活著的時候門才會開
-			if not S.find({ "rip_indra True Form" }) then S.once("holytorch", "Tushita：要等 rip_indra 真身出現，才拿得到聖火炬") return false end
+			-- 聖火炬在九頭蛇島的密室，因陀羅真身活著的時候門才會開
+			if not S.find({ "rip_indra True Form" }) then S.once("holytorch", "杜希塔：要等因陀羅真身出現，才拿得到聖火炬") return false end
 			local door, going = S.reach("Hydra Island", "Waterfall", "SecretRoom", "Room", "Door", "Door", "Hitbox")
 			if door then S.touch(door) end
 			return going
@@ -70250,27 +70451,21 @@ return function(window, S)
 				return true
 			end
 		end
-		return not S.tool("Flower 3") and S.hunt("Swan Pirate") or false
-	end)
-
-	---- 種族 V3：每個種族要做的事不同，只負責接和交 ----
-	S.job(570, "RaceV3", function()
-		if SEA ~= 2 then S.once("race3", "種族 V3 在第二海做") return false end
-		local npc = S.npcPosition("Arowe") and "Arowe" or "arowe"
-		local state = progress("Wenlocktoad", "1")
-		if state == nil then return visit(npc) == false end
-		if state == 0 then return talk(npc, "Wenlocktoad", "2") end
-		if state == 2 then return talk(npc, "Wenlocktoad", "3") end
-		if state == 1 then S.once("v3", "種族 V3 要自己做：" .. tostring(call("Wenlocktoad", "info"))) end
-		return false
+		if not S.tool("Flower 3") then return S.hunt("Swan Pirate") end
+		-- 藍花只在晚上、紅花只在白天。死掉花會全掉，所以飛到花的上方等，不回去打怪
+		local waiting = workspace:FindFirstChild(S.tool("Flower 1") and "Flower2" or "Flower1")
+		if not waiting then return false end
+		S.once("flower", "種族 V2：等花長出來（藍花晚上才有），先在上面等")
+		S.travel(waiting.CFrame + Vector3.new(0, 80, 0), 5)
+		return true
 	end)
 
 	---- 寶箱 ----
 	local tags = game:GetService("CollectionService")
 	local opened = {}
-	S.job(600, "Chest", function()
+	local function collect(hop) -- 飛去開最近的寶箱
 		if cfg.ChestStop and (S.tool("God's Chalice") or S.tool("Fist of Darkness")) then
-			S.once("chalice", "撿到聖杯或黑暗之拳了，寶箱先停")
+			S.once("chalice", "撿到聖杯或暗黑之拳了，寶箱先停")
 			return false
 		end
 		local _, root = S.body()
@@ -70282,13 +70477,69 @@ return function(window, S)
 				if distance < bestDistance then best, bestDistance = chest, distance end
 			end
 		end
-		S.absent("chest", best, "ChestHop")
+		if hop then S.absent("chest", best, "ChestHop") end
 		if not best then return false end
 		if S.touch(best) then
 			task.wait(0.2)
 			opened[best] = os.clock()
 		end
 		return true
+	end
+	S.job(600, "Chest", function() return collect(true) end)
+
+	---- 種族 V3：接任務 → 照種族去做 → 交任務。做到一半離開遊戲要重來，所以這裡不換伺服器 ----
+	local TRIAL_BOSSES = { { "Diamond" }, { "Jeremy" }, { "Orbitus", "Fajita" } } -- 最後那隻改過名字
+	local beaten, rival = {}, nil
+	local RACE_WORK = {
+		Human = function() -- 打倒三隻王，順序不限
+			if rival then
+				if rival.model.Parent and S.livingRoot(rival.model) then return S.fight(rival.model) end
+				if rival.humanoid and rival.humanoid.Health <= 0 then beaten[rival.index] = true end
+				rival = nil
+				refresh("Wenlocktoad")
+			end
+			if beaten[1] and beaten[2] and beaten[3] then beaten = {} end -- 都打過了還沒過：有的不算我打的，重來
+			for i, names in ipairs(TRIAL_BOSSES) do
+				local boss = not beaten[i] and S.find(names)
+				if boss then
+					rival = { model = boss, index = i, humanoid = boss:FindFirstChildWhichIsA("Humanoid") } -- 死了模型會被清空，先記著
+					return S.fight(boss)
+				end
+			end
+			S.once("v3human", "種族 V3：等鑽石、傑瑞米、歐比圖斯重生，出來就去打")
+			return false
+		end,
+		Mink = function() -- 開 30 個寶箱
+			if collect(false) then return true end
+			S.once("v3mink", "種族 V3：寶箱撿光了，等它們重生")
+			return false
+		end,
+		Fishman = function() return S.huntBeast() end, -- 打死一隻海獸
+		Cyborg = function(npc) -- 拿一顆果實給他看，不會被收走
+			local ready = takeFruit(0, "給阿羅威看（看完會放回倉庫）")
+			if ready == false then S.once("v3cyborg", "種族 V3：要拿一顆果實給阿羅威看，你身上和倉庫都沒有") end
+			if ready then talk(npc, "Wenlocktoad", "1") end
+			return ready ~= false
+		end,
+	}
+	S.job(570, "RaceV3", function()
+		if SEA ~= 2 then S.once("race3", "種族 V3 在第二海做") return false end
+		local npc = S.npcPosition("Arowe") and "Arowe" or "arowe"
+		-- 0 可以接、1 做到一半、2 可以付錢、-1 錢不夠、-2 已經完成、沒回答 = 條件還沒到
+		local state = progress("Wenlocktoad", "1")
+		if state == 0 then beaten, rival = {}, nil return talk(npc, "Wenlocktoad", "2") end
+		if state == 1 then
+			local kind = LP.Data.Race.Value
+			local work = RACE_WORK[kind]
+			if work then return work(npc) end
+			S.once("v3" .. kind, (kind == "Skypiea" or kind == "Ghoul") and "種族 V3：你的種族要打敗玩家才行，這個得自己來" or "種族 V3：你的種族不能自動解")
+			return false
+		end
+		if state == 2 then return talk(npc, "Wenlocktoad", "3") end
+		returnFruit()
+		S.once("v3" .. tostring(state), state == -2 and "種族 V3 已經完成" or state == -1 and "種族 V3 要 200 萬貝里，錢不夠"
+			or "阿羅威還不肯教：要先升到 V2、1000 等、打倒唐·史旺")
+		return false
 	end)
 
 	---- 時間到就買 ----
@@ -70296,6 +70547,17 @@ return function(window, S)
 		if cfg.BuySword and SEA == 2 then call("LegendarySwordDealer", "2") end
 		if cfg.BuyColor and SEA ~= 1 then call("ColorsDealer", "2") end
 	end)
+
+	-- 時間神殿平常被遊戲收起來，要先搬進地圖才有地板可以站；重生時收回去（照遊戲自己的做法）
+	function S.openTemple()
+		local stash = game:GetService("ReplicatedStorage"):FindFirstChild("MapStash")
+		local temple = stash and stash:FindFirstChild("Temple of Time")
+		if temple then
+			temple.Parent = workspace.Map
+			LP.CharacterAdded:Once(function() if temple.Parent == workspace.Map then temple.Parent = stash end end)
+		end
+		return S.mapPart("Temple of Time")
+	end
 
 	---- 介面 ----
 	local page = S.pages.quest
@@ -70306,9 +70568,9 @@ return function(window, S)
 	S.toggle(S.only(sea, 2), "同意交出一顆果實", "GiveFruit", nil, "可以把身上的果實交給 Trevor")
 	S.hint(S.only(sea, 2), "去第三海一定要交一顆 100 萬以上的果實，拿不回來。")
 	local sword = page:CreateSection({ Name = "拿好劍、學霸氣", Key = "BF sword", Size = 210, Side = "Left" })
-	S.runner(S.only(sword, 1), "幫我拿 Saber 劍（要 200 等）", "Saber", nil, "Saber 劍（第一海）")
+	S.runner(S.only(sword, 1), "幫我拿紅髮刀 Saber（要 200 等）", "Saber", nil, "Saber 劍（第一海）")
 	S.runner(S.only(sword, 3), "幫我拿閻魔（先打 30 隻菁英怪）", "Yama", nil, "閻魔（30 菁英後）")
-	S.runner(S.only(sword, 3), "幫我拿 Tushita（先拿到聖火炬）", "Tushita", nil, "Tushita（拿到聖火炬後）")
+	S.runner(S.only(sword, 3), "幫我拿杜希塔 Tushita（先拿到聖火炬）", "Tushita", nil, "Tushita（拿到聖火炬後）")
 	S.runner(S.only(sword, 3), "幫我拿彩虹霸氣（要打 5 隻王）", "Rainbow", nil, "彩虹霸氣")
 	S.toggle(S.only(sword, 2), "傳說劍商人來了就買劍（花錢）", "BuySword", nil, "傳說劍商人來了就買（花貝里）")
 	S.toggle(S.only(sword, 2, 3), "霸氣顏色商人來了就買顏色（花碎片）", "BuyColor", nil, "霸氣顏色商人來了就買（花碎片）")
@@ -70316,7 +70578,8 @@ return function(window, S)
 	S.hint(S.only(race, 3), "種族先升到 V3，下面才有用。")
 	S.runner(S.only(race, 2), "種族升到 V2（花 50 萬）", "RaceV2", nil, "種族 V2（三朵花）")
 	S.runner(S.only(race, 2), "種族升到 V3（花 200 萬）", "RaceV3", nil, "種族 V3：自動接和交")
-	S.only(race, 3):CreateButton({ Name = "飛去時間神殿", Callback = function() call("RaceV4Progress", "Teleport") end })
+	S.hint(S.only(race, 2), "V3 做到一半離開遊戲，要重頭來。")
+	S.only(race, 3):CreateButton({ Name = "飛去時間神殿", Callback = function() S.openTemple() call("RaceV4Progress", "Teleport") end })
 	S.only(race, 3):CreateButton({ Name = "滿月時看月亮、開種族能力", Callback = function()
 		local camera = workspace.CurrentCamera
 		camera.CFrame = CFrame.lookAt(camera.CFrame.Position, camera.CFrame.Position + game:GetService("Lighting"):GetMoonDirection())
@@ -70325,7 +70588,7 @@ return function(window, S)
 	local chest = S.pages.earn:CreateSection({ Name = "撿寶箱賺錢", Key = "BF chest", Size = 100, Side = "Left" })
 	S.runner(chest, "自動到處撿寶箱", "Chest", nil, "自動開寶箱")
 	cfg.ChestStop = true
-	S.toggle(S.only(chest, 2, 3), "撿到聖杯或黑暗之拳就停下來", "ChestStop", nil, "拿到聖杯或黑暗之拳就停")
+	S.toggle(S.only(chest, 2, 3), "撿到聖杯或暗黑之拳就停下來", "ChestStop", nil, "拿到聖杯或黑暗之拳就停")
 	S.toggle(chest, "撿光了就換伺服器繼續撿", "ChestHop", nil, "開完就換伺服器")
 	local dojo = S.section(page, { 3 }, { Name = "道場和龍獵人", Key = "BF dojo", Size = 110, Side = "Right" })
 	-- 按鈕只登記要跑的腿，飛過去和送出都在工作裡做
@@ -70360,7 +70623,7 @@ return function(window, S)
 				local cake = call("CakePrinceSpawner", true)
 				lines[#lines + 1] = "菁英：" .. yes(S.find({ "Deandre", "Diablo", "Urban" }))
 				lines[#lines + 1] = "蛋糕王子還差：" .. (type(cake) == "string" and cake:gsub("<[^>]*>", ""):match("%d+") or "已開")
-				lines[#lines + 1] = "海市蜃樓：" .. yes(S.islandOf("MysticIsland"))
+				lines[#lines + 1] = "幻影島：" .. yes(S.islandOf("MysticIsland"))
 				lines[#lines + 1] = "狐狸島：" .. yes(S.islandOf("KitsuneIsland"))
 				lines[#lines + 1] = "史前島：" .. yes(S.islandOf("PrehistoricIsland"))
 			end
@@ -70383,14 +70646,14 @@ return function(window, S)
 		return list
 	end
 	local list = names()
-	local content = people:CreateDropdown({ Name = "找誰", State = 1, Options = list, NoSave = true, Callback = function(i) cfg.NpcName = list[i] end })
+	local content = people:CreateDropdown({ Name = "找誰", Width = 178, State = 1, Options = S.shown(list), NoSave = true, Callback = function(i) cfg.NpcName = list[i] end })
 	cfg.NpcName = list[1]
 	people:CreateButton({ Name = "飛去找他", Callback = function()
 		S.errand = { cfg.NpcName, function() S.notify("到了") end }
 	end })
 	S.lists:CreateButton({ Name = "更新人的清單", Callback = function()
 		list = names()
-		content.Options = list
+		content.Options = S.shown(list)
 		content:Set(table.find(list, cfg.NpcName) or 1)
 	end })
 	return function() end
@@ -71750,13 +72013,13 @@ return function(window, S)
 			cache = {}
 			return found and "wait" or "fail", "找不到踏板"
 		end },
-		{ name = "拿煉獄劍 Rengoku（要打到隱藏鑰匙）", was = "煉獄劍 Rengoku（隱藏鑰匙）", key = "RengokuKey", level = 1350, run = function()
+		{ name = "拿煉獄 Rengoku（要打到隱藏鑰匙）", was = "煉獄劍 Rengoku（隱藏鑰匙）", key = "RengokuKey", level = 1350, run = function()
 			local owned = S.inventory().Rengoku
 			if owned and owned.IsOwned or S.tool("Rengoku") then return "done" end
 			if S.tool("Hidden Key") then return useKey("Hidden Key", "IceCastle", "RengokuChest", "Detection") end
 			return farm("Awakened Ice Admiral", { "Snow Lurker", "Arctic Warrior" }) and "wait" or "idle"
 		end },
-		{ name = "學死亡腳：拿圖書館鑰匙", was = "死亡腳的圖書館鑰匙", key = "LibraryKey", level = 1400, run = function()
+		{ name = "學死亡舞步：拿圖書館鑰匙", was = "死亡腳的圖書館鑰匙", key = "LibraryKey", level = 1400, run = function()
 			local owned = S.inventory()["Death Step"]
 			if owned and owned.IsOwned then return "done" end
 			if S.tool("Library Key") then return useKey("Library Key", "IceCastle", "Hall", "LibraryDoor", "Keyhole", "Detect") end
@@ -71766,7 +72029,7 @@ return function(window, S)
 			S.fight(boss)
 			return "wait"
 		end },
-		{ name = "學鯊魚空手道：拿水鑰匙", was = "鯊魚空手道的水鑰匙", key = "WaterKey", level = 1475, run = function()
+		{ name = "學鯊魚人空手道：拿水鑰匙", was = "鯊魚空手道的水鑰匙", key = "WaterKey", level = 1475, run = function()
 			local state, ok = ask("BuySharkmanKarate", true)
 			if not ok or state == nil then return "wait" end
 			if type(state) ~= "string" then return "done" end -- 還沒找到鑰匙時老師回的是一句話
@@ -71774,7 +72037,7 @@ return function(window, S)
 				S.hold("Water Key")
 				local arrived = S.visit("Sharkman Teacher")
 				if arrived then call("BuySharkmanKarate", true) cache = {} task.wait(1) end
-				return arrived == nil and "fail" or "wait", "找不到鯊魚空手道老師"
+				return arrived == nil and "fail" or "wait", "找不到鯊魚人空手道老師"
 			end
 			local boss = S.find({ "Tide Keeper" })
 			if not boss then return "idle", "等 Tide Keeper 重生" end
@@ -71821,11 +72084,11 @@ return function(window, S)
 		arena = type(arena) == "table" and arena or {}
 		add("競技場", arena.DidPlates, not arena.KilledBandits and "還沒打 50 隻 Swan Pirate" or not arena.KilledSpring and "還沒打 Jeremy" or "還沒踩踏板")
 		local bag = S.inventory()
-		add("煉獄劍", bag.Rengoku and bag.Rengoku.IsOwned, S.tool("Hidden Key") and "有鑰匙了，去開箱" or "還沒拿到隱藏鑰匙")
+		add("煉獄", bag.Rengoku and bag.Rengoku.IsOwned, S.tool("Hidden Key") and "有鑰匙了，去開箱" or "還沒拿到隱藏鑰匙")
 		local death, shark = call("BuyDeathStep", true), call("BuySharkmanKarate", true)
-		add("死亡腳", death == 1, death == 3 and "條件還沒到" or "可以學了")
-		add("鯊魚空手道", shark == 1, type(shark) == "string" and "還沒找到水鑰匙" or shark == 3 and "鑰匙給了，其他條件還沒到" or "可以學了")
-		lines[#lines + 1] = "靈質：" .. tostring(call("Ectoplasm", "Check") or 0) .. " 個"
+		add("死亡舞步", death == 1, death == 3 and "條件還沒到" or "可以學了")
+		add("鯊魚人空手道", shark == 1, type(shark) == "string" and "還沒找到水鑰匙" or shark == 3 and "鑰匙給了，其他條件還沒到" or "可以學了")
+		lines[#lines + 1] = "血漿：" .. tostring(call("Ectoplasm", "Check") or 0) .. " 個"
 		notify(table.concat(lines, "\n"))
 	end })
 	return function() table.clear(finished) table.clear(touchedAt) end
@@ -71835,7 +72098,7 @@ end
 	end
 	do
 		local ok, result = pcall((function()
--- 第三海的任務：市民、電爪考驗、龍爪火焰精華、骷髏吉他、雙刀 CDK、見聞色 V2、種族 V4 前置
+-- 第三海的任務：居民、電爪考驗、龍爪火焰精華、骷髏吉他、御田雙刀 CDK、見聞色 V2、種族 V4 前置
 -- 步驟、代碼和謎題答案都抄自遊戲自己的對話和謎題程式（DialoguesList、HauntedPuzzle、CDKPuzzle）
 return function(window, S)
 	local cfg, call, notify, LP = S.cfg, S.call, S.notify, S.LP
@@ -71885,7 +72148,7 @@ return function(window, S)
 		return S.travel(CFrame.new(part.Position + Vector3.new(0, 5, 0)), 8)
 	end
 
-	---- 市民：50 隻森林海賊 → 大象船長 → 撿寶藏（火槍手帽，也是見聞色 V2 的條件）----
+	---- 居民：50 隻森林海賊 → 大象船長 → 撿寶藏（火槍手帽，也是見聞色 V2 的條件）----
 	local function citizen()
 		local state, ok = ask("CitizenQuestProgress")
 		if not ok or type(state) ~= "table" then return "wait" end
@@ -72005,7 +72268,7 @@ return function(window, S)
 		if not state.Pipes then return answer("Pipes", "Lab Puzzle", "ColorFloor") end
 		-- 謎題全解了，剩材料
 		local need = {}
-		for _, item in ipairs({ { "Bones", 500, "骨頭" }, { "Ectoplasm", 250, "靈質（第二海詛咒船）" }, { "Dark Fragment", 1, "黑暗碎片（第二海黑鬍子）" } }) do
+		for _, item in ipairs({ { "Bones", 500, "骨頭" }, { "Ectoplasm", 250, "血漿（第二海詛咒船）" }, { "Dark Fragment", 1, "黑暗碎片（第二海黑鬍子）" } }) do
 			if amount(item[1]) < item[2] then need[#need + 1] = item[3] .. " " .. amount(item[1]) .. "/" .. item[2] end
 		end
 		if #need > 0 then return "idle", "謎題都解完了，還差材料：" .. table.concat(need, "、") end
@@ -72015,7 +72278,7 @@ return function(window, S)
 		return (talk("Skeleton Machine", "soulGuitarBuy"))
 	end
 
-	---- 雙刀 CDK：正邪各三個試煉。進度 0～2 = 可以開始第幾個、-3～-5 = 正在做第幾個、3 = 做完要燒卷軸、4 = 全好了 ----
+	---- 御田雙刀 CDK：正邪各三個試煉。進度 0～2 = 可以開始第幾個、-3～-5 = 正在做第幾個、3 = 做完要燒卷軸、4 = 全好了 ----
 	local function wield(name) -- 把那把劍拿在手上
 		if S.tool(name) then return S.hold(name) ~= nil end
 		call("LoadItem", name)
@@ -72098,7 +72361,7 @@ return function(window, S)
 		return S.hunt(best[1], nil, typeof(best[2]) == "Vector3" and best[2] or nil) and "wait" or "idle"
 	end
 	local function reaper()
-		if S.find({ "Soul Reaper" }) then return suffer("Soul Reaper", "靈魂收割者") end
+		if S.find({ "Soul Reaper" }) then return suffer("Soul Reaper", "鐮刀死神") end
 		if not S.tool("Hallow Essence") then return drawBones() end
 		local altar, going = S.reach(CASTLE, CASTLE, "Summoner", "Detection")
 		if altar then S.hold("Hallow Essence") S.touch(altar) end
@@ -72123,7 +72386,7 @@ return function(window, S)
 		if not ok or type(state) ~= "table" then return "wait" end
 		if state.Finished then return "done" end
 		for _, name in ipairs({ "Yama", "Tushita" }) do
-			if not owned(name) then return "idle", "要先有閻魔和 Tushita，還缺 " .. name end
+			if not owned(name) then return "idle", "要先有閻魔和杜希塔，還缺 " .. name end
 			local mastery = tonumber((S.inventory()[name] or {}).Mastery) or 0
 			if mastery < 350 then return "idle", name .. " 的熟練度要 350，現在 " .. mastery end
 		end
@@ -72165,10 +72428,106 @@ return function(window, S)
 		local state, ok = ask("RaceV4Progress", "Check")
 		if not ok or type(state) ~= "number" then return "wait" end
 		if state >= 4 then return "done" end
-		if state == 0 then return S.runs.Indra() and "wait" or "idle", "要先打倒 rip_indra 真身（用聖杯召喚，伺服器裡有人召喚也行）" end
+		if state == 0 then return S.runs.Indra() and "wait" or "idle", "要先打倒因陀羅真身（用聖杯召喚，伺服器裡有人召喚也行）" end
 		if state == 1 then return (talk("Sealed King", "RaceV4Progress", "Begin")) end
 		if state == 2 then return (talk("Mysterious Force", "RaceV4Progress", "Teleport")) end
 		return (talk("Sealed King", "RaceV4Progress", "Continue"))
+	end
+
+	---- 種族 V4：晚上到幻影島最高處看月亮開種族能力 → 碰藍色齒輪 → 時間神殿拉拉桿 ----
+	local GEAR_MESH = "10153114969"
+	local gear = { leverAt = -1000, moon = 0, abilityAt = -100, tried = setmetatable({}, { __mode = "k" }) }
+	local function lever() -- 飛去拉拉桿。"done" 拉下了、"no" 還拉不動、"wait" 還在路上
+		local temple = S.openTemple()
+		local handle = temple and temple:FindFirstChild("Lever")
+		handle = handle and handle:FindFirstChild("Prompt") or handle
+		if not handle then return "no" end
+		local position = handle:IsA("Attachment") and handle.WorldPosition or handle:IsA("Model") and handle:GetPivot().Position or handle.Position
+		if not S.travel(CFrame.new(position), 6) then return "wait" end
+		task.wait(1)
+		cache = {}
+		return call("CheckTempleDoor") and "done" or "no"
+	end
+	local function summit(island) -- 最高的那塊地
+		if gear.island == island and os.clock() - gear.summitAt < 15 then return gear.summit end
+		local best, height = nil, -math.huge
+		for _, part in ipairs(island:GetDescendants()) do
+			if part:IsA("BasePart") and part.CanCollide and part.Transparency < 1 then
+				local top = part.Position.Y + part.Size.Y / 2
+				if top > height then best, height = part, top end
+			end
+		end
+		gear.island, gear.summitAt = island, os.clock()
+		gear.summit = best and Vector3.new(best.Position.X, height + 4, best.Position.Z)
+		return gear.summit
+	end
+	local function blueGear(island) -- 先認模型編號；月亮看夠久還沒有，才認發藍光的小零件
+		local spare
+		for _, part in ipairs(island:GetDescendants()) do
+			if part:IsA("MeshPart") and part.Transparency < 1 and not gear.tried[part] then
+				if tostring(part.MeshId):find(GEAR_MESH, 1, true) then return part end
+				local color = part.Color
+				if gear.moon >= 4 and part.Material == Enum.Material.Neon and color.B > 0.5 and color.B > color.R and part.Size.Magnitude < 40 then spare = part end
+			end
+		end
+		return spare
+	end
+	local function watchMoon() -- 盯著月亮 10 秒，種族能力好了就開
+		gear.moon += 1
+		if os.clock() - gear.abilityAt > 25 then
+			gear.abilityAt = os.clock()
+			local remote = S.remotes:FindFirstChild("CommE")
+			if remote then remote:FireServer("ActivateAbility") end
+		end
+		local untilAt = os.clock() + 10
+		while os.clock() < untilAt and cfg.RaceGear and S.alive() do
+			local camera = workspace.CurrentCamera
+			local at = camera.CFrame.Position
+			camera.CFrame = CFrame.lookAt(at, at + Lighting:GetMoonDirection())
+			task.wait()
+		end
+	end
+	local function raceGear()
+		local before, why = raceV4()
+		if before ~= "done" then return before, why end
+		if gear.pull or gear.leverAt < 0 then -- 一開始先試一次（可能以前就拿過齒輪），之後碰到齒輪才再去
+			if ask("CheckTempleDoor") then return "done" end
+			local result = lever()
+			if result == "wait" then return "wait" end
+			gear.leverAt, gear.pull = os.clock(), nil
+			if result == "done" then return "done" end
+		end
+		local island, going = S.approach("MysticIsland")
+		if gear.moon == 0 and amount("Mirror Fractal") < 1 then
+			if S.kill({ "Dough King" }) then return "wait" end
+			return "idle", "要先有鏡子碎片，打倒麵團王一定會掉"
+		end
+		if not island then
+			if not going then S.once("gearsea", "種族 V4：開船找幻影島") S.patrol() end
+			return "wait"
+		end
+		S.once(island, "種族 V4：找到幻影島了")
+		local part = blueGear(island)
+		if part then
+			if S.touch(part) then
+				gear.touches = (gear.touches or 0) + 1
+				task.wait(1)
+				if gear.touches >= 3 or not part.Parent or part.Transparency >= 1 then
+					gear.tried[part], gear.touches, gear.pull = true, nil, true
+					notify("碰到藍色齒輪了，去時間神殿拉拉桿")
+				end
+			end
+			return "wait"
+		end
+		local top = summit(island)
+		if not top or not S.travel(CFrame.new(top), 6) then return "wait" end
+		if not night() or Lighting:GetMoonDirection().Y < 0.05 then
+			S.once("geardawn", "種族 V4：在幻影島最高處等天黑")
+			return "wait"
+		end
+		watchMoon()
+		if gear.moon == 8 then notify("看了好一陣子月亮還沒反應：種族要先升到 V3，身上要有鏡子碎片") end
+		return "wait"
 	end
 
 	---- 見聞色 V2（花 500 萬，所以不算在「全部自動解」裡）----
@@ -72177,7 +72536,7 @@ return function(window, S)
 		local state, ok = ask("KenTalk2", "Start")
 		if not ok then return "wait" end
 		if state == 0 then return "done" end
-		if state == nil then return "idle", "飢餓男還不肯教：要先解完市民任務，見聞色也要練夠" end
+		if state == nil then return "idle", "飢餓的人還不肯教：要先解完居民任務，見聞色也要練夠" end
 		if state == 1 or state == 4 then return (talk("Hungry Man", "KenTalk2", "Buy")) end
 		if state == 6 then return (talk("Citizen", "CitizenQuestProgress", "Citizen")) end
 		for _, name in ipairs(FOOD) do
@@ -72213,11 +72572,12 @@ return function(window, S)
 
 	---- 清單 ----
 	local QUESTS = {
-		{ name = "市民的任務：拿火槍手帽", key = "Citizen", level = 1800, run = citizen },
+		{ name = "居民的任務：拿火槍手帽", was = "市民的任務：拿火槍手帽", key = "Citizen", level = 1800, run = citizen },
 		{ name = "學電爪：30 秒跑到大宅", key = "ClawRun", level = 1500, run = claw },
 		{ name = "拿骷髏吉他：解謎題", key = "Guitar", level = 2300, run = guitar },
-		{ name = "拿雙刀 CDK（要先有閻魔和 Tushita）", key = "CDK", level = 2200, run = cdk },
+		{ name = "拿御田雙刀 CDK（要先有閻魔和杜希塔）", was = "拿雙刀 CDK（要先有閻魔和 Tushita）", key = "CDK", level = 2200, run = cdk },
 		{ name = "種族 V4：先做前面的任務", key = "RaceV4", level = 1500, run = raceV4 },
+		{ name = "種族 V4：拿藍色齒輪、拉拉桿", key = "RaceGear", level = 1500, run = raceGear, alone = true },
 		{ name = "學龍爪：用骨頭抽火焰精華", key = "TalonFire", level = 1500, run = talon, alone = true },
 		{ name = "見聞色升到 V2（花 500 萬）", key = "KenV2", level = 1800, run = insight, alone = true },
 	}
@@ -72250,10 +72610,10 @@ return function(window, S)
 	S.job(760, "KenTrain", dodge)
 
 	---- 介面 ----
-	local section = S.pages.quest:CreateSection({ Name = "解任務拿好東西", Key = "BF sea3", Size = 290, Side = "Right" })
+	local section = S.pages.quest:CreateSection({ Name = "解任務拿好東西", Key = "BF sea3", Size = 320, Side = "Right" })
 	S.runner(section, "全部幫我解（開這個就好）", "Sea3All", nil, "全部自動解（開這個就好）")
 	S.hint(section, "不會花你的錢。要等王的時候會先去練等。")
-	for _, quest in ipairs(QUESTS) do S.runner(section, quest.name, quest.key) end
+	for _, quest in ipairs(QUESTS) do S.runner(section, quest.name, quest.key, nil, quest.was) end
 	S.toggle(section, "材料夠了就做骷髏吉他（花 5,000 碎片）", "GuitarBuy")
 	S.runner(section, "練見聞色（站著給弱怪打，不會死）", "KenTrain")
 	section:CreateButton({ Name = "看我解到哪了", Callback = function()
@@ -72263,7 +72623,7 @@ return function(window, S)
 			local function add(name, text) lines[#lines + 1] = name .. "：" .. text end
 			local town = call("CitizenQuestProgress")
 			town = type(town) == "table" and town or {}
-			add("市民", town.FoundTreasure and "完成" or town.KilledBoss and "剩撿寶藏" or town.KilledBandits and "剩打大象船長" or "還沒打 50 隻森林海賊")
+			add("居民", town.FoundTreasure and "完成" or town.KilledBoss and "剩撿寶藏" or town.KilledBandits and "剩打大象船長" or "還沒打 50 隻森林海賊")
 			local color = call("HornedMan")
 			add("彩虹霸氣", color == 1 and "完成" or "還有王要打")
 			local music = call("GuitarPuzzleProgress", "Check")
@@ -72274,22 +72634,23 @@ return function(window, S)
 				for _, key in ipairs({ "Swamp", "Gravestones", "Ghost", "Trophies", "Pipes" }) do if music[key] then count += 1 end end
 				add("骷髏吉他", "謎題 " .. count .. "/5")
 			end
-			add("吉他材料", ("骨頭 %d/500、靈質 %d/250、黑暗碎片 %d/1"):format(amount("Bones"), amount("Ectoplasm"), amount("Dark Fragment")))
+			add("吉他材料", ("骨頭 %d/500、血漿 %d/250、黑暗碎片 %d/1"):format(amount("Bones"), amount("Ectoplasm"), amount("Dark Fragment")))
 			add("閻魔", owned("Yama") and "已經有了" or "菁英 " .. tostring(call("EliteHunter", "Progress") or 0) .. "/30")
 			local gate = call("TushitaProgress")
-			add("Tushita", owned("Tushita") and "已經有了" or type(gate) == "table" and gate.OpenedDoor and "門開了，等 Longma" or "還沒拿到聖火炬")
+			add("杜希塔 Tushita", owned("Tushita") and "已經有了" or type(gate) == "table" and gate.OpenedDoor and "門開了，等龍馬" or "還沒拿到聖火炬")
 			local cursed = call("CDKQuest", "Progress")
 			cursed = type(cursed) == "table" and cursed or {}
 			local function trials(value) value = tonumber(value) or -1 return value < -2 and "第 " .. -(value + 2) .. " 個試煉中" or value < 0 and "還不能開始" or math.min(value, 3) .. "/3" end
-			add("雙刀 CDK", cursed.Finished and "完成" or "Tushita 卷軸" .. trials(cursed.Good) .. "、閻魔卷軸" .. trials(cursed.Evil))
+			add("御田雙刀 CDK", cursed.Finished and "完成" or "杜希塔卷軸" .. trials(cursed.Good) .. "、閻魔卷軸" .. trials(cursed.Evil))
 			local king = tonumber((call("RaceV4Progress", "Check"))) or 0
-			add("種族 V4 前置", king >= 4 and "完成" or king == 0 and "要先打倒 rip_indra 真身" or king .. "/4")
+			add("種族 V4 前置", king >= 4 and "完成" or king == 0 and "要先打倒因陀羅真身" or king .. "/4")
+			add("種族 V4 拉桿", call("CheckTempleDoor") and "已經拉下" or "還沒拉")
 			local god = call("BuyGodhuman", true)
-			add("神人", god == 1 and "已經會了" or god == 3 and "前面五種拳法還沒都練到 400" or type(god) == "string" and god or "可以學了")
+			add("神人拳", god == 1 and "已經會了" or god == 3 and "前面五種拳法還沒都練到 400" or type(god) == "string" and god or "可以學了")
 			notify(table.concat(lines, "\n"))
 		end)
 	end })
-	return function() table.clear(finished) table.clear(answered) runAt, runs, dealers = nil, 0, nil end
+	return function() table.clear(finished) table.clear(answered) runAt, runs, dealers, gear.leverAt = nil, 0, nil, -1000 end
 end
 		end)(), window, S)
 		if ok then parts[#parts + 1] = result else warn("[PW] bf_sea3 沒有載入：" .. tostring(result)) end
@@ -72301,7 +72662,7 @@ return function(window, S)
 	local cfg, call, LP = S.cfg, S.call, S.LP
 	local RACES = { -- 選單文字、遊戲裡的名字
 		{ "人類", "Human" }, { "兔子（跑得快）", "Mink" }, { "魚人（泡水不扣血）", "Fishman" }, { "天使（跳得高）", "Skypiea" },
-		{ "食屍鬼（要 100 靈質＋地獄火炬）", "Ghoul" }, { "生化人（要 2,500 碎片）", "Cyborg" },
+		{ "食屍鬼（要 100 血漿＋地獄火炬）", "Ghoul" }, { "生化人（要 2,500 碎片）", "Cyborg" },
 	}
 	local function plain(id)
 		for _, race in ipairs(RACES) do
@@ -72344,7 +72705,7 @@ return function(window, S)
 			local offer = call("Ectoplasm", "BuyCheck", 4)
 			if offer == 1 then call("Ectoplasm", "Change", 4)
 			elseif offer == 3 then S.once("ghoul3", "食屍鬼：要先帶地獄火炬去詛咒船找商人")
-			elseif not offer then S.once("ghoul0", "食屍鬼：靈質不夠，要 100。夠了會自己換")
+			elseif not offer then S.once("ghoul0", "食屍鬼：血漿不夠，要 100。夠了會自己換")
 			elseif offer == true then call("Ectoplasm", "Buy", 4) end
 			return
 		end
@@ -73648,67 +74009,155 @@ local EN = {
 	["播放器位置 X (%)"] = "Player Position X (%)",
 	["播放器位置 Y (%)"] = "Player Position Y (%)",
 	["(這個遊戲還沒抓)"] = "(this game is not supported yet)",
+	["1,250 等的王。要花 1,000 碎片才叫得出來。"] = "Level 1,250 boss. Costs 1,000 fragments to summon.",
+	["1. 想買哪一類"] = "1. Category",
+	["1. 複製我這裡的代號"] = "1. Copy my server code",
+	["15 分鐘內打怪經驗變兩倍。"] = "Double XP for 15 minutes.",
+	["1500 等就會去第三海，要解的任務會自己解。"] = "Goes to the Third Sea at level 1500 and does the needed quests.",
+	["1500 等會自己去第三海。"] = "Goes to the Third Sea at level 1500.",
+	["2. 朋友把代號貼在這"] = "2. Your friend pastes it here",
+	["2. 選一個"] = "2. Item",
+	["200 碎片"] = "200 fragments",
+	["3. 按這個進來"] = "3. Join",
+	["3. 買這個"] = "3. Buy this",
 	["3D 立體模式"] = "3D Mode",
+	["40 個隱藏任務"] = "40 hidden quests",
+	["500 碎片"] = "500 fragments",
+	["700 等就會去第二海，要解的任務會自己解。"] = "Goes to the Second Sea at level 700 and does the needed quest.",
+	["700 等會自己去第二海。"] = "Goes to the Second Sea at level 700.",
+	["??? 密室（種族 V3 的 Arowe）"] = "??? Secret Room (Arowe, Race V3)",
 	["APL 正常，沒有開任何自動功能"] = "APL is running, nothing is enabled",
 	["APL 自動功能全部停止"] = "All APL automation stopped",
 	["Boss Rush 所需戰力 %"] = "Boss Rush Required Power %",
+	["Cyborg 的船"] = "Cyborg's Ship",
 	["HUD X 偏移"] = "HUD Offset X",
 	["HUD Y 偏移"] = "HUD Offset Y",
 	["HUD 大小 (%)"] = "HUD Scale (%)",
 	["HUD 強調色"] = "HUD Accent Color",
 	["HUD 文字顏色"] = "HUD Text Color",
 	["KH 經典"] = "KH Classic",
+	["Law 出來就打"] = "Fight Law",
 	["Law 副本在第二海"] = "The Law raid is in the Second Sea",
 	["Law 副本（第二海）"] = "Law raid (Sea 2)",
+	["Law 是一隻 1,250 等的王，血很多。有機會掉一把叫 Koko 的劍。要先花 1,000 碎片買晶片才會出來，新手不用急著打。"] = "Law is a level 1,250 boss with a lot of health. It can drop a sword called Koko. You need a 1,000-fragment chip to summon it, so beginners can wait.",
+	["Law 王（也叫秩序，掉手術刀）"] = "Law (drops Koko)",
+	["Law（掉 Koko 劍）"] = "Law (drops Koko)",
 	["Saber 劍（第一海）"] = "Saber (Sea 1)",
 	["Tushita（拿到聖火炬後）"] = "Tushita (needs Holy Torch)",
 	["rip_indra（含踩色塊）"] = "rip_indra (with haki pads)",
+	["✔ 你學過了，換回來不用錢"] = "✔ Already learned, switching is free",
+	["✔ 你已經有了"] = "✔ You already own it",
+	["✔ 你現在就是用這個"] = "✔ You are using this now",
+	["✔ 可以買"] = "✔ You can buy it",
+	["✔ 材料夠了，去找鐵匠"] = "✔ Enough materials, go to the Blacksmith",
+	["✔ 解完　✘ 還沒　⏳ 還沒開放，要等"] = "✔ done　✘ not yet　⏳ not open yet",
+	["✔ 錢夠，可以買"] = "✔ You can afford it",
+	["✘ 材料還不夠"] = "✘ Not enough materials yet",
+	["✘ 還不能買：條件還沒到"] = "✘ Not yet: requirements not met",
+	["✘ 還不能買：要先解任務"] = "✘ Not yet: do the quest first",
+	["「打附近所有的怪」找多遠"] = "\"Everything nearby\" range",
+	["「開始」分頁的「等級夠了自動去下一海」會做一樣的事，開那個就好。"] = "The next-sea switch on the Start page does the same thing.",
+	["一下打到整群（鐵錘這類武器才行）"] = "Hit the whole group (hammer-type weapons only)",
+	["一定要交一顆 100 萬以上的果實，拿不回來。"] = "You must give a fruit worth 1M+. You cannot get it back.",
+	["一拳打整群（要用鐵錘這類武器）"] = "Hit the whole group (hammer-type weapons)",
+	["一次 3,000 碎片，隨機換，換到你要的就停。"] = "3,000 fragments per try, random. Stops when you get the one you want.",
+	["一次只能吃一顆，吃新的，舊的就不見。只會買更貴的。"] = "You can only have one; a new one replaces it. Only buys pricier ones.",
+	["一次打很多隻"] = "Hit many at once",
 	["一次抽幾隻"] = "Batch Size",
+	["一次拉幾隻怪"] = "How many to pull",
+	["一次拿兩把手槍。"] = "Two pistols at once.",
+	["一發範圍大的重武器。"] = "A heavy weapon with a big blast.",
+	["一直打我選的怪"] = "Keep fighting the enemy I pick",
+	["一直打我選的王"] = "Keep fighting the boss I pick",
+	["一直開船找到它"] = "Sail until it is found",
 	["一直開著"] = "Always On",
+	["一瞬間往前衝一段，用來追人或逃跑。"] = "A quick dash to chase or escape.",
 	["一般"] = "Standard",
 	["一鍵掛機"] = "Full Auto",
 	["一鍵掛機（會花資源、賣裝備）"] = "Full Auto (spends resources, sells gear)",
+	["三刀"] = "Triple Katana",
+	["三刀流"] = "Triple Katana",
+	["三把傳說劍的其中一把，賣哪一把看運氣。三把都收齊練滿，就能換「真三刀」。"] = "One of the three legendary swords, picked at random. Master all three to get True Triple Katana.",
+	["三把傳說劍的其中一把，賣哪一把看運氣。三把都收齊練滿，就能換「真三刀流」。"] = "One of the three legendary swords, picked at random. Master all three to get True Triple Katana.",
+	["三把傳說劍都要先練滿"] = "Master all three legendary swords first",
+	["三把刀，第一海前期的劍。"] = "Three blades, early First Sea.",
 	["上"] = "Up",
 	["上下偏移"] = "Height Offset",
 	["上下傾斜"] = "Tilt Pitch",
+	["上層空島：敲金鐘"] = "Echoes Through the Clouds",
+	["上層空島：神殿裡的寶石"] = "Temple Intel",
+	["上層空島：雷神的徒弟"] = "The Tyrant Awakens",
 	["上色材質"] = "Chams Material",
 	["上色透明度 (%)"] = "Chams Transparency (%)",
 	["下"] = "Down",
 	["下一步要打 120 等的 Mob Leader，先練到 120 等"] = "Next is the level 120 Mob Leader, reach level 120 first",
 	["下一步要給 Trevor 一顆 100 萬以上的果實，請自己去交；交完會繼續"] = "Next, give Trevor a fruit worth 1M+ yourself; it continues afterwards",
+	["不值得刷。"] = "Not worth it.",
+	["不會花你的錢。要等王的時候會先去練等。"] = "Never spends money. Levels up while waiting.",
+	["不會花錢。有王就去打，沒事做就讓你練等。"] = "Costs nothing. Goes back to leveling when idle.",
+	["不用特別刷，練等時就會一直掉。"] = "No, they drop while you level.",
+	["不用花錢。拿到的糖果去「商店」換東西。"] = "Free. Spend the candy in the Shop.",
 	["不瞄無敵保護中的"] = "Skip ForceField",
 	["不瞄隊友"] = "Team Check",
 	["不移動，打身邊的怪"] = "Kill aura (no movement)",
+	["不花錢。糖果去「商店」換東西。"] = "Free. Trade candy in the Shop tab.",
+	["不要跳出抽果動畫"] = "Hide the roll animation",
+	["不要跳出果實展示畫面"] = "Hide Fruit Reveal Popup",
 	["不認得這個地圖，自動練等不能用"] = "Unknown map, auto level is unavailable",
+	["不開也能打，想打快一點再開。"] = "Optional. Turn on to kill faster.",
 	["不限"] = "Any",
 	["不顯示隊友"] = "Hide Teammates",
 	["世界"] = "World",
 	["世界王與團戰"] = "World Boss & Raid",
+	["中型船，比較耐打。"] = "Medium boat, tougher.",
+	["中央小鎮：幫船長數船"] = "Lookout",
+	["中央小鎮：藏寶圖"] = "X Marks The Spot",
+	["中央小鎮：開發者的電腦"] = "Early Access",
+	["九尾狐 Kitsune $800萬"] = "Kitsune $8,000,000",
 	["也開野獸蛋"] = "Include Beast Eggs",
 	["交道場任務"] = "Claim dojo quest",
+	["人太多搶不到怪，或王不在，就換一個伺服器。"] = "Too crowded or no boss? Change server.",
+	["人類"] = "Human",
 	["介面樣式"] = "UI Style",
 	["任務"] = "Quests",
 	["伺服器"] = "Server",
+	["伺服器現在有什麼"] = "What is up in this server",
 	["作用距離"] = "Range",
+	["你現在到哪了"] = "Where you are",
+	["你的進度"] = "Your progress",
+	["你要是船團的團長"] = "You must be the crew captain",
+	["你身上沒有劍或槍。拳法和果實不能在這裡升級。"] = "No sword or gun on you. Fists and fruits cannot be upgraded here.",
 	["依血量"] = "By Health",
 	["依距離縮放"] = "Scale With Distance",
 	["依音量上色"] = "Loudness Color",
 	["保留寶石"] = "Keep Gems",
 	["保留寶石設太高，目前不會召喚"] = "Keep Gems is too high, summons are paused",
 	["保留礦石"] = "Keep Ore",
+	["做甜聖杯（叫出麵團王），也能升級兩把劍。"] = "Makes the Sweet Chalice (summons Dough King); also upgrades two swords.",
+	["做甜蜜聖杯（叫出麵團王），也能升級兩把劍。"] = "Makes the Sweet Chalice (summons Dough King); also upgrades two swords.",
 	["停在目標上方"] = "Height above target",
 	["停止重播"] = "Stop Replay",
 	["偵測距離"] = "Detect Range",
 	["偽裝"] = "Spoof",
 	["傳說"] = "Legendary",
+	["傳說劍"] = "Legendary Sword",
+	["傳說劍商人來了就買劍（花錢）"] = "Buy from the Legendary Sword Dealer (costs money)",
 	["傳說劍商人來了就買（花貝里）"] = "Buy legendary swords (Beli)",
+	["傳說劍商人來了就買（花錢）"] = "Buy legendary swords when the dealer is in (money)",
 	["傳送後自動載入"] = "Auto Load After Teleport",
+	["傳送門 Portal $190萬"] = "Portal $1,900,000",
 	["優先順序"] = "Priority",
 	["元素連戰所需戰力 %"] = "Elemental Rush Required Power %",
+	["先幫我解任務（不花錢）"] = "Do the quest first (free)",
 	["先把隊伍練等"] = "Level Team First",
 	["先練快滿等的"] = "Closest to max first",
 	["先練稀有度高的"] = "Rarity first",
+	["先自己走進地下城，再打開這個。"] = "Walk into the dungeon first, then turn this on.",
+	["先選哪一類，再選東西，看下面說明，最後按「買這個」。"] = "Pick a category, pick an item, read below, then press Buy.",
+	["先選好東西再打開，錢、碎片或糖果夠了就幫你買，買到會自己關掉。想換別的：先關掉，選好再打開。"] = "Pick an item first, then turn this on. It buys once you have enough money, fragments or candy, then turns itself off. To change item: turn off, pick, turn on.",
+	["先開「自動練等」，角色會自己接任務、打怪、升級。"] = "Turn on Auto level first. It takes quests, fights and levels up by itself.",
 	["光"] = "Light",
+	["光 Light $65萬"] = "Light $650,000",
 	["光環半徑"] = "Ring Radius",
 	["光環彩虹"] = "Rainbow Ring",
 	["光環粒子"] = "Ring Particles",
@@ -73716,59 +74165,133 @@ local EN = {
 	["光環轉速"] = "Ring Spin",
 	["兌換"] = "Redeem",
 	["兌換碼"] = "Code",
+	["免費"] = "Free",
+	["免費的小船，過海用。"] = "A free small boat.",
+	["兔子（跑得快）"] = "Rabbit (fast)",
+	["兜弓"] = "Strongest God's Slingshot",
+	["入門劍，和武士刀差不多。"] = "Starter sword, similar to the Katana.",
+	["入門手槍。"] = "Starter pistol.",
+	["入門長槍。"] = "Starter rifle.",
 	["內建動作"] = "Built-in Animation",
 	["全部"] = "All",
 	["全部停止"] = "Stop All",
 	["全部大寫"] = "UPPERCASE",
 	["全部小寫"] = "lowercase",
+	["全部幫我解（開這個就好）"] = "Solve everything (just turn this on)",
+	["全部照等級自動解"] = "Solve all by level",
+	["全部自動解（開這個就好）"] = "Solve all (just turn this on)",
+	["全部解完了！"] = "All done!",
+	["全部解完：最後的大結局"] = "The Finale",
+	["兩把刀，比入門劍強一點。"] = "Two blades, a bit better than the starters.",
+	["兩頭都有刀刃的長柄武器。"] = "A pole with a blade on both ends.",
+	["其他"] = "Other",
 	["其他玩家"] = "Other Players",
 	["其他聲音"] = "Other Sounds",
 	["冰"] = "Ice",
+	["冰 Ice $35萬"] = "Ice $350,000",
 	["冰凍次元"] = "Frozen Dimension",
+	["冰封村：堆雪人"] = "Snowman",
+	["冰封村：打破冰山救老師"] = "Breaking the Ice",
+	["冰封村：打碎詛咒石頭"] = "Frozen Defense",
 	["刀"] = "Knife",
+	["刀刃 Blade $3萬"] = "Blade $30,000",
 	["分段子彈拉到目標 (飛行子彈)"] = "Stretch Bullet Segment (projectiles)",
 	["刪除選取的路線"] = "Delete Selected Route",
 	["到了"] = "Arrived",
+	["到了特殊島之後"] = "On the special islands",
 	["刷怪"] = "Farm",
 	["刷材料"] = "Farm material",
 	["刷附近的怪"] = "Farm Nearby Mobs",
 	["刷骨頭"] = "Farm bones",
 	["剃"] = "Soru",
 	["前"] = "Front",
+	["前四種是隨機抽的，可能要換好幾次。碎片打副本會給。"] = "The first four are random, it may take a few tries. Raids give fragments.",
 	["前推力道"] = "Forward Force",
+	["前面幾種加強版拳法都練到 400，還要一些材料"] = "400 mastery on all upgraded styles, plus materials",
 	["副本"] = "Raids",
+	["副本結束了，這次沒拿到碎片（時間到或中途死掉）"] = "Raid over, no fragments this time (time ran out or you died)",
+	["副本裡血少先飛高回血"] = "In raids, fly up to heal when low",
+	["創造 Creation $140萬"] = "Creation $1,400,000",
 	["劇情所需戰力 %"] = "Story Required Power %",
 	["劇情模式"] = "Story Mode",
 	["劇情與戰鬥"] = "Story & Battle",
 	["劇情輸了幾分後再試"] = "Retry Failed Story (min)",
 	["劍"] = "Sword",
+	["劍和果實傷害 +12.5%，血量 +400，跑得比較快。"] = "Sword and fruit damage +12.5%, health +400, faster running.",
+	["劍士帽"] = "Swordsman Hat",
 	["劍技能"] = "Sword skills",
+	["劍的傷害 +10%，用劍打的人適合。"] = "Sword damage +10%. Good for sword users.",
 	["加上網路延遲"] = "Add network ping",
+	["加在哪裡（可多選）"] = "Where to spend (pick several)",
 	["動作 ID"] = "Animation ID",
 	["動作播放器"] = "Animation Player",
+	["勾玉戒指"] = "Tomoe Ring",
 	["包含假人 / NPC"] = "Include Dummies / NPCs",
 	["包含假人目標"] = "Include NPCs",
+	["升到 V2（花 50 萬）"] = "Upgrade to V2 (500k)",
+	["升到 V3（花 200 萬）"] = "Upgrade to V3 (2M)",
+	["升級一些劍和槍，以後學「神人」拳法也要。"] = "Upgrades some weapons; also needed for Godhuman.",
+	["升級一些劍和槍，以後學「神人拳」也要。"] = "Upgrades some weapons; also needed for Godhuman.",
+	["升級三把傳說劍，以後學「神人」拳法也要。"] = "Upgrades the three legendary swords; also needed for Godhuman.",
+	["升級三把傳說劍，以後學「神人拳」也要。"] = "Upgrades the three legendary swords; also needed for Godhuman.",
+	["升級很多劍和槍，以後學「神人」拳法也要。"] = "Upgrades many weapons; also needed for Godhuman.",
+	["升級很多劍和槍，以後學「神人拳」也要。"] = "Upgrades many weapons; also needed for Godhuman.",
+	["升級武器"] = "Upgrade weapon",
+	["升級煉獄劍和幾把槍。"] = "Upgrades Rengoku and some guns.",
+	["升級的點數"] = "Stat points",
+	["升級的點數要點哪裡"] = "Where to put stat points",
 	["升級穿著的裝備"] = "Upgrade Worn Gear",
+	["升級第一海的劍和槍，閻魔也要。"] = "Upgrades sea 1 swords and guns, and Yama.",
+	["升級送的點數"] = "Stat points",
+	["升級閻魔、Tushita、雙刀這些頂級劍。"] = "Upgrades top swords like Yama, Tushita and CDK.",
+	["升級閻魔、杜希塔、御田雙刀這些頂級劍。"] = "Upgrades top swords like Yama, Tushita and CDK.",
+	["升級黑刀這類頂級武器，以後學「神人」拳法也要。"] = "Upgrades top weapons like Dark Blade; also needed for Godhuman.",
+	["升級黑刀這類頂級武器，以後學「神人拳」也要。"] = "Upgrades top weapons like Dark Blade; also needed for Godhuman.",
+	["午夜之刃"] = "Midnight Blade",
 	["卡池"] = "Banner",
 	["危險海域（第三海）"] = "Danger zone (Sea 3)",
 	["原樣"] = "As Is",
 	["原版"] = "Original",
+	["去別的海"] = "Other seas",
+	["去多遠找"] = "How far to look",
 	["去掉貼圖"] = "Strip Textures",
 	["去時間神殿"] = "Go to Temple of Time",
 	["去第一海"] = "Go to First Sea",
 	["去第三海"] = "Go to Third Sea",
+	["去第三海一定要交一顆 100 萬以上的果實，交了就拿不回來。"] = "Sea 3 needs a fruit worth 1M+. You do not get it back.",
+	["去第三海一定要交一顆 100 萬以上的果實，拿不回來。"] = "The Third Sea needs a 1M+ fruit. You won't get it back.",
 	["去第二海"] = "Go to Second Sea",
+	["去過的海才能直接去。"] = "Only seas you have already visited.",
+	["去過的海才能直接去。第一次要先到 700 等或 1500 等解任務。"] = "Only works for seas you unlocked. The first time needs level 700 or 1500 and a quest.",
 	["反應延遲 (毫秒)"] = "Reaction Delay (ms)",
+	["叢林：修滑索"] = "Zipline Repair",
+	["叢林：打香蕉樹"] = "Banana Tree",
+	["叢林：找回眼鏡"] = "The Thieving Monkey",
 	["只刷選的怪"] = "Farm Selected Mob",
+	["只想打某種怪"] = "Fight one kind of enemy",
+	["只想練等的話，用「開始」分頁的自動練等就好，這裡不用開。"] = "To just level up, use Auto level on the Start page instead.",
 	["只打無限"] = "Infinite only",
+	["只打選的怪"] = "Only the picked enemy",
+	["只改武裝色的顏色，不會變強。每次賣的顏色不一樣，價錢問不到。"] = "Only changes your aura color. Stock changes; price unknown.",
+	["只有 2 把頂級劍升級要用。"] = "Only 2 top swords need it.",
+	["只有 4 把劍升級要用。"] = "Only 4 swords need it.",
+	["只有第一海有，每個只能解一次。滿等了也能繼續升。"] = "First Sea only, once each. Works even at max level.",
 	["召喚每日"] = "Summon & Daily",
 	["召喚與打召喚王"] = "Summoned bosses",
 	["召喚英雄"] = "Hero Summon",
+	["可以交出我的果實"] = "Allow handing over my fruit",
+	["可以去第三海了，打開下面的「等級夠了自動去下一海」"] = "Ready for sea 3, turn on the next-sea switch below",
+	["可以去第二海了，打開下面的「等級夠了自動去下一海」"] = "Ready for sea 2, turn on the next-sea switch below",
+	["可以存 10 個，之後用得到。"] = "Save 10 for later.",
+	["可以存 20 個，之後用得到。"] = "Save 20 for later.",
+	["可以把身上的果實交給 Trevor"] = "Allow giving my held fruit to Trevor",
 	["史前島"] = "Prehistoric Island",
 	["史前島："] = "Prehistoric Island: ",
 	["史前島：打魔像、收骨頭和蛋"] = "Prehistoric: golems, bones, eggs",
 	["史詩"] = "Epic",
 	["右"] = "Right",
+	["吃了果實會有特殊能力，一次只能有一顆，再吃新的會蓋掉舊的。"] = "A fruit gives powers. You can only have one; a new one replaces it.",
+	["同意交出一顆果實"] = "Allow giving away one fruit",
 	["名劍與霸氣"] = "Swords & haki",
 	["名稱"] = "Name",
 	["向上速度"] = "Upward Velocity",
@@ -73776,7 +74299,15 @@ local EN = {
 	["命中機率 (%)"] = "Hit Chance (%)",
 	["哨兵號"] = "The Sentinel",
 	["哪座島"] = "Which island",
+	["商人不一定在，要等他出現"] = "The dealer is not always here",
+	["商人不一定有在賣"] = "Not always in stock",
+	["商人不是一直都在，開著等他來就會自己買。"] = "The dealers come and go. Leave this on and it buys when they show up.",
+	["商品說明"] = "About",
 	["商店"] = "Shop",
+	["商店（第一海）"] = "Shop (First Sea)",
+	["商店（第三海）"] = "Shop (Third Sea)",
+	["商店（第二海）"] = "Shop (Second Sea)",
+	["問不到，買之前先看遊戲裡的 NPC"] = "Unknown, check the NPC in game first",
 	["啟動方式"] = "Activation",
 	["啟用改皮"] = "Enable Skin Changer",
 	["啟用果凍娃娃"] = "Enable Jelly Doll",
@@ -73788,6 +74319,12 @@ local EN = {
 	["啟用自瞄"] = "Enable Aimbot",
 	["啟用透視"] = "Enable ESP",
 	["啟用靜默瞄準"] = "Enable Silent Aim",
+	["單桅船"] = "Sloop",
+	["噴泉城：下水道的幫派"] = "Sewer Gangs",
+	["噴泉城：修水管"] = "Fountain Pipe Repair",
+	["噴泉城：修電線"] = "Fountain Wire Repair",
+	["噴火的近戰，也是學「超人」要用到的其中一種。"] = "Fire style, also needed to learn Superhuman.",
+	["噴火的近戰，也是學「超人拳」要用到的其中一種。"] = "Fire style, also needed to learn Superhuman.",
 	["固定槍械亂數"] = "Fix Gun Randomness",
 	["固定比例"] = "Fixed Ratio",
 	["圓點大小"] = "Dot Size",
@@ -73797,7 +74334,14 @@ local EN = {
 	["團戰的王"] = "Raid Boss",
 	["團戰間隔 (分)"] = "Raid Interval (min)",
 	["團戰難度"] = "Raid Difficulty",
+	["在史前島打魔像、撿骨頭和蛋"] = "Prehistoric Island: golems, bones and eggs",
+	["在狐狸島收集藍火"] = "Collect azure embers on Kitsune Island",
+	["在空中還能再跳，可以連跳好幾下。"] = "Jump again in the air, several times.",
+	["地上有果實就去撿"] = "Pick up fruits on the ground",
+	["地下城"] = "Dungeon",
+	["地圖"] = "Map",
 	["地震"] = "Quake",
+	["地震 Quake $100萬"] = "Quake $1,000,000",
 	["地面移動"] = "Ground",
 	["坦克＋3 輸出"] = "Tank + 3 DPS",
 	["坦克＋補師＋2 輸出"] = "Tank + Healer + 2 DPS",
@@ -73807,30 +74351,62 @@ local EN = {
 	["壓扁程度 (%)"] = "Squash (%)",
 	["外框色"] = "Outline Color",
 	["外框透明度 (%)"] = "Outline Transparency (%)",
+	["多久打一下（秒）"] = "Seconds between hits",
+	["夠升級你在用的那把就好。"] = "Only enough for the weapon you use.",
 	["大佛"] = "Buddha",
+	["大佛 Buddha $120萬"] = "Buddha $1,200,000",
+	["大型船，最耐打、能坐比較多人。"] = "Large boat, toughest, more seats.",
+	["大型長柄刀，普攻一下能打到 4 隻。"] = "A big polearm. Each swing hits up to 4 enemies.",
+	["大砲"] = "Cannon",
+	["大雙桅船"] = "Grand Brigade",
 	["天使之翼"] = "Angel Wings",
+	["天使翅膀"] = "Angel Wings",
+	["天使（跳得高）"] = "Angel (jumps high)",
 	["天空暴君"] = "Tyrant of the Skies",
 	["天空暴君只在第三海的提基前哨"] = "Tyrant of the Skies is at Tiki Outpost (Sea 3)",
+	["天空暴君只在第三海的提基前哨站"] = "Tyrant of the Skies is at Tiki Outpost (Sea 3)",
+	["天空競技場：電拳老師的任務"] = "Electric Fighting Teacher",
 	["失敗"] = "failed",
 	["奇蹟號"] = "Miracle",
 	["套用到"] = "Apply To",
 	["套用到假人 / NPC"] = "Dummies / NPCs",
 	["套用到玩家"] = "Players",
 	["套用到自己"] = "Yourself",
+	["好劍和霸氣"] = "Good swords and Haki",
 	["娃娃音樂"] = "Doll Music",
 	["娃娃音量"] = "Doll Volume",
 	["子彈軌跡"] = "Bullet Tracers",
 	["子彈速度"] = "Bullet Speed",
+	["學死亡腳：拿圖書館鑰匙"] = "Death Step: get the Library Key",
+	["學死亡舞步：拿圖書館鑰匙"] = "Death Step: get the Library Key",
+	["學電爪：30 秒跑到大宅"] = "Electric Claw: 30-second run",
+	["學鯊魚人空手道：拿水鑰匙"] = "Sharkman Karate: get the Water Key",
+	["學鯊魚空手道：拿水鑰匙"] = "Sharkman Karate: get the Water Key",
+	["學龍爪：用骨頭抽火焰精華"] = "Dragon Talon: roll Fire Essence with bones",
+	["它出現了就飛過去"] = "Fly there once it appears",
+	["守城堡（海賊突襲）"] = "Defend the castle (pirate raid)",
 	["守護者號"] = "Guardian",
+	["密室 ???（種族 V3 的阿羅威）"] = "??? secret room (Arowe, race V3)",
 	["寵物"] = "Pets",
 	["寵物這個稀有度以上不賣"] = "Keep Pet Rarity",
 	["寶箱"] = "Chests",
 	["對拼時連按"] = "Spam during clashes",
+	["小艇"] = "Dinghy",
+	["尖刺 Spike $18萬"] = "Spike $180,000",
+	["居民的任務：拿火槍手帽"] = "Citizen quest: Musketeer Hat",
+	["居民：打森林海賊（火槍手帽）"] = "Citizen: Forest Pirates (Musketeer Hat)",
 	["岩漿"] = "Magma",
+	["岩漿 Magma $96萬"] = "Magma $960,000",
+	["岩漿村：封住裂縫"] = "One Last Eruption",
+	["岩漿村：挖岩漿礦"] = "Magma Ore Extraction",
+	["岩漿村：間歇泉的史萊姆"] = "Evil Slimes",
 	["岩漿礦"] = "Magma Ore",
 	["島"] = "Island",
 	["工具"] = "Tools",
+	["工廠"] = "Factory",
 	["工廠核心（第二海）"] = "Factory core (Sea 2)",
+	["工廠開門就去打核心（會掉果實）"] = "Break the factory core when it opens (drops a fruit)",
+	["工廠（會掉果實）"] = "Factory (drops a fruit)",
 	["左"] = "Left",
 	["左右偏移"] = "Side Offset",
 	["左右傾斜"] = "Tilt Yaw",
@@ -73838,46 +74414,166 @@ local EN = {
 	["已經在這個海了"] = "Already in this sea",
 	["已複製 JobId"] = "JobId copied",
 	["已開"] = "open",
+	["市民的任務：拿火槍手帽"] = "Citizen quest: Musketeer Hat",
+	["市民：打森林海賊（火槍手帽）"] = "Citizen: Forest Pirates (Musketeer Hat)",
+	["帶電的近戰，速度快。"] = "Fast electric style.",
+	["幫我打地下城（你先自己走進去）"] = "Clear the dungeon (walk in first)",
+	["幫我打開第三海（要 1500 等）"] = "Unlock the Third Sea (level 1500)",
+	["幫我打開第二海（要 700 等）"] = "Unlock the Second Sea (level 700)",
+	["幫我把隱藏任務都解掉"] = "Solve the hidden quests for me",
+	["幫我拿 Saber 劍（要 200 等）"] = "Get the Saber sword (level 200)",
+	["幫我拿 Tushita（先拿到聖火炬）"] = "Get Tushita (after the Holy Torch)",
+	["幫我拿彩虹霸氣（要打 5 隻王）"] = "Get Rainbow Haki (5 bosses)",
+	["幫我拿杜希塔 Tushita（先拿到聖火炬）"] = "Get Tushita (after the Holy Torch)",
+	["幫我拿紅髮刀 Saber（要 200 等）"] = "Get the Saber sword (level 200)",
+	["幫我拿閻魔（先打 30 隻菁英怪）"] = "Get Yama (after 30 elites)",
+	["幫我換到想要的種族（每次 3,000 碎片）"] = "Change race until I get it (3,000 fragments each)",
+	["幫我練武器熟練度"] = "Train weapon mastery for me",
+	["幫我花 1,000 碎片叫牠出來"] = "Spend 1,000 fragments to summon it",
+	["幫我解它的任務（不花錢）"] = "Do its quest for me (free)",
+	["幫我開船出海"] = "Sail for me",
+	["平常不用開。"] = "Usually not needed.",
+	["平常用普攻就夠了。技能會花能量，練到熟練度才會解鎖。"] = "Normal attacks are enough. Skills cost energy and unlock with mastery.",
 	["平滑度 (1 = 直接鎖)"] = "Smoothness (1 = Snap)",
+	["幻影島"] = "Mirage Island",
+	["幻影島："] = "Mirage Island: ",
+	["幽靈 Ghost $94萬"] = "Ghost $940,000",
+	["幾乎每把武器升級都要，用得最多。"] = "Most weapon upgrades need these.",
+	["幾乎用不到，沒有武器升級要它。"] = "Almost useless, no weapon upgrade needs it.",
 	["延遲飆高時再提早"] = "Press earlier on lag spikes",
+	["建議都打開"] = "Best left on",
 	["強制第三人稱"] = "Force Third Person",
+	["彈弓"] = "Slingshot",
+	["彈弓的加強版。"] = "Upgraded Slingshot.",
+	["彈簧 Spring $6萬"] = "Spring $60,000",
+	["彎刀"] = "Cutlass",
 	["彩虹霸氣"] = "Rainbow Haki",
 	["彩虹霸氣完成了"] = "Rainbow Haki finished",
 	["彩虹："] = "Rainbow: ",
 	["後"] = "Back",
+	["御田雙刀 CDK（要閻魔和杜希塔）"] = "Cursed Dual Katana (needs Yama + Tushita)",
 	["循環重播"] = "Loop Replay",
 	["快速攻擊"] = "Fast Attack",
+	["怕死保護"] = "Stay alive",
+	["怕死就開"] = "Stay alive",
+	["怕死就開這個"] = "Stay alive",
+	["怪剩幾 % 血就換"] = "Swap below % enemy health",
+	["怪快死時換成你要練的武器，讓它打最後一下。"] = "Swaps to the weapon you train for the last hit.",
+	["怪快死時換武器打最後一下，熟練度就算那把的。"] = "Finishing blows with a weapon train that weapon.",
 	["怪物"] = "Mob",
+	["怪異左輪"] = "Bizarre Revolver",
+	["怪的血剩多少 % 就換過去"] = "Swap below this enemy health %",
 	["怪血量低於 %"] = "Enemy health below %",
 	["惡魔殘息"] = "Demonic Wisp",
+	["惡魔鬼火"] = "Demonic Wisp",
+	["想升級快一點"] = "Level up faster",
+	["想升級的話，開「開始」的自動練等就好。"] = "To level up, just use Auto Level on the Start page.",
+	["想去哪座島"] = "Go to an island",
+	["想打麵團王才值得刷。"] = "Only if you want Dough King.",
+	["想找哪個人"] = "Find someone",
+	["想自己挑怪打"] = "Choose what to fight",
+	["想要哪個種族"] = "Race you want",
+	["想要哪種材料"] = "Material you want",
+	["想要那幾樣才值得刷。"] = "Only if you want those.",
+	["想覺醒哪顆果實，就要吃著那顆去打同一種副本。"] = "To awaken a fruit, eat it and do the raid of the same kind.",
+	["想變成哪個種族"] = "Race you want",
+	["想買哪一類"] = "Type",
+	["想買哪些果實（可以選好幾個）"] = "Fruits to buy (pick any)",
+	["愛心 Love $130萬"] = "Love $1,300,000",
 	["成長"] = "Stats",
+	["我自己走，只幫我打身邊的怪"] = "I walk, it hits what is close",
 	["戰鬥"] = "Combat",
+	["戴在臉上，加一點能力。"] = "Wear it for a small stat boost.",
+	["戴在身上，加一點能力。"] = "Wear it for a small stat boost.",
+	["戴在頭上，用劍的人適合。"] = "A hat for sword users.",
+	["所有傷害 +5%，血量 +100。便宜，早點買。"] = "All damage +5%, health +100. Cheap, buy it early.",
 	["所有的劍都練到 600 了"] = "All swords are at 600 mastery",
 	["手上拿的東西"] = "Held Item",
 	["手持物"] = "Held Item",
 	["手持物高亮"] = "Highlight Held Item",
 	["打 Saber Expert 要 200 等"] = "Saber Expert needs level 200",
+	["打 rip_indra（要聖杯）"] = "rip_indra (needs God's Chalice)",
+	["打不中時可以試。點地板、蓋東西的位置可能會歪掉。"] = "Try this if shots miss. Clicking the ground or building may be off.",
+	["打副本（拿碎片）"] = "Raids (fragments)",
+	["打哪一種"] = "Which raid",
+	["打哪種副本"] = "Raid type",
+	["打因陀羅 rip_indra（要聖杯）"] = "rip_indra (needs God's Chalice)",
+	["打天空暴君"] = "Tyrant of the Skies",
 	["打字時也格擋 (會跳出輸入框)"] = "Parry while typing (leaves the text box)",
+	["打完幫我升級果實技能（花碎片）"] = "Awaken fruit skills after the raid (fragments)",
+	["打完會拿到碎片，碎片可以學拳法、換種族、覺醒果實。"] = "Raids give fragments, used for fighting styles, races and awakening fruits.",
+	["打完自動覺醒果實技能（花碎片）"] = "Awaken fruit skills after a raid (costs fragments)",
+	["打完順便升級果實技能（花碎片）"] = "Awaken fruit skills after (fragments)",
+	["打工廠核心（掉果實，開門才打得到）"] = "Factory core (drops fruit, only when open)",
+	["打得到多遠"] = "Hit distance",
+	["打快一點"] = "Attack faster",
+	["打怪"] = "Fighting",
+	["打怪放技能"] = "Skills",
+	["打怪時也放技能"] = "Use skills while fighting",
 	["打怪時放技能"] = "Use skills while farming",
+	["打怪的細部設定（新手不用動）"] = "Fighting details (beginners can skip)",
+	["打怪細項（新手不用動）"] = "Fight details (beginners can skip)",
 	["打怪設定"] = "Combat Settings",
+	["打海上的怪和船"] = "Sea fights",
+	["打海上的敵人"] = "Sea enemies",
 	["打海獸、利維坦"] = "Attack sea beasts & Leviathan",
 	["打海賊船、鬼船"] = "Attack pirate & ghost ships",
 	["打王"] = "Bosses",
 	["打王前先接任務"] = "Take the boss quest first",
+	["打王前先接任務（經驗更多）"] = "Take the boss quest first (more EXP)",
+	["打王前先接牠的任務（經驗更多）"] = "Take the boss quest first (more EXP)",
+	["打王與材料"] = "Bosses & materials",
+	["打王（會掉好武器）"] = "Bosses (drop good weapons)",
 	["打船和海獸用"] = "Against ships & beasts use",
+	["打菁英"] = "Fight elites",
+	["打蛋糕王子和麵團王"] = "Cake Prince and Dough King",
+	["打軍刀專家 要 200 等"] = "Saber Expert needs level 200",
 	["打選的王"] = "Kill selected boss",
+	["打鐮刀死神（要用骨頭抽到）"] = "Soul Reaper (summoned with bones)",
 	["打開利維坦大門"] = "Open Leviathan gate",
+	["打開就好，會自己找代碼來換，拿到雙倍經驗。自己有代碼再打在下面。"] = "Just turn it on: it finds codes and redeems them for double XP. Type your own code below.",
+	["打附近所有的怪"] = "Everything nearby",
+	["打靈魂收割者（要用骨頭抽到）"] = "Soul Reaper (summoned with bones)",
 	["打鯊魚、食人魚、魚人船員"] = "Attack sharks, piranhas, fish crew",
+	["打黑鬍子（要暗黑之拳）"] = "Darkbeard (needs Fist of Darkness)",
+	["打黑鬍子（要黑暗之拳）"] = "Darkbeard (needs Fist of Darkness)",
 	["找 NPC"] = "Find NPC",
 	["找不到可以換的伺服器"] = "No server to hop to",
 	["找不到遊戲模組"] = "Game modules not found",
 	["找伺服器中…"] = "Looking for a server...",
 	["找到了！"] = "Found it!",
 	["找島"] = "Find island",
+	["找會出現又消失的島"] = "Find rare islands",
+	["找誰"] = "Who",
 	["技能"] = "Abilities",
+	["技能按住幾秒"] = "Skill hold seconds",
+	["技能方向歪掉、東西亂飛才開。只影響現在這個遊戲，開了可能比較打不中。"] = "Use if skills or objects go the wrong way. This game only; it may hit less.",
+	["把你現在的種族變強。V2 要 50 萬、V3 要 200 萬。"] = "Makes your race stronger. V2 costs 500K, V3 costs 2M.",
+	["把你的種族換成生化人，比較耐打。現在的種族會被換掉。"] = "Turns you into a Cyborg, which is tougher. Replaces your race.",
+	["把你的種族換成食屍鬼，晚上會變強。現在的種族會被換掉。"] = "Turns you into a Ghoul, stronger at night. Replaces your race.",
+	["把怪拉在一起打"] = "Pull enemies together",
+	["把怪拉成一堆，一次打好幾隻"] = "Pull enemies together",
+	["把我有的劍全部練到 600"] = "Train every sword to 600",
+	["把所有的劍都練到 600"] = "Train every sword to 600",
+	["把點過的能力點全部拿回來，可以重新點。"] = "Gives back all stat points so you can spend them again.",
+	["抽到果實時不要跳出動畫"] = "Skip the fruit reveal animation",
 	["抽到這隻英雄就停"] = "Stop on Hero",
+	["抽果實、買果實"] = "Fruits",
+	["抽果要花錢，抽到哪顆看運氣。"] = "Rolling costs money and the fruit is random.",
+	["拉到 2 隻以上才放技能"] = "Use skills only with 2+ enemies",
+	["拉多遠的怪"] = "Pull distance",
 	["拉開距離 (格)"] = "Keep-away distance (studs)",
+	["拳法"] = "Fighting style",
+	["拿 Saber 劍"] = "Get Saber",
+	["拿到煉獄劍再刷。"] = "Wait until you have Rengoku.",
+	["拿到聖杯或暗黑之拳就停"] = "Stop at God's Chalice / Fist of Darkness",
 	["拿到聖杯或黑暗之拳就停"] = "Stop at God's Chalice / Fist of Darkness",
+	["拿好劍、學霸氣"] = "Good swords and Haki",
+	["拿御田雙刀 CDK（要先有閻魔和杜希塔）"] = "Cursed Dual Katana (needs Yama and Tushita)",
+	["拿煉獄 Rengoku（要打到隱藏鑰匙）"] = "Get Rengoku (needs the Hidden Key)",
+	["拿煉獄劍 Rengoku（要打到隱藏鑰匙）"] = "Get Rengoku (needs the Hidden Key)",
+	["拿雙刀 CDK（要先有閻魔和 Tushita）"] = "Cursed Dual Katana (needs Yama and Tushita)",
+	["拿骷髏吉他：解謎題"] = "Skull Guitar: solve the puzzles",
 	["指引線"] = "Tracer Line",
 	["按一下切換"] = "Toggle",
 	["按住"] = "Hold",
@@ -73887,15 +74583,24 @@ local EN = {
 	["掛機"] = "Auto Farm",
 	["掛機時保留寶石"] = "Keep Gems (Full Auto)",
 	["掛機隊伍類型"] = "Full Auto Team Style",
+	["掛著不動也不會被踢出遊戲"] = "Don't get kicked while idle",
 	["接道場任務"] = "Take dojo quest",
 	["接龍獵人任務"] = "Take Dragon Hunter quest",
+	["控制 Control $900萬"] = "Control $9,000,000",
 	["推下一關"] = "Next stage",
 	["推進方向"] = "Push Direction",
 	["提前時間 (毫秒)"] = "Lead time (ms)",
 	["換伺服器"] = "Change server",
+	["換到人少的"] = "A quieter server",
 	["換到人少的伺服器"] = "A quieter server",
+	["換到什麼看運氣，換到你要的就會停。"] = "It's random. Stops when you get it.",
+	["換到別的伺服器"] = "Another server",
+	["換到別的海"] = "Change sea",
 	["換成海賊"] = "Join Pirates",
 	["換成海軍"] = "Join Marines",
+	["換海"] = "Change sea",
+	["換海後清單不對就按這裡"] = "Refresh the lists",
+	["換種族"] = "Change race",
 	["握持 X"] = "Grip X",
 	["握持 Y"] = "Grip Y",
 	["握持 Z"] = "Grip Z",
@@ -73906,7 +74611,15 @@ local EN = {
 	["播放動作"] = "Play Animation",
 	["播放自訂動作"] = "Play Custom Animation",
 	["播放速度"] = "Play Speed",
+	["撿光了就換伺服器繼續撿"] = "Change server when chests run out",
+	["撿到或抽到的果實收進倉庫，死掉、離開都不會不見。"] = "Fruits go to storage, so you keep them if you die or leave.",
+	["撿到的果實自動放倉庫"] = "Put fruits in storage",
+	["撿到聖杯或暗黑之拳了，寶箱先停"] = "Got a God's Chalice or Fist of Darkness, chests paused",
+	["撿到聖杯或暗黑之拳就停下來"] = "Stop after God's Chalice or Fist of Darkness",
 	["撿到聖杯或黑暗之拳了，寶箱先停"] = "Got a God's Chalice or Fist of Darkness, chests paused",
+	["撿到聖杯或黑暗之拳就停下來"] = "Stop after God's Chalice or Fist of Darkness",
+	["撿完就換伺服器繼續撿"] = "Change server when all are collected",
+	["撿寶箱賺錢"] = "Chests (money)",
 	["擴散數值清零"] = "Zero Spread Values",
 	["收皮膚失敗"] = "Skin capture failed",
 	["改命中封包 (Strike Force 式)"] = "Rewrite Hit Packet (Strike Force style)",
@@ -73914,6 +74627,7 @@ local EN = {
 	["改射線 Raycast"] = "Redirect Raycast",
 	["改暫存射線 (Arsenal 式)"] = "Redirect Cached Raycast (Arsenal style)",
 	["改滑鼠位置 Mouse.Hit"] = "Redirect Mouse.Hit",
+	["改版後改成拿著長棍去第三海給閃電打，這裡可能買不到了"] = "Now obtained from lightning in the Third Sea; may not be sold any more",
 	["改畫面射線 ScreenPointToRay"] = "Redirect ScreenPointToRay",
 	["改皮"] = "Skin Changer",
 	["改舊式射線 FindPartOnRay"] = "Redirect FindPartOnRay",
@@ -73922,33 +74636,79 @@ local EN = {
 	["攻擊距離"] = "Attack Range",
 	["攻擊間隔 (秒)"] = "Attack Interval (s)",
 	["放射性材料"] = "Radioactive Material",
+	["放射性物質"] = "Radioactive Material",
+	["放技能"] = "Skills",
+	["放技能時站多高"] = "Height When Using Skills",
+	["整個地圖"] = "Whole map",
+	["整個地圖（專心刷糖果）"] = "Whole map (candy farming)",
 	["整身上色"] = "Chams",
 	["敵人顏色"] = "Enemy Color",
 	["文字描邊"] = "Text Outline",
+	["新手先不用管。"] = "Beginners can skip this.",
+	["新手先不用管這頁。"] = "Beginners can skip this tab.",
+	["新手照這個開就好"] = "New here? Turn these on",
+	["新手開這個就好"] = "Beginners: just turn this on",
 	["新路線名稱"] = "New Route Name",
 	["方框"] = "Box",
 	["方框填色"] = "Fill Box",
 	["方框粗細"] = "Box Thickness",
 	["方框貼合"] = "Box Fit",
+	["旁邊有其他玩家也照樣拉怪"] = "Pull enemies even near other players",
+	["旁邊有別人也拉怪"] = "Pull even with other players near",
+	["旁邊有別的玩家也聚怪"] = "Bring Mobs Even Near Other Players",
+	["旋轉 Spin $7500"] = "Spin $7,500",
+	["普攻一下能打到 3 隻，清怪很好用。"] = "Each swing hits up to 3 enemies. Good for farming.",
+	["普攻打整群（要用鐵錘這類武器）"] = "Sweep Whole Group (Iron Mace etc.)",
 	["普通"] = "Common",
 	["晶片"] = "Chip",
+	["暗 Dark $50萬"] = "Dark $500,000",
+	["暗影 Shadow $290萬"] = "Shadow $2,900,000",
+	["暴風雪 Blizzard $240萬"] = "Blizzard $2,400,000",
+	["暴龍 T-Rex $270萬"] = "T-Rex $2,700,000",
 	["曲線球"] = "Curve ball",
 	["曲線角度 (度)"] = "Curve angle (deg)",
 	["曲線高度 (度)"] = "Curve height (deg)",
+	["更新人的清單"] = "Refresh NPC list",
+	["更新島的清單"] = "Refresh island list",
+	["更新怪物清單"] = "Refresh enemy list",
+	["更新王的清單"] = "Refresh boss list",
+	["最便宜的入門劍。"] = "The cheapest starter sword.",
+	["最便宜的遠距離武器。"] = "The cheapest ranged weapon.",
+	["最多換幾次"] = "Most tries",
+	["最多換幾次（一次 3,000 碎片）"] = "Max rerolls (3,000 fragments each)",
+	["最多試幾次"] = "Most tries",
 	["最小音量"] = "Minimum Volume",
+	["最強的拳法之一。"] = "One of the strongest styles.",
 	["最快戰鬥速度"] = "Max Battle Speed",
 	["最遠距離"] = "Max Distance",
 	["最靠近準星"] = "Closest to Crosshair",
 	["最高傷害"] = "Max Damage",
 	["最高戰力"] = "Max Power",
+	["會吸血的近戰。"] = "A style that steals health.",
+	["會改子彈從哪裡射出，比較容易被抓到。"] = "Changes where shots start, easier to detect.",
+	["會自己飛去打開地圖上的禮物盒，跳出小偷就打掉（給更多糖果）。不用花錢，糖果可以在右邊換東西。"] = "Flies to gift boxes around the map, opens them and beats the thieves that jump out (more candy). Free. Trade the candy on the right.",
 	["有"] = "yes",
+	["有些島不是一直都在，要開船出去才會遇到。"] = "Some islands only appear while sailing.",
+	["有王出來就去打"] = "Fight any boss that appears",
 	["有聖杯就做甜聖杯"] = "Turn God's Chalice into Sweet Chalice",
+	["有聖杯就做甜蜜聖杯"] = "Turn God's Chalice into Sweet Chalice",
+	["有聖杯就拿去做甜聖杯（叫麵團王用）"] = "Turn God's Chalice into Sweet Chalice (for Dough King)",
+	["有聖杯就拿去做甜蜜聖杯（叫麵團王用）"] = "Turn God's Chalice into Sweet Chalice (for Dough King)",
+	["有那些劍才值得刷。"] = "Only if you own those swords.",
 	["材料"] = "Material",
+	["材料主要是拿去找鐵匠升級武器，升級後打人更痛。"] = "Materials are mostly for the Blacksmith: upgraded weapons hit harder.",
+	["材料夠了就做骷髏吉他（花 5,000 碎片）"] = "Craft Skull Guitar when ready (5,000 fragments)",
+	["材料（升級武器要用）"] = "Materials (for upgrades)",
+	["材料：升級武器用"] = "Materials: for upgrades",
 	["果凍娃娃"] = "Jelly Doll",
 	["果實"] = "Fruit",
+	["果實傷害 +10%，用果實打的人適合。"] = "Fruit damage +10%. Good for fruit users.",
 	["果實副本"] = "Fruit raid",
 	["果實技能"] = "Fruit skills",
+	["果實自動收進倉庫"] = "Store fruits automatically",
+	["查詢中…"] = "Checking…",
 	["格擋"] = "Parry",
+	["條件沒到 NPC 不會賣"] = "The NPC won't sell until you qualify",
 	["槍"] = "Gun",
 	["槍口光環"] = "Muzzle Ring",
 	["槍口光環與軌跡"] = "Muzzle Ring & Tracers",
@@ -73958,32 +74718,64 @@ local EN = {
 	["標出目前目標"] = "Mark Target",
 	["標記停留 (秒)"] = "Marker Time (s)",
 	["標記顏色"] = "Marker Color",
+	["橡膠 Rubber $75萬"] = "Rubber $750,000",
 	["橫帆船"] = "Brig",
 	["武器"] = "Weapon",
+	["武器用越多熟練度越高，會解鎖新技能。用哪個打死怪，就加哪個。"] = "Mastery unlocks skills. The weapon that gets the kill gains it.",
+	["武士刀"] = "Katana",
 	["武裝色"] = "Buso Haki",
+	["武裝色要先在商店買，開了比較痛，也打得到元素果實的敵人。"] = "Buy Aura in the shop first. It hits harder and hits elemental users.",
 	["死亡腳"] = "Death Step",
+	["死亡腳的圖書館鑰匙"] = "Death Step Library Key",
+	["死亡舞步"] = "Death Step",
+	["死亡舞步的圖書館鑰匙"] = "Death Step Library Key",
+	["死掉副本就結束，晶片也白費，建議開著。防禦點太少的話，後面幾座島很痛。"] = "Dying ends the raid and wastes the chip, so keep this on. With little defense the later islands hurt a lot.",
 	["殘血換武器練熟練度"] = "Finish with mastery weapon",
+	["每座島各有一個，解了給很多經驗。只有在第一海能解。"] = "One per island, lots of XP. Sea 1 only.",
 	["每日"] = "Daily",
 	["每種至少留幾件"] = "Keep Best per Type",
+	["毒氣 Gas $320萬"] = "Gas $3,200,000",
+	["毒液 Venom $600萬"] = "Venom $6,000,000",
+	["比小艇大一點的船。"] = "A bit bigger than the Dinghy.",
+	["比較難，新手先不用管。"] = "Hard. Beginners can skip.",
+	["水管"] = "Pipe",
 	["沒人就換伺服器"] = "Hop server when empty",
 	["沒人幾秒後換"] = "Hop after empty for (s)",
 	["沒彈開多久後再按 (毫秒)"] = "Press again after (ms)",
 	["沒有"] = "no",
 	["沒有菁英就換伺服器"] = "Hop if no elite",
+	["沒有菁英怪就換伺服器找"] = "Change server if there is no elite",
+	["沒有要升級那幾把就不用刷。"] = "Not unless you upgrade those.",
 	["沙"] = "Sand",
+	["沙 Sand $42萬"] = "Sand $420,000",
+	["沙漠：打開八根石柱"] = "Archaeologist's Tablet",
+	["沙漠：採仙人掌"] = "Prickly Harvest",
+	["沙漠：金字塔裡的 Hasan"] = "Rescue Hasan",
 	["洞窟地下城"] = "Cave dungeon",
 	["海上"] = "Sea",
 	["海上事件"] = "Sea events",
 	["海上事件要到第二海或第三海"] = "Sea events are in Sea 2 or 3",
+	["海上遇到敵人就打"] = "Fight what you meet at sea",
 	["海市蜃樓島"] = "Mirage Island",
 	["海市蜃樓："] = "Mirage Island: ",
+	["海底城：找黑珍珠"] = "Pearl of the Deep",
+	["海底城：詛咒寶箱"] = "Beyond the Bubble",
+	["海底城：魚人空手道的任務"] = "Fishman Karate",
+	["海賊來打城堡時幫忙守"] = "Defend the castle from pirates",
 	["海賊單桅船"] = "Pirate Sloop",
 	["海賊大雙桅船"] = "Pirate Grand Brigade",
+	["海賊村：煮一鍋料理"] = "Chef's Kiss",
+	["海賊村：砍斷纏住風車的繩子"] = "Windmill Maintenance",
+	["海賊村：酒館打架"] = "Tavern Brawl",
 	["海賊突襲（第三海城堡）"] = "Pirate raid (Castle, Sea 3)",
 	["海賊雙桅船"] = "Pirate Brigade",
 	["海軍單桅船"] = "Marine Sloop",
+	["海軍堡壘：守住堡壘"] = "Battle Plans",
+	["海軍堡壘：把旗子升上去"] = "Fortress Flagpole",
+	["海軍堡壘：警報響了"] = "Fortress Under Fire",
 	["海軍大雙桅船"] = "Marine Grand Brigade",
 	["海軍雙桅船"] = "Marine Brigade",
+	["清單沒更新就按這裡"] = "Refresh lists",
 	["清怪、撿鑰匙、開門"] = "Clear, get keys, open doors",
 	["準星下 HUD"] = "Crosshair HUD",
 	["準星對到敵人"] = "Crosshair on Enemy",
@@ -73992,54 +74784,112 @@ local EN = {
 	["滑行速度"] = "Slide Speed",
 	["滑行鍵"] = "Slide Key",
 	["滑鼠"] = "Mouse",
+	["滿月時看月亮、開種族能力"] = "Look at the full moon and use the ability",
+	["火槍"] = "Musket",
 	["火焰"] = "Flame",
+	["火焰 Flame $25萬"] = "Flame $250,000",
+	["火焰（新手選這個）"] = "Flame (best for beginners)",
+	["火箭 Rocket $5000"] = "Rocket $5,000",
 	["火藥"] = "Gunpowder",
+	["炸彈 Bomb $8萬"] = "Bomb $80,000",
 	["無擴散"] = "No Spread",
+	["煉獄劍 Rengoku（隱藏鑰匙）"] = "Rengoku sword (Hidden Key)",
 	["煉金術士要 50 萬貝里，錢不夠"] = "The Alchemist needs $500,000",
+	["煙霧 Smoke $10萬"] = "Smoke $100,000",
 	["照隊伍分頁的設定"] = "Use Team tab setting",
 	["熟練度"] = "Mastery",
 	["燈籠號"] = "Lantern",
+	["燧發槍"] = "Flintlock",
+	["特別的船。"] = "A special boat.",
 	["特殊島"] = "Special islands",
 	["狀態"] = "Status",
+	["狐狸 Kitsune $800萬"] = "Kitsune $8,000,000",
 	["狐狸島"] = "Kitsune Island",
 	["狐狸島："] = "Kitsune Island: ",
 	["狐狸島：收藍火"] = "Kitsune: collect embers",
+	["猛瑪象 Mammoth $270萬"] = "Mammoth $2,700,000",
 	["獵獸號"] = "Beast Hunter",
 	["王"] = "Boss",
+	["王血很多，但會掉好武器和配件。等級差太多先別打。"] = "Bosses are tough but drop good items. Skip those far above your level.",
+	["王血很多，會掉好武器。等級比牠低很多先別打。"] = "Bosses are tough but drop good weapons. Skip ones far above your level.",
+	["王還沒出來就換一個伺服器找"] = "Change server if the boss isn't there",
 	["玩家透視"] = "Player ESP",
 	["現貨："] = "In stock: ",
 	["球停住時推算位置"] = "Predict a frozen ball",
+	["瓦斯 Gas $320萬"] = "Gas $3,200,000",
+	["生化人種族"] = "Cyborg Race",
+	["生化人（要 2,500 碎片）"] = "Cyborg (2,500 fragments)",
 	["用 C 技能"] = "Use C",
 	["用 F 技能"] = "Use F",
 	["用 V 技能"] = "Use V",
 	["用 X 技能"] = "Use X",
 	["用 Z 技能"] = "Use Z",
+	["用三把傳說劍換來的強力劍。"] = "A powerful sword made from the three legendary swords.",
+	["用什麼付"] = "Pay with",
+	["用什麼付門票"] = "Pay the ticket with",
 	["用什麼打"] = "Weapon",
+	["用什麼打就加什麼。常常死就多選防禦。"] = "Pick what you fight with. Add Defense if you die a lot.",
+	["用什麼打船和海獸"] = "Attack ships and sea beasts with",
+	["用什麼換晶片"] = "Pay for the chip with",
 	["用什麼買"] = "Pay with",
+	["用劍打就選劍。常常死，多選一個防禦。"] = "Pick what you fight with. Add Defense if you die a lot.",
+	["用哪種武器打"] = "Weapon to fight with",
+	["用拳法就點近戰，用劍就點劍，用果實就點果實。怕死再加防禦。"] = "Fists: Melee. Sword: Sword. Fruit: Fruit. Add Defense if you die a lot.",
+	["用拳法打怪會回一點血，跑也比較快。"] = "Heals a little when you punch enemies, and you run faster.",
+	["用水攻擊的近戰，第一海最貴的拳法。"] = "Water style, the most expensive one in the First Sea.",
 	["用滿等戰力來比"] = "Compare at Max Level",
+	["用腳踢的近戰，第一個便宜又好用的拳法。"] = "Kicking style. Cheap and good to start with.",
 	["用隊伍顏色"] = "Use Team Colors",
 	["用顯示名稱"] = "Use Display Names",
 	["畫面下方"] = "Screen Bottom",
+	["畫面不會動，子彈會自己打向範圍圈裡的人。方法全部自動開好，不用選。"] = "Your camera stays still and shots go to whoever is in the circle. All methods are on automatically.",
 	["畫面中央"] = "Screen Center",
+	["疼痛 Pain $230萬"] = "Pain $2,300,000",
+	["白鬍子刀"] = "Bisento",
 	["皮膚"] = "Skin",
 	["皮膚圖庫"] = "Skin Gallery",
 	["皮膚存檔失敗"] = "Skin save failed",
 	["皮膚目錄"] = "Skin Catalog",
+	["皮革＋廢金屬"] = "Leather + Scrap Metal",
 	["皮革＋廢鐵"] = "Leather + Scrap Metal",
+	["監獄：偷鯊魚披風"] = "Don Megalo",
+	["監獄：抓三個逃犯"] = "Escape from Alcatraz",
+	["監獄：照順序拉桿子"] = "Lever Jailbreak",
 	["目標篩選"] = "Target Filters",
+	["直接拿到 200 碎片。"] = "Gives 200 fragments.",
+	["直接拿到 500 碎片，比買 200 的划算。"] = "Gives 500 fragments, better value than 200.",
+	["相容模式（遊戲怪怪的才開）"] = "Compatibility mode (only if the game acts odd)",
+	["看一下"] = "Check",
 	["看伺服器狀態"] = "Show server status",
+	["看到果實就去撿"] = "Pick up fruits on the ground",
+	["看到王就打"] = "Fight any boss that is up",
+	["看我解到哪了"] = "See my progress",
 	["看月亮並開種族能力"] = "Look at moon & use race ability",
 	["看果實商店現貨"] = "Show fruit stock",
+	["看現在有賣什麼果"] = "See fruits on sale",
+	["看現在有賣哪些果實"] = "See fruits on sale",
 	["看目前狀態"] = "Show Status",
+	["看解了幾個"] = "Show Progress",
+	["看進度"] = "Show progress",
+	["真三刀"] = "True Triple Katana",
+	["真三刀流"] = "True Triple Katana",
 	["瞄準時隱藏"] = "Hide While Aiming",
 	["瞄準最遠距離"] = "Max Aim Distance",
 	["瞄準部位"] = "Target Part",
+	["瞬步"] = "Flash Step",
+	["瞬步（剃）"] = "Flash Step",
+	["短彎刀"] = "Cutlass",
 	["碎片"] = "Fragments",
+	["碎片夠了就自動換，換到你要的就停。現在的種族會被換掉。"] = "Rerolls when you have enough fragments and stops at the one you want. Replaces your race.",
+	["碎片：打副本"] = "Fragments: raids",
+	["磁鐵 Magnet $600萬"] = "Magnet $6,000,000",
 	["神人"] = "Godhuman",
+	["神人拳"] = "Godhuman",
 	["神秘水滴"] = "Mystic Droplet",
 	["神聖"] = "Divine",
 	["神話"] = "Mythic",
 	["神話以上抽到幾隻就停 (0 不停)"] = "Stop at Mythic+ Count (0 = never)",
+	["禮物盒找多遠"] = "How far to look",
 	["秘密"] = "Secret",
 	["移動"] = "Movement",
 	["移動方向"] = "Move Direction",
@@ -74055,22 +74905,64 @@ local EN = {
 	["種族 V2（三朵花）"] = "Race V2 (3 flowers)",
 	["種族 V3 在第二海做"] = "Race V3 is done in Sea 2",
 	["種族 V3：自動接和交"] = "Race V3: take & hand in",
+	["種族 V4 的前置任務"] = "Race V4 first steps",
+	["種族 V4：先做前面的任務"] = "Race V4: do the first quests",
+	["種族先升到 V3，下面才有用。"] = "Your race must be V3 first.",
+	["種族升到 V2（花 50 萬）"] = "Upgrade race to V2 (500K)",
+	["種族升到 V3（花 200 萬）"] = "Upgrade race to V3 (2M)",
+	["種族升級"] = "Race upgrade",
+	["種族要先升到 V3 才用得到。"] = "Needs race V3 first.",
 	["空中無限跳"] = "Infinite Air Jumps",
 	["空中移動"] = "Air",
 	["空中自動轉向"] = "Auto Strafe",
 	["空中跳"] = "Skyjump",
+	["空中跳躍"] = "Skyjump",
+	["空島：打開金庫"] = "Unexpected Guest",
+	["空島：雲裡的寶箱"] = "The Clown's Jewels",
+	["穿在身上，加一點能力。"] = "Wear it for a small stat boost.",
 	["穿牆"] = "Noclip",
 	["穿牆改起點 (要關隔牆不瞄)"] = "Wallbang origin (turn off wall check)",
 	["穿牆鍵"] = "Noclip Key",
 	["突破穿著的裝備"] = "Limit Break Worn Gear",
 	["站在怪上方"] = "Height Above Mob",
+	["站在怪上面多高"] = "Height above enemies",
+	["站在敵人上面多高"] = "Height above target",
+	["站著不動也不會被踢"] = "Never kicked for being idle",
+	["站著不動，打身邊的怪"] = "Stand still and hit what is close",
+	["競技場 Bartilo（戰士頭盔）"] = "Colosseum Bartilo (Warrior Helmet)",
+	["競技場任務：拿戰士頭盔"] = "Colosseum quest: Warrior Helmet",
+	["競技場：四座雕像"] = "Legendary Creator Statues",
+	["競技場：打靶子"] = "Crowd Favorite",
+	["競技場：皇帝的考驗"] = "King's Apprentice",
+	["第一海"] = "Sea 1",
+	["第一海、第三海"] = "Sea 1, sea 3",
+	["第一海、第二海"] = "Sea 1, sea 2",
+	["第一海、第二海、第三海"] = "All seas",
+	["第一海特殊任務"] = "First Sea Special Quests",
 	["第三人稱"] = "Third Person",
+	["第三海"] = "Sea 3",
+	["第二海"] = "Sea 2",
+	["第二海、第三海"] = "Sea 2, sea 3",
+	["第二海很強的近戰。"] = "A strong Second Sea style.",
+	["第二海的彈弓，比第一海的都強。"] = "A Second Sea slingshot, better than the First Sea ones.",
+	["第二海隱藏任務"] = "Second Sea hidden quests",
 	["等待遊戲資料"] = "Waiting for game data",
+	["等級不夠的話 NPC 不會教"] = "The NPC won't teach you at a low level",
+	["等級夠了自動去下一海"] = "Go to the next sea when level is enough",
+	["等級夠了，自動去下一個海"] = "Go to the next sea when strong enough",
 	["範圍中心"] = "FOV Center",
 	["範圍圈與標記"] = "FOV & Marker",
+	["精煉彈弓"] = "Refined Slingshot",
+	["精製彈弓"] = "Refined Slingshot",
+	["精靈帽"] = "Elf Hat",
+	["糖果換種族"] = "Race reroll (candy)",
+	["糖果：打禮物盒"] = "Candy: gift boxes",
+	["糖果：還沒開"] = "Candy: off",
 	["紀錄"] = "Recording",
 	["紋章目標稀有度"] = "Crest Target Rarity",
 	["結束位置 (%)"] = "End (%)",
+	["給好東西的任務"] = "Quests with good rewards",
+	["經驗很多的任務"] = "High EXP quests",
 	["線框"] = "Wireframe",
 	["線框粗細"] = "Wireframe Width",
 	["線的粗細"] = "Line Thickness",
@@ -74078,15 +74970,33 @@ local EN = {
 	["線的起點"] = "Line From",
 	["編隊"] = "Formation",
 	["練哪個"] = "Mastery weapon",
+	["練快一點"] = "Level faster",
+	["練熟練度（練高才有新技能）"] = "Mastery (unlocks new skills)",
+	["練熟練度（解鎖新技能）"] = "Mastery (unlocks skills)",
+	["練等不用開這區。"] = "Not needed for leveling.",
 	["練等時帶幾隻主力"] = "Leveling Carries",
 	["練等隊"] = "Level Farm",
 	["練等順序"] = "Leveling Order",
+	["練見聞色（站著給弱怪打，不會死）"] = "Train Ken Haki (let weak enemies hit you)",
+	["練見聞色（站著讓弱怪打）"] = "Train Instinct (let weak mobs hit you)",
 	["縮放基準距離"] = "Reference Distance",
+	["缺錢的時候開這個，會飛去撿島上的寶箱。"] = "Short on money? This flies to chests.",
+	["老虎 Tiger $500萬"] = "Tiger $5,000,000",
+	["老鷹 Eagle $55萬"] = "Eagle $550,000",
+	["聖誕帽"] = "Santa Hat",
+	["聖誕活動的東西。"] = "A Christmas event item.",
+	["聖誕糖果"] = "Christmas candy",
+	["聖誕限定的船。"] = "A Christmas-only boat.",
+	["聚到 2 隻以上才放（下去放完就上來）"] = "Only When 2+ Gathered (Dive, Then Back Up)",
 	["聚怪"] = "Bring Mobs",
+	["聚怪就是把旁邊的怪拉到一起，練等快很多。"] = "Pulls nearby enemies together, much faster leveling.",
 	["聚怪數量"] = "Bring Count",
+	["聚怪範圍"] = "Bring Range",
+	["聲音 Sound $170萬"] = "Sound $1,700,000",
 	["聲音來自"] = "Sound Source",
 	["聲音種類"] = "Sound Type",
 	["聲音透視"] = "Sound ESP",
+	["能力"] = "Ability",
 	["腳下"] = "Feet",
 	["腳步聲"] = "Footsteps",
 	["自動"] = "Auto",
@@ -74095,50 +75005,98 @@ local EN = {
 	["自動元素連戰"] = "Auto Elemental Rush",
 	["自動兌換碼（會上網查）"] = "Auto Redeem Codes (looks up online)",
 	["自動免費召喚"] = "Auto Free Summon",
+	["自動到處採莓果"] = "Pick berries",
+	["自動到處撿寶箱"] = "Collect chests",
 	["自動刷怪"] = "Auto Farm",
+	["自動加點"] = "Auto spend points",
 	["自動勳章"] = "Auto Medal",
 	["自動升星（吃重複英雄）"] = "Auto Star Up (uses duplicates)",
 	["自動升等"] = "Auto Level Up",
+	["自動去下一個海"] = "Go to the next sea automatically",
+	["自動去打這種材料"] = "Farm this material",
 	["自動召喚（花寶石）"] = "Auto Summon (spends gems)",
 	["自動合成寵物"] = "Auto Fuse Pets",
 	["自動單人團戰"] = "Auto Solo Raid",
 	["自動射擊"] = "Auto Shoot",
+	["自動幫你點能力"] = "Spend stat points for you",
 	["自動廚房"] = "Auto Kitchen",
 	["自動戰鬥"] = "Auto Battle",
 	["自動打 Law"] = "Auto Law",
+	["自動打副本（一次花 10 萬）"] = "Auto raid (100k each)",
+	["自動打副本（晶片一個 10 萬貝里）"] = "Auto raid (each chip costs 100K Beli)",
+	["自動打副本（每次花 10 萬）"] = "Auto raid (100K each time)",
+	["自動打地下城（要先自己走進去）"] = "Auto dungeon (walk in first)",
+	["自動打怪收集骨頭"] = "Farm bones",
+	["自動打材料"] = "Auto farm material",
 	["自動打海上事件"] = "Auto sea events",
+	["自動打禮物盒"] = "Auto-open gift boxes",
+	["自動打禮物盒拿糖果"] = "Break gift boxes for candy",
+	["自動打禮物盒（拿聖誕糖果）"] = "Auto-open gift boxes (Christmas candy)",
+	["自動打菁英怪（給碎片）"] = "Fight elite pirates (gives fragments)",
+	["自動打骨頭"] = "Auto farm bones",
+	["自動找代碼來換（拿雙倍經驗）"] = "Auto redeem codes (2x EXP)",
 	["自動把藍火獻給神社"] = "Offer embers to the shrine",
+	["自動抽果實（花錢，抽到什麼看運氣）"] = "Auto roll fruits (costs money, random)",
+	["自動抽果（冷卻好就去，抽到收倉庫）"] = "Auto Fruit Gacha (When Ready, Then Store)",
+	["自動抽果（花錢，看運氣）"] = "Auto roll fruits (costs money, random)",
 	["自動拉開距離"] = "Auto keep distance",
+	["自動拿骨頭去抽獎"] = "Auto spend bones on rolls",
 	["自動採莓果"] = "Auto berries",
 	["自動推劇情"] = "Auto Story",
+	["自動換兌換碼（拿雙倍經驗）"] = "Redeem codes for me (double EXP)",
 	["自動換最強隊伍"] = "Equip Best Team",
+	["自動換武器練熟練度"] = "Auto swap for mastery",
+	["自動換種族"] = "Auto race change",
+	["自動換種族（花碎片）"] = "Auto race change (uses fragments)",
 	["自動撿地上的果實"] = "Auto Pick Up Fruit",
+	["自動撿寶箱"] = "Auto collect chests",
 	["自動收進倉庫"] = "Auto Store Fruit",
-	["不要跳出果實展示畫面"] = "Hide Fruit Reveal Popup",
 	["自動格擋"] = "Auto Parry",
+	["自動用種族的能力"] = "Auto use race ability",
+	["自動用種族覺醒（V4 才有）"] = "Auto use race awakening (V4 only)",
 	["自動用骨頭抽獎"] = "Auto spend bones",
 	["自動穿最強裝備"] = "Equip Best Gear",
 	["自動紋章"] = "Auto Crest",
+	["自動練等"] = "Auto level",
 	["自動練等（接任務）"] = "Auto Level (quests)",
+	["自動花碎片叫牠出來"] = "Auto pay fragments to summon",
 	["自動裝最強寵物"] = "Equip Best Pet",
 	["自動覺醒"] = "Auto Awaken",
+	["自動解去第三海的任務（1500 等）"] = "Do the Third Sea quest (level 1500)",
+	["自動解去第二海的任務（700 等）"] = "Do the Second Sea quest (level 700)",
+	["自動解特殊任務（每個帳號一次，給大量經驗）"] = "Auto Special Quests (once per account, big EXP)",
+	["自動解（只有第一海有，每個一次）"] = "Auto solve (First Sea only, once each)",
 	["自動買 Law 晶片（花碎片）"] = "Auto buy Law chip (Fragments)",
+	["自動買果實（花錢，買了會直接吃掉）"] = "Auto buy fruits (costs money, eaten right away)",
+	["自動買果（會換掉現在吃的，只換更貴的）"] = "Auto Buy Fruit (replaces yours, only with a pricier one)",
+	["自動買果（花錢，買了就吃掉）"] = "Auto buy fruit (costs money, eats it)",
+	["自動買：先選好東西再打開"] = "Auto-buy: pick an item first, then turn on",
+	["自動買：還沒開"] = "Auto-buy: off",
 	["自動賣寵物"] = "Auto Sell Pets",
 	["自動賣裝備"] = "Auto Sell Gear",
 	["自動走向最近的人"] = "Auto walk to nearest player",
 	["自動酒館派遣"] = "Auto Tavern",
 	["自動重鑄"] = "Auto Reforge",
+	["自動閃掉幾次攻擊，也看得到附近的人在哪。"] = "Dodges a few attacks and shows nearby players.",
 	["自動開寶箱"] = "Auto chests",
 	["自動開武裝色"] = "Auto Buso Haki",
+	["自動開武裝色（打人更痛）"] = "Auto Buso Haki (more damage)",
+	["自動開武裝色（打得更痛）"] = "Auto Buso Haki (hits harder)",
 	["自動開種族能力"] = "Auto Race Ability",
 	["自動開種族覺醒"] = "Auto race awakening",
+	["自動開船出海"] = "Auto sail out",
 	["自動開船到海域"] = "Auto sail to zone",
 	["自動開蛋"] = "Auto Open Eggs",
 	["自動開見聞色"] = "Auto Observation",
+	["自動開見聞色（會自己閃）"] = "Auto Ken Haki (dodges for you)",
+	["自動開見聞色（會閃攻擊）"] = "Auto Ken Haki (dodge)",
 	["自動領公會獎勵"] = "Auto Guild Claims",
 	["自動領獎勵"] = "Auto Claim Rewards",
 	["自動點能力值"] = "Auto Stats",
 	["自動（看戰力）"] = "Auto (by power)",
+	["自己接任務、打怪、升級。"] = "Takes quests, fights and levels up for you.",
+	["自己輸入代碼"] = "Type a code",
+	["自己選要打什麼"] = "Pick what to fight",
 	["自瞄"] = "Aimbot",
 	["自瞄圈顏色"] = "Aim FOV Color",
 	["自瞄或靜默有目標"] = "Aim/Silent Has Target",
@@ -74148,21 +75106,35 @@ local EN = {
 	["自訂走速"] = "Custom Walk Speed",
 	["自訂跳力"] = "Custom Jump Power",
 	["船"] = "Boat",
+	["船團人數 +1"] = "Crew Capacity +1",
 	["花紋"] = "Pattern",
 	["英文大小寫"] = "Text Case",
 	["英雄養成"] = "Hero Upgrades",
+	["莓果和釣魚"] = "Berries and fishing",
 	["莓果與釣魚"] = "Berries & fishing",
 	["菁英獵人只在第三海"] = "Elite Hunter is in Sea 3",
 	["菁英獵人（第三海）"] = "Elite Hunter (Sea 3)",
 	["菁英與突襲"] = "Elites & raids",
 	["菁英："] = "Elite: ",
+	["薙刀"] = "Bisento",
+	["藍火夠了就拿去神社換獎勵"] = "Trade embers at the shrine",
 	["蛋糕王子只在第三海"] = "Cake Prince is in Sea 3",
 	["蛋糕王子還差："] = "Cake Prince needs: ",
 	["蛋糕王子／麵團王"] = "Cake Prince / Dough King",
 	["蜘蛛"] = "Spider",
+	["蜘蛛 Spider $150萬"] = "Spider $1,500,000",
+	["血剩多少 % 就飛走"] = "Fly up below this health %",
+	["血剩幾 % 就躲"] = "Retreat below % health",
+	["血太少就先飛到天上，回到八成血再下來打。"] = "Flies up when health is low and returns at 80%.",
+	["血少先飛高回血"] = "Fly up to heal when low",
+	["血少先飛高回血（死了錢就白花）"] = "Fly up when low (dying wastes the money)",
+	["血少先飛高（死了就白花錢）"] = "Fly up when low (dying wastes the money)",
+	["血少就飛高，等回血再打"] = "Fly up to heal when low",
 	["血少往上躲"] = "Retreat on Low Health",
+	["血拳"] = "Sanguine Art",
 	["血條"] = "Health Bar",
 	["血條顏色方式"] = "Health Color Mode",
+	["血漿"] = "Ectoplasm",
 	["血色藝術"] = "Sanguine Art",
 	["血量低於 %"] = "Health Below %",
 	["血量最少"] = "Lowest Health",
@@ -74170,20 +75142,58 @@ local EN = {
 	["補按最低球速"] = "Re-arm min ball speed",
 	["裝備"] = "Gear",
 	["複製這個伺服器的 JobId"] = "Copy this server's JobId",
+	["複製這裡的代號"] = "Copy this server's ID",
+	["要 1250 等。叫牠出來要花 1,000 碎片。"] = "Level 1250. Summoning costs 1,000 fragments.",
+	["要先去沙漠金字塔救 Hasan"] = "Rescue Hasan in the desert pyramid first",
+	["要先去過一次才能按。"] = "You must have been there once.",
+	["要先在第一海解「折射光」謎題"] = "Solve the light puzzle in the First Sea first",
+	["要先在第一海解「閃電」任務"] = "Do the lightning quest in the First Sea first",
+	["要先帶地獄火炬去找他"] = "Bring him a Hellfire Torch first",
+	["要先解鎖才買得到"] = "Must be unlocked first",
+	["要出海才用得到，新手可以先不看。"] = "Only for going out to sea. Beginners can skip this.",
+	["要利維坦心臟和其他材料"] = "Needs a Leviathan Heart and other materials",
+	["要哪種材料"] = "Which material",
+	["要找哪座島"] = "Island to find",
+	["要用特別的道具叫出來的王，新手先不用管。"] = "Bosses summoned with special items. Skip when new.",
+	["要用道具叫出來的王"] = "Bosses you must summon",
+	["要練哪種武器"] = "Weapon type to train",
+	["要買哪些果實（可多選）"] = "Fruits to Buy (multi-select)",
+	["要買哪些（可多選）"] = "Which ones (pick several)",
+	["要道具才會出來的王"] = "Bosses that need an item",
+	["要開哪種船"] = "Boat to use",
 	["見聞色"] = "Observation Haki",
+	["見聞色 V2（花 500 萬）"] = "Instinct V2 (costs 5M)",
+	["見聞色升到 V2（花 500 萬）"] = "Ken Haki V2 (5M)",
 	["角色"] = "Character",
 	["角色上色"] = "Character Chams",
 	["角色透明度 (%)"] = "Character Transparency (%)",
 	["角色顏色"] = "Character Color",
+	["解了會給好東西。等級還沒到的會自己等，直接開第一個就好。"] = "Gives good items. Just turn on the first one; it waits for your level.",
+	["解任務拿好東西"] = "Quests with great rewards",
+	["解鎖一種特別的船，解鎖後再去船商那裡買來開。"] = "Unlocks a special boat; then buy it from a boat dealer.",
 	["記錄對戰"] = "Record matches (saves bb_seg files)",
 	["設定"] = "Settings",
+	["詛咒船商人賣的劍。"] = "A sword sold on the Cursed Ship.",
+	["詛咒船商人賣的左輪手槍。"] = "A revolver sold on the Cursed Ship.",
+	["詭異左輪"] = "Bizarre Revolver",
 	["調整握持位置"] = "Adjust Grip",
+	["讀取中…"] = "Loading…",
 	["變寬程度 (%)"] = "Widen (%)",
+	["讓你的船團可以多收一個人。"] = "One more member slot in your crew.",
 	["貝里"] = "Beli",
+	["買不到、要解任務才有的好劍。"] = "Good swords you can only get from quests.",
+	["買到副本晶片了"] = "Got a raid chip",
 	["買哪種船"] = "Boat to buy",
+	["買東西"] = "Shop",
+	["買東西（第一海）"] = "Buy things (sea 1)",
+	["買東西（第三海）"] = "Buy things (sea 3)",
+	["買東西（第二海）"] = "Buy things (sea 2)",
+	["買這個／換成這個"] = "Buy / switch to this",
+	["貼上代號"] = "Paste ID",
 	["貼合身體"] = "Fit Body",
 	["貼身距離 (格)"] = "Point-blank range (studs)",
 	["賣裝備"] = "Sell Gear",
+	["賺東西"] = "Earn",
 	["走位"] = "Movement",
 	["走近到 (格)"] = "Stop within (studs)",
 	["走速"] = "Walk Speed",
@@ -74191,10 +75201,15 @@ local EN = {
 	["起點往上最高 (格)"] = "Max origin height (studs)",
 	["起點最遠偏移 (格)"] = "Max origin offset (studs)",
 	["超人"] = "Superhuman",
+	["超人拳"] = "Superhuman",
+	["超級彈弓"] = "Strongest God's Slingshot",
 	["距槍口距離"] = "Distance Behind Muzzle",
 	["距離最近"] = "Closest Distance",
 	["跟方框同色"] = "Same As Box",
+	["跟朋友一起玩"] = "Play with a friend",
+	["跟朋友進同一個伺服器"] = "Join a friend's server",
 	["跟著槍口"] = "Follow Muzzle",
+	["跟詛咒船商人換左輪、面具、午夜之刃和食屍鬼種族。"] = "Trade on the Cursed Ship for the revolver, mask, Midnight Blade and Ghoul race.",
 	["跟隨平滑度"] = "Smoothing",
 	["路徑錄製"] = "Route Recorder",
 	["路線 1"] = "Route 1",
@@ -74203,8 +75218,11 @@ local EN = {
 	["跳遠力道"] = "Long Jump Force",
 	["跳遠鍵"] = "Long Jump Key",
 	["跳遠高度"] = "Long Jump Height",
+	["身上只能有一種果實能力，吃新的舊的就不見。只會買比現在貴的。"] = "Eating a new fruit replaces the old one. Only buys pricier ones.",
 	["身上的果實"] = "Fruit in backpack",
+	["身上的果實（會不見）"] = "A fruit you carry (it is used up)",
 	["身體"] = "Body",
+	["身體變黑變硬，打人比較痛，也打得到會元素化的敵人。"] = "Hardens your body: more damage, and hits Elemental users.",
 	["軌跡停留 (秒)"] = "Tracer Time (s)",
 	["軌跡寬度"] = "Tracer Width",
 	["軌跡發光"] = "Tracer Glow",
@@ -74214,23 +75232,47 @@ local EN = {
 	["轉盤"] = "Wheel",
 	["轉鏡頭"] = "Camera",
 	["近戰"] = "Melee",
+	["近戰傷害 +10%，跑得比較快。"] = "Melee damage +10%, faster running.",
+	["近戰就是拳法。身上要有那一種才打得出來。"] = "Melee means fighting style. You must own the type you pick.",
 	["近戰技能"] = "Melee skills",
+	["迷你尖牙"] = "Mini Tusk",
 	["迷你象牙"] = "Mini Tusk",
 	["透視"] = "ESP",
 	["透視上色"] = "ESP Chams",
 	["透視字型"] = "ESP Font",
 	["透視文字"] = "ESP Text",
+	["這三個都打開比較好"] = "Keep these three on",
 	["這些島只在第三海出現"] = "These islands only appear in Sea 3",
+	["這個伺服器現在有什麼"] = "What's in this server",
 	["這個伺服器現在沒有這座島"] = "This server does not have that island now",
+	["這個執行器不能按遊戲裡的按鈕，副本要自己按開始"] = "This executor cannot press in-game buttons, start the raid yourself",
 	["這個執行器不能關 3D 畫面"] = "This executor cannot turn off 3D rendering",
 	["這個海找不到適合等級的任務"] = "No quest for your level in this sea",
 	["這個稀有度以上不賣"] = "Keep Rarity",
 	["這個等第以上不賣"] = "Keep Grade",
+	["這兩個是種族 V4 用的，種族要先升到 V3。"] = "These two are for race V4. Your race must be V3 first.",
+	["這把不能再升級了。"] = "This one cannot be upgraded further.",
+	["這是最後一個海了，繼續練等、打王就好"] = "This is the last sea. Keep leveling and fighting bosses.",
+	["這頁比較難，新手先跳過。"] = "Hard page. Beginners can skip it.",
 	["連戰"] = "Rushes",
+	["進去"] = "Join",
 	["進這個 JobId"] = "Join this JobId",
+	["進階"] = "Advanced",
+	["進階（看不懂就別動）"] = "Advanced (leave as is if unsure)",
+	["遇到就自動打"] = "Fight them automatically",
 	["遊戲的格擋鍵"] = "Game block key",
+	["過一段時間才會出現的敵人，沒出現就等一下。"] = "Enemies that only appear now and then. If they are not here, wait.",
+	["過一陣子才出現的"] = "Appear from time to time",
+	["道場和龍獵人"] = "Dojo and Dragon Hunter",
 	["道場與龍獵人（第三海）"] = "Dojo & Dragon Hunter (Sea 3)",
+	["選一個"] = "Item",
+	["選名字，按「飛去這個 NPC」就會帶你過去。"] = "Pick a name and press Fly to this NPC.",
+	["選好島，再打開「飛去選的島」。到了會自己關掉。"] = "Pick an island, then turn on the fly switch. It turns off on arrival.",
 	["選的王不在就換伺服器"] = "Hop if the boss is not up",
+	["選跟你等級差不多的王，差太多會一直死。"] = "Pick a boss near your level.",
+	["還沒解過"] = "None yet",
+	["配件"] = "Accessory",
+	["重力 Gravity $250萬"] = "Gravity $2,500,000",
 	["重播速度"] = "Replay Speed",
 	["重播選取的路線"] = "Replay Selected Route",
 	["重新整理 NPC 清單"] = "Refresh NPC list",
@@ -74238,14 +75280,35 @@ local EN = {
 	["重新整理怪物清單"] = "Refresh Mobs",
 	["重新整理王清單"] = "Refresh boss list",
 	["重新讀取皮膚"] = "Reload Skins",
+	["重置能力點"] = "Refund Stats",
+	["重置點數"] = "Reset stats",
 	["重複同一關"] = "Repeat stage",
 	["重鑄目標等第"] = "Reforge Target Grade",
 	["錄製中"] = "Recording",
 	["錄製鍵"] = "Record Key",
+	["錢夠了就自動買這個（只買一個）"] = "Auto-buy this when I can afford it (one only)",
+	["錢夠了就自動買（買一個就停）"] = "Auto-buy when affordable (one, then stops)",
+	["錢（進階用碎片）"] = "Money (fragments for advanced)",
+	["錢：撿寶箱"] = "Money: chests",
 	["鎖定同一個目標"] = "Sticky Target",
 	["鏡頭方向"] = "Camera Look",
 	["鏡頭穿牆 (牆變透明)"] = "See Through Walls",
 	["鏡頭距離"] = "Camera Distance",
+	["鐮刀死神"] = "Soul Reaper",
+	["鐵匠：升級武器"] = "Blacksmith: weapon upgrade",
+	["鐵水管，第一海中期的劍。"] = "A pipe, mid First Sea.",
+	["鐵管"] = "Pipe",
+	["鐵錘"] = "Iron Mace",
+	["鑽石 Diamond $60萬"] = "Diamond $600,000",
+	["長棍的加強版。"] = "Upgraded Pole.",
+	["長棍的加強版。遊戲改版後改成：拿著長棍去第三海危險的海域，讓閃電打到就會變。這裡買的是舊方法，可能買不到。"] = "Upgraded Pole. Now obtained by getting struck by lightning in the Rough Sea while holding the 1st form; buying it here may no longer work.",
+	["長棍第一形態和閃電果實的技能要全部解開"] = "Unlock every Pole (1st Form) and Rumble skill",
+	["長棍第一形態熟練度要 180"] = "Pole (1st Form) mastery 180",
+	["長棍第二形態"] = "Pole (2nd Form)",
+	["閃電 Lightning $210萬"] = "Lightning $2,100,000",
+	["開上面這個就會自己買門票、打完。要 1100 等，2 小時一次。"] = "Buys the ticket and clears it. Level 1100, once every 2 hours.",
+	["開到幾級危險的海（越高越難）"] = "Sea danger level (higher is harder)",
+	["開始"] = "Start",
 	["開始位置 (%)"] = "Start (%)",
 	["開完就換伺服器"] = "Hop when all opened",
 	["開新海"] = "Unlock seas",
@@ -74255,30 +75318,64 @@ local EN = {
 	["開第三海（1500 等）"] = "Unlock Sea 3 (Lv 1500)",
 	["開第二海要 700 等"] = "Second Sea needs level 700",
 	["開第二海（700 等）"] = "Unlock Sea 2 (Lv 700)",
+	["開船"] = "Boat",
+	["開船出去會遇到的敵人，要先有船。"] = "Enemies you meet while sailing. You need a boat.",
 	["開船找到為止"] = "Sail until found",
+	["開這個就好。1100 等才能打，2 小時一次。"] = "Just turn this on. Needs level 1100, once every 2 hours.",
+	["開這個就好：自己買晶片、按開始、打完五座島。晶片 2 小時才能買一個，等的時候會先去練等。"] = "Just turn this on: it buys the chip, starts the raid and clears all five islands. One chip every 2 hours; it levels up while waiting.",
 	["閻魔（30 菁英後）"] = "Yama (after 30 elites)",
 	["關閉 3D 畫面（省效能）"] = "Disable 3D Rendering (saves power)",
 	["防止閒置被踢"] = "Anti-AFK",
 	["防禦"] = "Defense",
+	["附近就好（邊練等邊拿）"] = "Nearby (while leveling)",
+	["附近看到什麼怪就打什麼"] = "Fight anything nearby",
 	["附近範圍"] = "Nearby Range",
+	["附近（邊練等邊拿）"] = "Nearby (while leveling)",
 	["限定"] = "Limited",
 	["隊伍裝備"] = "Team & Gear",
 	["隊伍類型"] = "Team Style",
 	["隊友顏色"] = "Teammate Color",
+	["隔一陣子才會出現"] = "Appears every now and then",
 	["隔牆不瞄"] = "Wall Check",
 	["隔牆也看得到"] = "Visible Through Walls",
+	["隨便換一個"] = "Any server",
+	["隨機換一個種族，不用花碎片。現在的種族會被換掉。"] = "Random race without fragments. Replaces your race.",
+	["隨機換一個種族，換到哪個看運氣。現在的種族會被換掉。"] = "Gives you a random race. Replaces your race.",
+	["隨機換種族"] = "Reroll Race",
+	["隱藏任務：解一個升很多等"] = "Hidden quests: big level boosts",
+	["雙倍經驗"] = "Double XP",
+	["雙刀"] = "Dual Katana",
+	["雙刀 CDK（要閻魔和 Tushita）"] = "Cursed Dual Katana (needs Yama + Tushita)",
+	["雙桅船"] = "Brigade",
+	["雙武士刀"] = "Dual Katana",
+	["雙燧發槍"] = "Dual Flintlock",
+	["雙頭刀"] = "Dual-Headed Blade",
+	["雙頭刃"] = "Dual-Headed Blade",
+	["雪怪 Yeti $500萬"] = "Yeti $5,000,000",
 	["雪橇"] = "Sleigh",
+	["雷神棍一型和雷電果實的技能要全部解開"] = "Unlock every Pole (1st Form) and Rumble skill",
+	["雷神棍二型"] = "Pole (2nd Form)",
+	["雷神棍的加強版。"] = "Upgraded Pole.",
+	["雷電 Lightning $210萬"] = "Lightning $2,100,000",
 	["電擊"] = "Electro",
+	["電擊熟練度 400，還要解老師的任務"] = "400 Electro mastery and the teacher's quest",
+	["電擊的加強版。"] = "Upgraded Electro.",
 	["電爪"] = "Electric Claw",
+	["電爪的考驗（30 秒跑到大宅）"] = "Electric Claw run (30 seconds)",
+	["霸氣顏色"] = "Aura Color",
+	["霸氣顏色商人來了就買顏色（花碎片）"] = "Buy Haki colors when the dealer comes (fragments)",
 	["霸氣顏色商人來了就買（花碎片）"] = "Buy haki colors (Fragments)",
 	["靈質"] = "Ectoplasm",
+	["靈魂 Spirit $340萬"] = "Spirit $3,400,000",
 	["靈魂收割者"] = "Soul Reaper",
 	["靜默圈顏色"] = "Silent FOV Color",
 	["靜默瞄準"] = "Silent Aim",
 	["靜默範圍 (像素)"] = "Silent FOV (px)",
+	["靜默進階（看不懂就別動）"] = "Silent aim advanced (leave as is if unsure)",
 	["靜默部位"] = "Silent Target Part",
 	["非玩家"] = "Non-players",
 	["音樂"] = "Music",
+	["順便開，沒有壞處"] = "Safe to leave on",
 	["預判近距離返彈"] = "Pre-parry point-blank returns",
 	["頭"] = "Head",
 	["頭部圓點"] = "Head Dot",
@@ -74292,742 +75389,380 @@ local EN = {
 	["顯示速度"] = "Speed",
 	["顯示靜默範圍圈"] = "Show Silent FOV",
 	["飛到那座島"] = "Fly to that island",
+	["飛去找人"] = "Fly to an NPC",
+	["飛去找他"] = "Fly there",
+	["飛去找鐵匠"] = "Fly to the Blacksmith",
+	["飛去時間神殿"] = "Go to the Temple of Time",
+	["飛去某個島"] = "Fly to an island",
 	["飛去這個 NPC"] = "Fly to this NPC",
 	["飛去選的島"] = "Fly to Island",
+	["飛多快"] = "Fly speed",
 	["飛行"] = "Flight",
 	["飛行傳送"] = "Travel",
 	["飛行與跳遠"] = "Flight & Long Jump",
 	["飛行速度"] = "Flying speed",
 	["飛行鍵"] = "Flight Key",
+	["飛過去（到了會自己關）"] = "Fly there (turns itself off)",
+	["食屍鬼種族"] = "Ghoul Race",
+	["食屍鬼面具"] = "Ghoul Mask",
+	["食屍鬼（要 100 血漿＋地獄火炬）"] = "Ghoul (100 ectoplasm + Hellfire Torch)",
+	["食屍鬼（要 100 靈質＋地獄火炬）"] = "Ghoul (100 ectoplasm + Hellfire Torch)",
 	["骨頭只在第三海的鬧鬼城堡"] = "Bones are at the Haunted Castle (Sea 3)",
+	["骨頭可以拿去抽獎，會抽到經驗、錢或稀有道具。"] = "Bones are for a lucky draw: XP, money or rare items.",
+	["骨頭夠了就自動抽獎"] = "Spend bones on the lucky draw",
 	["骨頭與材料"] = "Bones & materials",
+	["骨頭（拿來抽獎）"] = "Bones (for the lucky draw)",
+	["骨頭（第三海）"] = "Bones (sea 3)",
+	["骨頭：抽獎用"] = "Bones: for rolls",
+	["骷髏吉他的謎題"] = "Skull Guitar puzzle",
+	["骷髏吉他：夠了就做（花 5,000 碎片）"] = "Skull Guitar: craft when ready (5,000 fragments)",
 	["高亮填色透明度 (%)"] = "Highlight Fill Transparency (%)",
 	["高亮外框透明度 (%)"] = "Highlight Outline Transparency (%)",
 	["高亮蓋在最上層"] = "Highlight On Top",
 	["高亮顏色"] = "Highlight Color",
 	["魔法可可"] = "Conjured Cocoa",
+	["魚上鉤幫我拉起來（拋竿要自己來）"] = "Reel in fish (cast it yourself)",
 	["魚上鉤自動收（要自己拋竿）"] = "Auto reel in (cast yourself)",
 	["魚人空手道"] = "Fishman Karate",
+	["魚人空手道熟練度 400，還要把水鑰匙給老師"] = "400 Fishman Karate mastery and give the Water Key to the teacher",
+	["魚人空手道的加強版。"] = "Upgraded Fishman Karate.",
+	["魚人（泡水不扣血）"] = "Shark (safe in water)",
 	["魚尾"] = "Fish Tail",
+	["鯊魚人空手道"] = "Sharkman Karate",
+	["鯊魚人空手道的水鑰匙"] = "Sharkman Karate Water Key",
 	["鯊魚空手道"] = "Sharkman Karate",
+	["鯊魚空手道的水鑰匙"] = "Sharkman Karate Water Key",
+	["鳳凰 Phoenix $180萬"] = "Phoenix $1,800,000",
 	["鳳凰（進階）"] = "Phoenix (advanced)",
+	["鳳凰（進階，要 1,000 碎片）"] = "Phoenix (advanced, 1,000 fragments)",
+	["麵團 Dough $280萬"] = "Dough $2,800,000",
 	["麵團（進階）"] = "Dough (advanced)",
+	["麵團（進階，要 1,000 碎片）"] = "Dough (advanced, 1,000 fragments)",
+	["黑披風"] = "Black Cape",
 	["黑暗"] = "Dark",
 	["黑腳"] = "Black Leg",
+	["黑腳、電擊、魚人空手道、龍息都要先練到熟練度 300"] = "300 mastery on Black Leg, Electro, Fishman Karate and Dragon Breath",
+	["黑腳熟練度 400，還要用圖書館鑰匙開門"] = "400 Black Leg mastery and open the door with the Library Key",
+	["黑腳的加強版。"] = "Upgraded Black Leg.",
+	["黑色披風"] = "Black Cape",
+	["黑鬍子"] = "Darkbeard",
 	["黑鬍子（第二海）"] = "Darkbeard (Sea 2)",
 	["點哪幾項（可多選）"] = "Stats (Multi-select)",
-	["旁邊有別的玩家也聚怪"] = "Bring Mobs Even Near Other Players",
-	["普攻打整群（要用鐵錘這類武器）"] = "Sweep Whole Group (Iron Mace etc.)",
-	["聚怪範圍"] = "Bring Range",
-	["聚到 2 隻以上才放（下去放完就上來）"] = "Only When 2+ Gathered (Dive, Then Back Up)",
-	["放技能時站多高"] = "Height When Using Skills",
-	["自動抽果（冷卻好就去，抽到收倉庫）"] = "Auto Fruit Gacha (When Ready, Then Store)",
-	["點射間隔 (毫秒)"] = "Tap Interval (ms)",
-	["龍爪"] = "Dragon Talon",
-	["龍鱗"] = "Dragon Scale",
-	["火箭 Rocket $5000"] = "Rocket $5,000",
-	["旋轉 Spin $7500"] = "Spin $7,500",
-	["刀刃 Blade $3萬"] = "Blade $30,000",
-	["彈簧 Spring $6萬"] = "Spring $60,000",
-	["炸彈 Bomb $8萬"] = "Bomb $80,000",
-	["煙霧 Smoke $10萬"] = "Smoke $100,000",
-	["尖刺 Spike $18萬"] = "Spike $180,000",
-	["火焰 Flame $25萬"] = "Flame $250,000",
-	["冰 Ice $35萬"] = "Ice $350,000",
-	["沙 Sand $42萬"] = "Sand $420,000",
-	["暗 Dark $50萬"] = "Dark $500,000",
-	["老鷹 Eagle $55萬"] = "Eagle $550,000",
-	["鑽石 Diamond $60萬"] = "Diamond $600,000",
-	["光 Light $65萬"] = "Light $650,000",
-	["橡膠 Rubber $75萬"] = "Rubber $750,000",
-	["幽靈 Ghost $94萬"] = "Ghost $940,000",
-	["岩漿 Magma $96萬"] = "Magma $960,000",
-	["地震 Quake $100萬"] = "Quake $1,000,000",
-	["大佛 Buddha $120萬"] = "Buddha $1,200,000",
-	["愛心 Love $130萬"] = "Love $1,300,000",
-	["創造 Creation $140萬"] = "Creation $1,400,000",
-	["蜘蛛 Spider $150萬"] = "Spider $1,500,000",
-	["聲音 Sound $170萬"] = "Sound $1,700,000",
-	["鳳凰 Phoenix $180萬"] = "Phoenix $1,800,000",
-	["傳送門 Portal $190萬"] = "Portal $1,900,000",
-	["雷電 Lightning $210萬"] = "Lightning $2,100,000",
-	["疼痛 Pain $230萬"] = "Pain $2,300,000",
-	["暴風雪 Blizzard $240萬"] = "Blizzard $2,400,000",
-	["重力 Gravity $250萬"] = "Gravity $2,500,000",
-	["猛瑪象 Mammoth $270萬"] = "Mammoth $2,700,000",
-	["暴龍 T-Rex $270萬"] = "T-Rex $2,700,000",
-	["麵團 Dough $280萬"] = "Dough $2,800,000",
-	["暗影 Shadow $290萬"] = "Shadow $2,900,000",
-	["毒氣 Gas $320萬"] = "Gas $3,200,000",
-	["靈魂 Spirit $340萬"] = "Spirit $3,400,000",
-	["老虎 Tiger $500萬"] = "Tiger $5,000,000",
-	["雪怪 Yeti $500萬"] = "Yeti $5,000,000",
-	["磁鐵 Magnet $600萬"] = "Magnet $6,000,000",
-	["毒液 Venom $600萬"] = "Venom $6,000,000",
-	["九尾狐 Kitsune $800萬"] = "Kitsune $8,000,000",
-	["控制 Control $900萬"] = "Control $9,000,000",
-	["龍 Dragon $1500萬"] = "Dragon $15,000,000",
-	["商店（第一海）"] = "Shop (First Sea)",
-	["商店（第二海）"] = "Shop (Second Sea)",
-	["商店（第三海）"] = "Shop (Third Sea)",
-	["自動買果（會換掉現在吃的，只換更貴的）"] = "Auto Buy Fruit (replaces yours, only with a pricier one)",
-	["要買哪些果實（可多選）"] = "Fruits to Buy (multi-select)",
-	["第一海特殊任務"] = "First Sea Special Quests",
-	["自動解特殊任務（每個帳號一次，給大量經驗）"] = "Auto Special Quests (once per account, big EXP)",
-	["看解了幾個"] = "Show Progress",
-	["??? 密室（種族 V3 的 Arowe）"] = "??? Secret Room (Arowe, Race V3)",
-	["第二海隱藏任務"] = "Second Sea hidden quests",
-	["全部照等級自動解"] = "Solve all by level",
-	["競技場 Bartilo（戰士頭盔）"] = "Colosseum Bartilo (Warrior Helmet)",
-	["煉獄劍 Rengoku（隱藏鑰匙）"] = "Rengoku sword (Hidden Key)",
-	["死亡腳的圖書館鑰匙"] = "Death Step Library Key",
-	["鯊魚空手道的水鑰匙"] = "Sharkman Karate Water Key",
-	["看進度"] = "Show progress",
-	["瞬步（剃）"] = "Flash Step",
-	["武士刀"] = "Katana",
-	["短彎刀"] = "Cutlass",
-	["雙武士刀"] = "Dual Katana",
-	["鐵錘"] = "Iron Mace",
-	["三刀流"] = "Triple Katana",
-	["鐵管"] = "Pipe",
-	["雙頭刀"] = "Dual-Headed Blade",
-	["薙刀"] = "Bisento",
-	["彈弓"] = "Slingshot",
-	["火槍"] = "Musket",
-	["燧發槍"] = "Flintlock",
-	["精製彈弓"] = "Refined Slingshot",
-	["雙燧發槍"] = "Dual Flintlock",
-	["大砲"] = "Cannon",
-	["黑披風"] = "Black Cape",
-	["勾玉戒指"] = "Tomoe Ring",
-	["劍士帽"] = "Swordsman Hat",
-	["小艇"] = "Dinghy",
-	["單桅船"] = "Sloop",
-	["雙桅船"] = "Brigade",
-	["大雙桅船"] = "Grand Brigade",
-	["龍息"] = "Dragon Breath",
-	["傳說劍"] = "Legendary Sword",
-	["真三刀流"] = "True Triple Katana",
-	["雷神棍二型"] = "Pole (2nd Form)",
-	["超級彈弓"] = "Strongest God's Slingshot",
-	["霸氣顏色"] = "Aura Color",
-	["怪異左輪"] = "Bizarre Revolver",
-	["食屍鬼面具"] = "Ghoul Mask",
-	["午夜之刃"] = "Midnight Blade",
-	["食屍鬼種族"] = "Ghoul Race",
-	["生化人種族"] = "Cyborg Race",
-	["隨機換種族"] = "Reroll Race",
-	["重置能力點"] = "Refund Stats",
-	["Cyborg 的船"] = "Cyborg's Ship",
-	["船團人數 +1"] = "Crew Capacity +1",
-	["拳法"] = "Fighting style",
-	["能力"] = "Ability",
-	["配件"] = "Accessory",
-	["其他"] = "Other",
-	["想買哪一類"] = "Type",
-	["選一個"] = "Item",
-	["商品說明"] = "About",
-	["讀取中…"] = "Loading…",
-	["買這個／換成這個"] = "Buy / switch to this",
-	["先幫我解任務（不花錢）"] = "Do the quest first (free)",
-	["在空中還能再跳，可以連跳好幾下。"] = "Jump again in the air, several times.",
-	["身體變黑變硬，打人比較痛，也打得到會元素化的敵人。"] = "Hardens your body: more damage, and hits Elemental users.",
-	["一瞬間往前衝一段，用來追人或逃跑。"] = "A quick dash to chase or escape.",
-	["自動閃掉幾次攻擊，也看得到附近的人在哪。"] = "Dodges a few attacks and shows nearby players.",
-	["等級不夠的話 NPC 不會教"] = "The NPC won't teach you at a low level",
-	["用腳踢的近戰，第一個便宜又好用的拳法。"] = "Kicking style. Cheap and good to start with.",
-	["帶電的近戰，速度快。"] = "Fast electric style.",
-	["要先在第一海解「閃電」任務"] = "Do the lightning quest in the First Sea first",
-	["用水攻擊的近戰，第一海最貴的拳法。"] = "Water style, the most expensive one in the First Sea.",
-	["要先在第一海解「折射光」謎題"] = "Solve the light puzzle in the First Sea first",
-	["噴火的近戰，也是學「超人」要用到的其中一種。"] = "Fire style, also needed to learn Superhuman.",
-	["第二海很強的近戰。"] = "A strong Second Sea style.",
-	["黑腳、電擊、魚人空手道、龍息都要先練到熟練度 300"] = "300 mastery on Black Leg, Electro, Fishman Karate and Dragon Breath",
-	["黑腳的加強版。"] = "Upgraded Black Leg.",
-	["黑腳熟練度 400，還要用圖書館鑰匙開門"] = "400 Black Leg mastery and open the door with the Library Key",
-	["魚人空手道的加強版。"] = "Upgraded Fishman Karate.",
-	["魚人空手道熟練度 400，還要把水鑰匙給老師"] = "400 Fishman Karate mastery and give the Water Key to the teacher",
-	["電擊的加強版。"] = "Upgraded Electro.",
-	["電擊熟練度 400，還要解老師的任務"] = "400 Electro mastery and the teacher's quest",
-	["龍息的加強版。"] = "Upgraded Dragon Breath.",
-	["龍息熟練度 400，還要一個火焰精華"] = "400 Dragon Breath mastery and a Fire Essence",
-	["最強的拳法之一。"] = "One of the strongest styles.",
-	["前面幾種加強版拳法都練到 400，還要一些材料"] = "400 mastery on all upgraded styles, plus materials",
-	["會吸血的近戰。"] = "A style that steals health.",
-	["要利維坦心臟和其他材料"] = "Needs a Leviathan Heart and other materials",
-	["最便宜的入門劍。"] = "The cheapest starter sword.",
-	["入門劍，和武士刀差不多。"] = "Starter sword, similar to the Katana.",
-	["兩把刀，比入門劍強一點。"] = "Two blades, a bit better than the starters.",
-	["普攻一下能打到 3 隻，清怪很好用。"] = "Each swing hits up to 3 enemies. Good for farming.",
-	["三把刀，第一海前期的劍。"] = "Three blades, early First Sea.",
-	["鐵水管，第一海中期的劍。"] = "A pipe, mid First Sea.",
-	["兩頭都有刀刃的長柄武器。"] = "A pole with a blade on both ends.",
-	["大型長柄刀，普攻一下能打到 4 隻。"] = "A big polearm. Each swing hits up to 4 enemies.",
-	["三把傳說劍的其中一把，賣哪一把看運氣。三把都收齊練滿，就能換「真三刀流」。"] = "One of the three legendary swords, picked at random. Master all three to get True Triple Katana.",
-	["商人不一定在，要等他出現"] = "The dealer is not always here",
-	["用三把傳說劍換來的強力劍。"] = "A powerful sword made from the three legendary swords.",
-	["三把傳說劍都要先練滿"] = "Master all three legendary swords first",
-	["雷神棍的加強版。"] = "Upgraded Pole.",
-	["雷神棍一型和雷電果實的技能要全部解開"] = "Unlock every Pole (1st Form) and Rumble skill",
-	["詛咒船商人賣的劍。"] = "A sword sold on the Cursed Ship.",
-	["最便宜的遠距離武器。"] = "The cheapest ranged weapon.",
-	["入門長槍。"] = "Starter rifle.",
-	["入門手槍。"] = "Starter pistol.",
-	["彈弓的加強版。"] = "Upgraded Slingshot.",
-	["一次拿兩把手槍。"] = "Two pistols at once.",
-	["一發範圍大的重武器。"] = "A heavy weapon with a big blast.",
-	["第二海的彈弓，比第一海的都強。"] = "A Second Sea slingshot, better than the First Sea ones.",
-	["詛咒船商人賣的左輪手槍。"] = "A revolver sold on the Cursed Ship.",
-	["穿在身上，加一點能力。"] = "Wear it for a small stat boost.",
-	["戴在身上，加一點能力。"] = "Wear it for a small stat boost.",
-	["戴在臉上，加一點能力。"] = "Wear it for a small stat boost.",
-	["戴在頭上，用劍的人適合。"] = "A hat for sword users.",
-	["要先去沙漠金字塔救 Hasan"] = "Rescue Hasan in the desert pyramid first",
-	["把你的種族換成食屍鬼，晚上會變強。現在的種族會被換掉。"] = "Turns you into a Ghoul, stronger at night. Replaces your race.",
-	["要先帶地獄火炬去找他"] = "Bring him a Hellfire Torch first",
-	["把你的種族換成生化人，比較耐打。現在的種族會被換掉。"] = "Turns you into a Cyborg, which is tougher. Replaces your race.",
-	["條件沒到 NPC 不會賣"] = "The NPC won't sell until you qualify",
-	["隨機換一個種族，換到哪個看運氣。現在的種族會被換掉。"] = "Gives you a random race. Replaces your race.",
-	["把點過的能力點全部拿回來，可以重新點。"] = "Gives back all stat points so you can spend them again.",
-	["只改武裝色的顏色，不會變強。每次賣的顏色不一樣，價錢問不到。"] = "Only changes your aura color. Stock changes; price unknown.",
-	["商人不一定有在賣"] = "Not always in stock",
-	["讓你的船團可以多收一個人。"] = "One more member slot in your crew.",
-	["你要是船團的團長"] = "You must be the crew captain",
-	["免費的小船，過海用。"] = "A free small boat.",
-	["比小艇大一點的船。"] = "A bit bigger than the Dinghy.",
-	["中型船，比較耐打。"] = "Medium boat, tougher.",
-	["大型船，最耐打、能坐比較多人。"] = "Large boat, toughest, more seats.",
-	["解鎖一種特別的船，解鎖後再去船商那裡買來開。"] = "Unlocks a special boat; then buy it from a boat dealer.",
-	["特別的船。"] = "A special boat.",
-	["要先解鎖才買得到"] = "Must be unlocked first",
-	["免費"] = "Free",
-	["查詢中…"] = "Checking…",
-	["✔ 你已經有了"] = "✔ You already own it",
-	["✔ 可以買"] = "✔ You can buy it",
-	["✔ 錢夠，可以買"] = "✔ You can afford it",
-	["✔ 你學過了，換回來不用錢"] = "✔ Already learned, switching is free",
-	["✔ 你現在就是用這個"] = "✔ You are using this now",
-	["✘ 還不能買：要先解任務"] = "✘ Not yet: do the quest first",
-	["✘ 還不能買：條件還沒到"] = "✘ Not yet: requirements not met",
-	["問不到，買之前先看遊戲裡的 NPC"] = "Unknown, check the NPC in game first",
-	["開始"] = "Start",
-	["地圖"] = "Map",
-	["打王與材料"] = "Bosses & materials",
-	["你現在到哪了"] = "Where you are",
-	["新手照這個開就好"] = "New here? Turn these on",
-	["先開「自動練等」，角色會自己接任務、打怪、升級。"] = "Turn on Auto level first. It takes quests, fights and levels up by itself.",
-	["等級夠了自動去下一海"] = "Go to the next sea when level is enough",
-	["升級的點數要點哪裡"] = "Where to put stat points",
-	["用拳法就點近戰，用劍就點劍，用果實就點果實。怕死再加防禦。"] = "Fists: Melee. Sword: Sword. Fruit: Fruit. Add Defense if you die a lot.",
-	["順便開，沒有壞處"] = "Safe to leave on",
-	["撿到或抽到的果實收進倉庫，死掉、離開都不會不見。"] = "Fruits go to storage, so you keep them if you die or leave.",
-	["自己選要打什麼"] = "Pick what to fight",
-	["只想練等的話，用「開始」分頁的自動練等就好，這裡不用開。"] = "To just level up, use Auto level on the Start page instead.",
-	["近戰就是拳法。身上要有那一種才打得出來。"] = "Melee means fighting style. You must own the type you pick.",
-	["武裝色要先在商店買，開了比較痛，也打得到元素果實的敵人。"] = "Buy Aura in the shop first. It hits harder and hits elemental users.",
-	["怕死保護"] = "Stay alive",
-	["血太少就先飛到天上，回到八成血再下來打。"] = "Flies up when health is low and returns at 80%.",
-	["一次打很多隻"] = "Hit many at once",
-	["聚怪就是把旁邊的怪拉到一起，練等快很多。"] = "Pulls nearby enemies together, much faster leveling.",
-	["平常用普攻就夠了。技能會花能量，練到熟練度才會解鎖。"] = "Normal attacks are enough. Skills cost energy and unlock with mastery.",
-	["武器用越多熟練度越高，會解鎖新技能。用哪個打死怪，就加哪個。"] = "Mastery unlocks skills. The weapon that gets the kill gains it.",
-	["進階（看不懂就別動）"] = "Advanced (leave as is if unsure)",
-	["飛去某個島"] = "Fly to an island",
-	["選好島，再打開「飛去選的島」。到了會自己關掉。"] = "Pick an island, then turn on the fly switch. It turns off on arrival.",
-	["換海"] = "Change sea",
-	["去過的海才能直接去。第一次要先到 700 等或 1500 等解任務。"] = "Only works for seas you unlocked. The first time needs level 700 or 1500 and a quest.",
-	["吃了果實會有特殊能力，一次只能有一顆，再吃新的會蓋掉舊的。"] = "A fruit gives powers. You can only have one; a new one replaces it.",
-	["抽果要花錢，抽到哪顆看運氣。"] = "Rolling costs money and the fruit is random.",
-	["買東西"] = "Shop",
-	["買東西（第一海）"] = "Buy things (sea 1)",
-	["買東西（第二海）"] = "Buy things (sea 2)",
-	["買東西（第三海）"] = "Buy things (sea 3)",
-	["先選哪一類，再選東西，看下面說明，最後按「買這個」。"] = "Pick a category, pick an item, read below, then press Buy.",
-	["人太多搶不到怪，或王不在，就換一個伺服器。"] = "Too crowded or no boss? Change server.",
-	["所有傷害 +5%，血量 +100。便宜，早點買。"] = "All damage +5%, health +100. Cheap, buy it early.",
-	["果實傷害 +10%，用果實打的人適合。"] = "Fruit damage +10%. Good for fruit users.",
-	["劍的傷害 +10%，用劍打的人適合。"] = "Sword damage +10%. Good for sword users.",
-	["用拳法打怪會回一點血，跑也比較快。"] = "Heals a little when you punch enemies, and you run faster.",
-	["聖誕糖果"] = "Christmas candy",
-	["雙倍經驗"] = "Double XP",
-	["15 分鐘內打怪經驗變兩倍。"] = "Double XP for 15 minutes.",
-	["重置點數"] = "Reset stats",
-	["糖果換種族"] = "Race reroll (candy)",
-	["隨機換一個種族，不用花碎片。現在的種族會被換掉。"] = "Random race without fragments. Replaces your race.",
-	["200 碎片"] = "200 fragments",
-	["500 碎片"] = "500 fragments",
-	["直接拿到 200 碎片。"] = "Gives 200 fragments.",
-	["直接拿到 500 碎片，比買 200 的划算。"] = "Gives 500 fragments, better value than 200.",
-	["精靈帽"] = "Elf Hat",
-	["聖誕帽"] = "Santa Hat",
-	["近戰傷害 +10%，跑得比較快。"] = "Melee damage +10%, faster running.",
-	["劍和果實傷害 +12.5%，血量 +400，跑得比較快。"] = "Sword and fruit damage +12.5%, health +400, faster running.",
-	["聖誕限定的船。"] = "A Christmas-only boat.",
-	["聖誕活動的東西。"] = "A Christmas event item.",
-	["自動換種族"] = "Auto race change",
-	["碎片夠了就自動換，換到你要的就停。現在的種族會被換掉。"] = "Rerolls when you have enough fragments and stops at the one you want. Replaces your race.",
-	["想要哪個種族"] = "Race you want",
-	["人類"] = "Human",
-	["兔子（跑得快）"] = "Rabbit (fast)",
-	["魚人（泡水不扣血）"] = "Shark (safe in water)",
-	["天使（跳得高）"] = "Angel (jumps high)",
-	["食屍鬼（要 100 靈質＋地獄火炬）"] = "Ghoul (100 ectoplasm + Hellfire Torch)",
-	["生化人（要 2,500 碎片）"] = "Cyborg (2,500 fragments)",
-	["最多換幾次（一次 3,000 碎片）"] = "Max rerolls (3,000 fragments each)",
-	["自動換種族（花碎片）"] = "Auto race change (uses fragments)",
-	["前四種是隨機抽的，可能要換好幾次。碎片打副本會給。"] = "The first four are random, it may take a few tries. Raids give fragments.",
-	["「開始」分頁的「等級夠了自動去下一海」會做一樣的事，開那個就好。"] = "The next-sea switch on the Start page does the same thing.",
-	["可以把身上的果實交給 Trevor"] = "Allow giving my held fruit to Trevor",
-	["去第三海一定要交一顆 100 萬以上的果實，交了就拿不回來。"] = "Sea 3 needs a fruit worth 1M+. You do not get it back.",
-	["種族升級"] = "Race upgrade",
-	["缺錢的時候開這個，會飛去撿島上的寶箱。"] = "Short on money? This flies to chests.",
-	["選名字，按「飛去這個 NPC」就會帶你過去。"] = "Pick a name and press Fly to this NPC.",
-	["每座島各有一個，解了給很多經驗。只有在第一海能解。"] = "One per island, lots of XP. Sea 1 only.",
-	["解了會給好東西。等級還沒到的會自己等，直接開第一個就好。"] = "Gives good items. Just turn on the first one; it waits for your level.",
-	["先自己走進地下城，再打開這個。"] = "Walk into the dungeon first, then turn this on.",
-	["開船出去會遇到的敵人，要先有船。"] = "Enemies you meet while sailing. You need a boat.",
-	["有些島不是一直都在，要開船出去才會遇到。"] = "Some islands only appear while sailing.",
-	["王血很多，但會掉好武器和配件。等級差太多先別打。"] = "Bosses are tough but drop good items. Skip those far above your level.",
-	["要用特別的道具叫出來的王，新手先不用管。"] = "Bosses summoned with special items. Skip when new.",
-	["材料主要是拿去找鐵匠升級武器，升級後打人更痛。"] = "Materials are mostly for the Blacksmith: upgraded weapons hit harder.",
-	["幾乎每把武器升級都要，用得最多。"] = "Most weapon upgrades need these.",
-	["不用特別刷，練等時就會一直掉。"] = "No, they drop while you level.",
-	["升級第一海的劍和槍，閻魔也要。"] = "Upgrades sea 1 swords and guns, and Yama.",
-	["夠升級你在用的那把就好。"] = "Only enough for the weapon you use.",
-	["升級很多劍和槍，以後學「神人」拳法也要。"] = "Upgrades many weapons; also needed for Godhuman.",
-	["可以存 20 個，之後用得到。"] = "Save 20 for later.",
-	["升級一些劍和槍，以後學「神人」拳法也要。"] = "Upgrades some weapons; also needed for Godhuman.",
-	["只有 4 把劍升級要用。"] = "Only 4 swords need it.",
-	["沒有要升級那幾把就不用刷。"] = "Not unless you upgrade those.",
-	["升級三把傳說劍，以後學「神人」拳法也要。"] = "Upgrades the three legendary swords; also needed for Godhuman.",
-	["可以存 10 個，之後用得到。"] = "Save 10 for later.",
-	["跟詛咒船商人換左輪、面具、午夜之刃和食屍鬼種族。"] = "Trade on the Cursed Ship for the revolver, mask, Midnight Blade and Ghoul race.",
-	["想要那幾樣才值得刷。"] = "Only if you want those.",
-	["升級煉獄劍和幾把槍。"] = "Upgrades Rengoku and some guns.",
-	["拿到煉獄劍再刷。"] = "Wait until you have Rengoku.",
-	["升級閻魔、Tushita、雙刀這些頂級劍。"] = "Upgrades top swords like Yama, Tushita and CDK.",
-	["有那些劍才值得刷。"] = "Only if you own those swords.",
-	["升級黑刀這類頂級武器，以後學「神人」拳法也要。"] = "Upgrades top weapons like Dark Blade; also needed for Godhuman.",
-	["幾乎用不到，沒有武器升級要它。"] = "Almost useless, no weapon upgrade needs it.",
-	["不值得刷。"] = "Not worth it.",
-	["做甜聖杯（叫出麵團王），也能升級兩把劍。"] = "Makes the Sweet Chalice (summons Dough King); also upgrades two swords.",
-	["想打麵團王才值得刷。"] = "Only if you want Dough King.",
-	["只有 2 把頂級劍升級要用。"] = "Only 2 top swords need it.",
-	["鐵匠：升級武器"] = "Blacksmith: weapon upgrade",
-	["飛去找鐵匠"] = "Fly to the Blacksmith",
-	["你身上沒有劍或槍。拳法和果實不能在這裡升級。"] = "No sword or gun on you. Fists and fruits cannot be upgraded here.",
-	["這把不能再升級了。"] = "This one cannot be upgraded further.",
-	["✔ 材料夠了，去找鐵匠"] = "✔ Enough materials, go to the Blacksmith",
-	["✘ 材料還不夠"] = "✘ Not enough materials yet",
-	["骨頭（第三海）"] = "Bones (sea 3)",
-	["骨頭可以拿去抽獎，會抽到經驗、錢或稀有道具。"] = "Bones are for a lucky draw: XP, money or rare items.",
-	["這是最後一個海了，繼續練等、打王就好"] = "This is the last sea. Keep leveling and fighting bosses.",
-	["可以去第三海了，打開下面的「等級夠了自動去下一海」"] = "Ready for sea 3, turn on the next-sea switch below",
-	["可以去第二海了，打開下面的「等級夠了自動去下一海」"] = "Ready for sea 2, turn on the next-sea switch below",
-	["第一海"] = "Sea 1",
-	["第二海"] = "Sea 2",
-	["第三海"] = "Sea 3",
-	["第一海、第二海"] = "Sea 1, sea 2",
-	["第一海、第三海"] = "Sea 1, sea 3",
-	["第一海、第二海、第三海"] = "All seas",
-	["第二海、第三海"] = "Sea 2, sea 3",
-	["靜默進階（看不懂就別動）"] = "Silent aim advanced (leave as is if unsure)",
-	["畫面不會動，子彈會自己打向範圍圈裡的人。方法全部自動開好，不用選。"] = "Your camera stays still and shots go to whoever is in the circle. All methods are on automatically.",
-	["相容模式（遊戲怪怪的才開）"] = "Compatibility mode (only if the game acts odd)",
-	["技能方向歪掉、東西亂飛才開。只影響現在這個遊戲，開了可能比較打不中。"] = "Use if skills or objects go the wrong way. This game only; it may hit less.",
-	["打不中時可以試。點地板、蓋東西的位置可能會歪掉。"] = "Try this if shots miss. Clicking the ground or building may be off.",
-	["會改子彈從哪裡射出，比較容易被抓到。"] = "Changes where shots start, easier to detect.",
-	["打開就好，會自己找代碼來換，拿到雙倍經驗。自己有代碼再打在下面。"] = "Just turn it on: it finds codes and redeems them for double XP. Type your own code below.",
-	["700 等就會去第二海，要解的任務會自己解。"] = "Goes to the Second Sea at level 700 and does the needed quest.",
-	["1500 等就會去第三海，要解的任務會自己解。"] = "Goes to the Third Sea at level 1500 and does the needed quests.",
-	["過一段時間才會出現的敵人，沒出現就等一下。"] = "Enemies that only appear now and then. If they are not here, wait.",
-	["要出海才用得到，新手可以先不看。"] = "Only for going out to sea. Beginners can skip this.",
-	["買不到、要解任務才有的好劍。"] = "Good swords you can only get from quests.",
-	["商人不是一直都在，開著等他來就會自己買。"] = "The dealers come and go. Leave this on and it buys when they show up.",
-	["把你現在的種族變強。V2 要 50 萬、V3 要 200 萬。"] = "Makes your race stronger. V2 costs 500K, V3 costs 2M.",
-	["這兩個是種族 V4 用的，種族要先升到 V3。"] = "These two are for race V4. Your race must be V3 first.",
-	["打完會拿到碎片，碎片可以學拳法、換種族、覺醒果實。"] = "Raids give fragments, used for fighting styles, races and awakening fruits.",
-	["自動打副本（晶片一個 10 萬貝里）"] = "Auto raid (each chip costs 100K Beli)",
-	["開這個就好：自己買晶片、按開始、打完五座島。晶片 2 小時才能買一個，等的時候會先去練等。"] = "Just turn this on: it buys the chip, starts the raid and clears all five islands. One chip every 2 hours; it levels up while waiting.",
-	["打哪一種"] = "Which raid",
-	["用什麼換晶片"] = "Pay for the chip with",
-	["火焰（新手選這個）"] = "Flame (best for beginners)",
-	["鳳凰（進階，要 1,000 碎片）"] = "Phoenix (advanced, 1,000 fragments)",
-	["麵團（進階，要 1,000 碎片）"] = "Dough (advanced, 1,000 fragments)",
-	["錢（進階用碎片）"] = "Money (fragments for advanced)",
-	["身上的果實（會不見）"] = "A fruit you carry (it is used up)",
-	["打完自動覺醒果實技能（花碎片）"] = "Awaken fruit skills after a raid (costs fragments)",
-	["想覺醒哪顆果實，就要吃著那顆去打同一種副本。"] = "To awaken a fruit, eat it and do the raid of the same kind.",
-	["買到副本晶片了"] = "Got a raid chip",
-	["副本結束了，這次沒拿到碎片（時間到或中途死掉）"] = "Raid over, no fragments this time (time ran out or you died)",
-	["這個執行器不能按遊戲裡的按鈕，副本要自己按開始"] = "This executor cannot press in-game buttons, start the raid yourself",
-	["副本裡血少先飛高回血"] = "In raids, fly up to heal when low",
-	["死掉副本就結束，晶片也白費，建議開著。防禦點太少的話，後面幾座島很痛。"] = "Dying ends the raid and wastes the chip, so keep this on. With little defense the later islands hurt a lot.",
-	["錢夠了就自動買這個（只買一個）"] = "Auto-buy this when I can afford it (one only)",
-	["自動買：還沒開"] = "Auto-buy: off",
-	["先選好東西再打開，錢、碎片或糖果夠了就幫你買，買到會自己關掉。想換別的：先關掉，選好再打開。"] = "Pick an item first, then turn this on. It buys once you have enough money, fragments or candy, then turns itself off. To change item: turn off, pick, turn on.",
-	["Law 是一隻 1,250 等的王，血很多。有機會掉一把叫 Koko 的劍。要先花 1,000 碎片買晶片才會出來，新手不用急著打。"] = "Law is a level 1,250 boss with a lot of health. It can drop a sword called Koko. You need a 1,000-fragment chip to summon it, so beginners can wait.",
-	["自動打禮物盒（拿聖誕糖果）"] = "Auto-open gift boxes (Christmas candy)",
-	["去多遠找"] = "How far to look",
-	["附近就好（邊練等邊拿）"] = "Nearby (while leveling)",
-	["整個地圖（專心刷糖果）"] = "Whole map (candy farming)",
-	["糖果：還沒開"] = "Candy: off",
-	["會自己飛去打開地圖上的禮物盒，跳出小偷就打掉（給更多糖果）。不用花錢，糖果可以在右邊換東西。"] = "Flies to gift boxes around the map, opens them and beats the thieves that jump out (more candy). Free. Trade the candy on the right.",
-	["打怪"] = "Fighting",
-	["賺東西"] = "Earn",
-	["進階"] = "Advanced",
-	["新手開這個就好"] = "Beginners: just turn this on",
-	["自動練等"] = "Auto level",
-	["自己接任務、打怪、升級。"] = "Takes quests, fights and levels up for you.",
-	["自動去下一個海"] = "Go to the next sea automatically",
-	["700 等會自己去第二海。"] = "Goes to the Second Sea at level 700.",
-	["1500 等會自己去第三海。"] = "Goes to the Third Sea at level 1500.",
-	["升級的點數"] = "Stat points",
-	["自動加點"] = "Auto spend points",
-	["加在哪裡（可多選）"] = "Where to spend (pick several)",
-	["用什麼打就加什麼。常常死就多選防禦。"] = "Pick what you fight with. Add Defense if you die a lot.",
-	["建議都打開"] = "Best left on",
-	["站著不動也不會被踢"] = "Never kicked for being idle",
-	["看到果實就去撿"] = "Pick up fruits on the ground",
-	["果實自動收進倉庫"] = "Store fruits automatically",
-	["自動開武裝色（打人更痛）"] = "Auto Buso Haki (more damage)",
-	["自動開見聞色（會閃攻擊）"] = "Auto Ken Haki (dodge)",
-	["練快一點"] = "Level faster",
-	["把怪拉在一起打"] = "Pull enemies together",
-	["怕死就開"] = "Stay alive",
-	["血少先飛高回血"] = "Fly up to heal when low",
-	["血剩幾 % 就躲"] = "Retreat below % health",
-	["只想打某種怪"] = "Fight one kind of enemy",
-	["練等不用開這區。"] = "Not needed for leveling.",
-	["只打選的怪"] = "Only the picked enemy",
-	["打附近所有的怪"] = "Everything nearby",
-	["站著不動，打身邊的怪"] = "Stand still and hit what is close",
-	["更新怪物清單"] = "Refresh enemy list",
-	["放技能"] = "Skills",
-	["平常不用開。"] = "Usually not needed.",
-	["打怪細項（新手不用動）"] = "Fight details (beginners can skip)",
-	["清單沒更新就按這裡"] = "Refresh lists",
-	["多久打一下（秒）"] = "Seconds between hits",
-	["打得到多遠"] = "Hit distance",
-	["站在怪上面多高"] = "Height above enemies",
-	["「打附近所有的怪」找多遠"] = "\"Everything nearby\" range",
-	["一次拉幾隻怪"] = "How many to pull",
-	["拉多遠的怪"] = "Pull distance",
-	["旁邊有別人也拉怪"] = "Pull even with other players near",
-	["一拳打整群（要用鐵錘這類武器）"] = "Hit the whole group (hammer-type weapons)",
-	["拉到 2 隻以上才放技能"] = "Use skills only with 2+ enemies",
-	["技能按住幾秒"] = "Skill hold seconds",
-	["練熟練度（解鎖新技能）"] = "Mastery (unlocks skills)",
-	["怪快死時換成你要練的武器，讓它打最後一下。"] = "Swaps to the weapon you train for the last hit.",
-	["自動換武器練熟練度"] = "Auto swap for mastery",
-	["怪剩幾 % 血就換"] = "Swap below % enemy health",
-	["把所有的劍都練到 600"] = "Train every sword to 600",
-	["更新島的清單"] = "Refresh island list",
-	["飛過去（到了會自己關）"] = "Fly there (turns itself off)",
-	["飛多快"] = "Fly speed",
-	["去別的海"] = "Other seas",
-	["去過的海才能直接去。"] = "Only seas you have already visited.",
-	["自動抽果（花錢，看運氣）"] = "Auto roll fruits (costs money, random)",
-	["自動買果（花錢，買了就吃掉）"] = "Auto buy fruit (costs money, eats it)",
-	["要買哪些（可多選）"] = "Which ones (pick several)",
-	["一次只能吃一顆，吃新的，舊的就不見。只會買更貴的。"] = "You can only have one; a new one replaces it. Only buys pricier ones.",
-	["不要跳出抽果動畫"] = "Hide the roll animation",
-	["看現在有賣什麼果"] = "See fruits on sale",
-	["1. 想買哪一類"] = "1. Category",
-	["2. 選一個"] = "2. Item",
-	["3. 買這個"] = "3. Buy this",
-	["錢夠了就自動買（買一個就停）"] = "Auto-buy when affordable (one, then stops)",
-	["幫我解它的任務（不花錢）"] = "Do its quest for me (free)",
-	["自動買：先選好東西再打開"] = "Auto-buy: pick an item first, then turn on",
-	["糖果：打禮物盒"] = "Candy: gift boxes",
-	["自動打禮物盒"] = "Auto-open gift boxes",
-	["不花錢。糖果去「商店」換東西。"] = "Free. Trade candy in the Shop tab.",
-	["附近（邊練等邊拿）"] = "Nearby (while leveling)",
-	["整個地圖"] = "Whole map",
-	["自動找代碼來換（拿雙倍經驗）"] = "Auto redeem codes (2x EXP)",
-	["自己輸入代碼"] = "Type a code",
-	["隨便換一個"] = "Any server",
-	["換到人少的"] = "A quieter server",
-	["跟朋友進同一個伺服器"] = "Join a friend's server",
-	["複製這裡的代號"] = "Copy this server's ID",
-	["貼上代號"] = "Paste ID",
-	["進去"] = "Join",
-	["更新王的清單"] = "Refresh boss list",
-	["看到王就打"] = "Fight any boss that is up",
-	["打王前先接任務（經驗更多）"] = "Take the boss quest first (more EXP)",
-	["王血很多，會掉好武器。等級比牠低很多先別打。"] = "Bosses are tough but drop good weapons. Skip ones far above your level.",
-	["工廠"] = "Factory",
-	["過一陣子才出現的"] = "Appear from time to time",
-	["打菁英"] = "Fight elites",
-	["守城堡（海賊突襲）"] = "Defend the castle (pirate raid)",
-	["打工廠核心（掉果實，開門才打得到）"] = "Factory core (drops fruit, only when open)",
-	["要道具才會出來的王"] = "Bosses that need an item",
-	["新手先不用管。"] = "Beginners can skip this.",
-	["黑鬍子"] = "Darkbeard",
-	["材料：升級武器用"] = "Materials: for upgrades",
-	["要哪種材料"] = "Which material",
-	["自動打材料"] = "Auto farm material",
-	["升級武器"] = "Upgrade weapon",
-	["骨頭：抽獎用"] = "Bones: for rolls",
-	["自動打骨頭"] = "Auto farm bones",
-	["自動拿骨頭去抽獎"] = "Auto spend bones on rolls",
-	["碎片：打副本"] = "Fragments: raids",
-	["自動打副本（一次花 10 萬）"] = "Auto raid (100k each)",
-	["開這個就好。1100 等才能打，2 小時一次。"] = "Just turn this on. Needs level 1100, once every 2 hours.",
-	["用什麼付"] = "Pay with",
-	["血少先飛高（死了就白花錢）"] = "Fly up when low (dying wastes the money)",
-	["打完順便升級果實技能（花碎片）"] = "Awaken fruit skills after (fragments)",
-	["Law（掉 Koko 劍）"] = "Law (drops Koko)",
-	["1,250 等的王。要花 1,000 碎片才叫得出來。"] = "Level 1,250 boss. Costs 1,000 fragments to summon.",
-	["自動花碎片叫牠出來"] = "Auto pay fragments to summon",
-	["自動打地下城（要先自己走進去）"] = "Auto dungeon (walk in first)",
-	["新手先不用管這頁。"] = "Beginners can skip this tab.",
-	["自動開船出海"] = "Auto sail out",
-	["打海上的敵人"] = "Sea enemies",
-	["遇到就自動打"] = "Fight them automatically",
-	["站在敵人上面多高"] = "Height above target",
-	["莓果和釣魚"] = "Berries and fishing",
-	["自動解去第二海的任務（700 等）"] = "Do the Second Sea quest (level 700)",
-	["自動解去第三海的任務（1500 等）"] = "Do the Third Sea quest (level 1500)",
-	["可以交出我的果實"] = "Allow handing over my fruit",
-	["一定要交一顆 100 萬以上的果實，拿不回來。"] = "You must give a fruit worth 1M+. You cannot get it back.",
-	["好劍和霸氣"] = "Good swords and Haki",
-	["拿 Saber 劍"] = "Get Saber",
-	["傳說劍商人來了就買（花錢）"] = "Buy legendary swords when the dealer is in (money)",
-	["種族要先升到 V3 才用得到。"] = "Needs race V3 first.",
-	["升到 V2（花 50 萬）"] = "Upgrade to V2 (500k)",
-	["升到 V3（花 200 萬）"] = "Upgrade to V3 (2M)",
-	["錢：撿寶箱"] = "Money: chests",
-	["自動撿寶箱"] = "Auto collect chests",
-	["撿完就換伺服器繼續撿"] = "Change server when all are collected",
-	["伺服器現在有什麼"] = "What is up in this server",
-	["飛去找人"] = "Fly to an NPC",
-	["找誰"] = "Who",
-	["飛去找他"] = "Fly there",
-	["更新人的清單"] = "Refresh NPC list",
-	["經驗很多的任務"] = "High EXP quests",
-	["自動解（只有第一海有，每個一次）"] = "Auto solve (First Sea only, once each)",
-	["給好東西的任務"] = "Quests with good rewards",
-	["全部自動解（開這個就好）"] = "Solve all (just turn this on)",
-	["換種族"] = "Change race",
-	["最多換幾次"] = "Most tries",
-	["一次 3,000 碎片，隨機換，換到你要的就停。"] = "3,000 fragments per try, random. Stops when you get the one you want.",
-	["市民：打森林海賊（火槍手帽）"] = "Citizen: Forest Pirates (Musketeer Hat)",
-	["電爪的考驗（30 秒跑到大宅）"] = "Electric Claw run (30 seconds)",
-	["骷髏吉他的謎題"] = "Skull Guitar puzzle",
-	["雙刀 CDK（要閻魔和 Tushita）"] = "Cursed Dual Katana (needs Yama + Tushita)",
-	["種族 V4 的前置任務"] = "Race V4 first steps",
-	["龍爪的火焰精華（用骨頭抽）"] = "Dragon Talon Fire Essence (uses Bones)",
-	["見聞色 V2（花 500 萬）"] = "Instinct V2 (costs 5M)",
-	["不會花錢。有王就去打，沒事做就讓你練等。"] = "Costs nothing. Goes back to leveling when idle.",
-	["骷髏吉他：夠了就做（花 5,000 碎片）"] = "Skull Guitar: craft when ready (5,000 fragments)",
-	["練見聞色（站著讓弱怪打）"] = "Train Instinct (let weak mobs hit you)",
-	["等級夠了，自動去下一個海"] = "Go to the next sea when strong enough",
-	["自動幫你點能力"] = "Spend stat points for you",
 	["點在哪（可以選好幾個）"] = "Where to spend them (pick any)",
-	["掛著不動也不會被踢出遊戲"] = "Don't get kicked while idle",
-	["地上有果實就去撿"] = "Pick up fruits on the ground",
-	["撿到的果實自動放倉庫"] = "Put fruits in storage",
-	["用哪種武器打"] = "Weapon to fight with",
-	["打快一點"] = "Attack faster",
-	["自動開武裝色（打得更痛）"] = "Auto Buso Haki (hits harder)",
-	["自動開見聞色（會自己閃）"] = "Auto Ken Haki (dodges for you)",
-	["自動用種族的能力"] = "Auto use race ability",
-	["自動用種族覺醒（V4 才有）"] = "Auto use race awakening (V4 only)",
-	["把怪拉成一堆，一次打好幾隻"] = "Pull enemies together",
-	["血少就飛高，等回血再打"] = "Fly up to heal when low",
-	["血剩多少 % 就飛走"] = "Fly up below this health %",
-	["一直打我選的怪"] = "Keep fighting the enemy I pick",
-	["附近看到什麼怪就打什麼"] = "Fight anything nearby",
-	["我自己走，只幫我打身邊的怪"] = "I walk, it hits what is close",
-	["打怪時也放技能"] = "Use skills while fighting",
-	["旁邊有其他玩家也照樣拉怪"] = "Pull enemies even near other players",
-	["一下打到整群（鐵錘這類武器才行）"] = "Hit the whole group (hammer-type weapons only)",
-	["幫我練武器熟練度"] = "Train weapon mastery for me",
-	["要練哪種武器"] = "Weapon type to train",
-	["怪的血剩多少 % 就換過去"] = "Swap below this enemy health %",
-	["把我有的劍全部練到 600"] = "Train every sword to 600",
-	["自動抽果實（花錢，抽到什麼看運氣）"] = "Auto roll fruits (costs money, random)",
-	["自動買果實（花錢，買了會直接吃掉）"] = "Auto buy fruits (costs money, eaten right away)",
-	["想買哪些果實（可以選好幾個）"] = "Fruits to buy (pick any)",
-	["抽到果實時不要跳出動畫"] = "Skip the fruit reveal animation",
-	["自動打禮物盒拿糖果"] = "Break gift boxes for candy",
-	["禮物盒找多遠"] = "How far to look",
-	["自動換兌換碼（拿雙倍經驗）"] = "Redeem codes for me (double EXP)",
-	["一直打我選的王"] = "Keep fighting the boss I pick",
-	["有王出來就去打"] = "Fight any boss that appears",
-	["打王前先接牠的任務（經驗更多）"] = "Take the boss quest first (more EXP)",
-	["王還沒出來就換一個伺服器找"] = "Change server if the boss isn't there",
-	["自動打菁英怪（給碎片）"] = "Fight elite pirates (gives fragments)",
-	["沒有菁英怪就換伺服器找"] = "Change server if there is no elite",
-	["海賊來打城堡時幫忙守"] = "Defend the castle from pirates",
-	["工廠開門就去打核心（會掉果實）"] = "Break the factory core when it opens (drops a fruit)",
-	["打黑鬍子（要黑暗之拳）"] = "Darkbeard (needs Fist of Darkness)",
-	["打靈魂收割者（要用骨頭抽到）"] = "Soul Reaper (summoned with bones)",
-	["打 rip_indra（要聖杯）"] = "rip_indra (needs God's Chalice)",
-	["打蛋糕王子和麵團王"] = "Cake Prince and Dough King",
-	["有聖杯就拿去做甜聖杯（叫麵團王用）"] = "Turn God's Chalice into Sweet Chalice (for Dough King)",
-	["打天空暴君"] = "Tyrant of the Skies",
-	["想要哪種材料"] = "Material you want",
-	["自動去打這種材料"] = "Farm this material",
-	["自動打怪收集骨頭"] = "Farm bones",
-	["骨頭夠了就自動抽獎"] = "Spend bones on the lucky draw",
-	["幫我打開第二海（要 700 等）"] = "Unlock the Second Sea (level 700)",
-	["幫我打開第三海（要 1500 等）"] = "Unlock the Third Sea (level 1500)",
-	["同意交出一顆果實"] = "Allow giving away one fruit",
-	["幫我拿 Saber 劍（要 200 等）"] = "Get the Saber sword (level 200)",
-	["幫我拿閻魔（先打 30 隻菁英怪）"] = "Get Yama (after 30 elites)",
-	["幫我拿 Tushita（先拿到聖火炬）"] = "Get Tushita (after the Holy Torch)",
-	["幫我拿彩虹霸氣（要打 5 隻王）"] = "Get Rainbow Haki (5 bosses)",
-	["傳說劍商人來了就買劍（花錢）"] = "Buy from the Legendary Sword Dealer (costs money)",
-	["霸氣顏色商人來了就買顏色（花碎片）"] = "Buy Haki colors when the dealer comes (fragments)",
-	["種族升到 V2（花 50 萬）"] = "Upgrade race to V2 (500K)",
-	["種族升到 V3（花 200 萬）"] = "Upgrade race to V3 (2M)",
-	["自動到處撿寶箱"] = "Collect chests",
-	["撿到聖杯或黑暗之拳就停下來"] = "Stop after God's Chalice or Fist of Darkness",
-	["撿光了就換伺服器繼續撿"] = "Change server when chests run out",
-	["自動打副本（每次花 10 萬）"] = "Auto raid (100K each time)",
-	["打哪種副本"] = "Raid type",
-	["用什麼付門票"] = "Pay the ticket with",
-	["血少先飛高回血（死了錢就白花）"] = "Fly up when low (dying wastes the money)",
-	["打完幫我升級果實技能（花碎片）"] = "Awaken fruit skills after the raid (fragments)",
-	["Law 出來就打"] = "Fight Law",
-	["幫我花 1,000 碎片叫牠出來"] = "Spend 1,000 fragments to summon it",
-	["幫我打地下城（你先自己走進去）"] = "Clear the dungeon (walk in first)",
-	["要開哪種船"] = "Boat to use",
-	["開到幾級危險的海（越高越難）"] = "Sea danger level (higher is harder)",
-	["幫我開船出海"] = "Sail for me",
-	["海上遇到敵人就打"] = "Fight what you meet at sea",
-	["用什麼打船和海獸"] = "Attack ships and sea beasts with",
-	["要找哪座島"] = "Island to find",
-	["一直開船找到它"] = "Sail until it is found",
-	["它出現了就飛過去"] = "Fly there once it appears",
-	["在狐狸島收集藍火"] = "Collect azure embers on Kitsune Island",
-	["藍火夠了就拿去神社換獎勵"] = "Trade embers at the shrine",
-	["在史前島打魔像、撿骨頭和蛋"] = "Prehistoric Island: golems, bones and eggs",
-	["自動到處採莓果"] = "Pick berries",
-	["魚上鉤幫我拉起來（拋竿要自己來）"] = "Reel in fish (cast it yourself)",
-	["想變成哪個種族"] = "Race you want",
-	["最多試幾次"] = "Most tries",
-	["幫我換到想要的種族（每次 3,000 碎片）"] = "Change race until I get it (3,000 fragments each)",
-	["競技場任務：拿戰士頭盔"] = "Colosseum quest: Warrior Helmet",
-	["拿煉獄劍 Rengoku（要打到隱藏鑰匙）"] = "Get Rengoku (needs the Hidden Key)",
-	["學死亡腳：拿圖書館鑰匙"] = "Death Step: get the Library Key",
-	["學鯊魚空手道：拿水鑰匙"] = "Sharkman Karate: get the Water Key",
-	["市民的任務：拿火槍手帽"] = "Citizen quest: Musketeer Hat",
-	["學電爪：30 秒跑到大宅"] = "Electric Claw: 30-second run",
-	["拿骷髏吉他：解謎題"] = "Skull Guitar: solve the puzzles",
-	["拿雙刀 CDK（要先有閻魔和 Tushita）"] = "Cursed Dual Katana (needs Yama and Tushita)",
-	["種族 V4：先做前面的任務"] = "Race V4: do the first quests",
-	["學龍爪：用骨頭抽火焰精華"] = "Dragon Talon: roll Fire Essence with bones",
-	["見聞色升到 V2（花 500 萬）"] = "Ken Haki V2 (5M)",
-	["材料夠了就做骷髏吉他（花 5,000 碎片）"] = "Craft Skull Guitar when ready (5,000 fragments)",
-	["練見聞色（站著給弱怪打，不會死）"] = "Train Ken Haki (let weak enemies hit you)",
-	["全部幫我解（開這個就好）"] = "Solve everything (just turn this on)",
-	["你的進度"] = "Your progress",
-	["升級送的點數"] = "Stat points",
-	["這三個都打開比較好"] = "Keep these three on",
-	["用劍打就選劍。常常死，多選一個防禦。"] = "Pick what you fight with. Add Defense if you die a lot.",
-	["想升級快一點"] = "Level up faster",
-	["怕死就開這個"] = "Stay alive",
-	["想自己挑怪打"] = "Choose what to fight",
-	["想升級的話，開「開始」的自動練等就好。"] = "To level up, just use Auto Level on the Start page.",
-	["打怪放技能"] = "Skills",
-	["不開也能打，想打快一點再開。"] = "Optional. Turn on to kill faster.",
-	["練熟練度（練高才有新技能）"] = "Mastery (unlocks new skills)",
-	["怪快死時換武器打最後一下，熟練度就算那把的。"] = "Finishing blows with a weapon train that weapon.",
-	["想去哪座島"] = "Go to an island",
-	["換到別的海"] = "Change sea",
-	["要先去過一次才能按。"] = "You must have been there once.",
-	["抽果實、買果實"] = "Fruits",
-	["身上只能有一種果實能力，吃新的舊的就不見。只會買比現在貴的。"] = "Eating a new fruit replaces the old one. Only buys pricier ones.",
-	["看現在有賣哪些果實"] = "See fruits on sale",
-	["不用花錢。拿到的糖果去「商店」換東西。"] = "Free. Spend the candy in the Shop.",
-	["換到別的伺服器"] = "Another server",
-	["跟朋友一起玩"] = "Play with a friend",
-	["1. 複製我這裡的代號"] = "1. Copy my server code",
-	["2. 朋友把代號貼在這"] = "2. Your friend pastes it here",
-	["3. 按這個進來"] = "3. Join",
-	["打怪的細部設定（新手不用動）"] = "Fighting details (beginners can skip)",
-	["換海後清單不對就按這裡"] = "Refresh the lists",
-	["工廠（會掉果實）"] = "Factory (drops a fruit)",
-	["隔一陣子才會出現"] = "Appears every now and then",
-	["要用道具叫出來的王"] = "Bosses you must summon",
-	["比較難，新手先不用管。"] = "Hard. Beginners can skip.",
-	["打王（會掉好武器）"] = "Bosses (drop good weapons)",
-	["選跟你等級差不多的王，差太多會一直死。"] = "Pick a boss near your level.",
-	["材料（升級武器要用）"] = "Materials (for upgrades)",
-	["骨頭（拿來抽獎）"] = "Bones (for the lucky draw)",
-	["拿好劍、學霸氣"] = "Good swords and Haki",
-	["去第三海一定要交一顆 100 萬以上的果實，拿不回來。"] = "The Third Sea needs a 1M+ fruit. You won't get it back.",
-	["種族先升到 V3，下面才有用。"] = "Your race must be V3 first.",
-	["飛去時間神殿"] = "Go to the Temple of Time",
-	["滿月時看月亮、開種族能力"] = "Look at the full moon and use the ability",
-	["撿寶箱賺錢"] = "Chests (money)",
-	["道場和龍獵人"] = "Dojo and Dragon Hunter",
-	["這個伺服器現在有什麼"] = "What's in this server",
-	["看一下"] = "Check",
-	["想找哪個人"] = "Find someone",
-	["打副本（拿碎片）"] = "Raids (fragments)",
-	["開上面這個就會自己買門票、打完。要 1100 等，2 小時一次。"] = "Buys the ticket and clears it. Level 1100, once every 2 hours.",
-	["要 1250 等。叫牠出來要花 1,000 碎片。"] = "Level 1250. Summoning costs 1,000 fragments.",
-	["地下城"] = "Dungeon",
-	["開船"] = "Boat",
-	["這頁比較難，新手先跳過。"] = "Hard page. Beginners can skip it.",
-	["打海上的怪和船"] = "Sea fights",
-	["找會出現又消失的島"] = "Find rare islands",
-	["到了特殊島之後"] = "On the special islands",
-	["解任務拿好東西"] = "Quests with great rewards",
-	["看我解到哪了"] = "See my progress",
-	["不會花你的錢。要等王的時候會先去練等。"] = "Never spends money. Levels up while waiting.",
-	["換到什麼看運氣，換到你要的就會停。"] = "It's random. Stops when you get it.",
-	["沙漠：打開八根石柱"] = "Archaeologist's Tablet",
-	["冰封村：打破冰山救老師"] = "Breaking the Ice",
-	["海賊村：砍斷纏住風車的繩子"] = "Windmill Maintenance",
-	["競技場：四座雕像"] = "Legendary Creator Statues",
-	["中央小鎮：藏寶圖"] = "X Marks The Spot",
-	["叢林：修滑索"] = "Zipline Repair",
-	["噴泉城：修水管"] = "Fountain Pipe Repair",
-	["岩漿村：間歇泉的史萊姆"] = "Evil Slimes",
-	["監獄：抓三個逃犯"] = "Escape from Alcatraz",
-	["競技場：皇帝的考驗"] = "King's Apprentice",
-	["沙漠：金字塔裡的 Hasan"] = "Rescue Hasan",
-	["海軍堡壘：把旗子升上去"] = "Fortress Flagpole",
-	["海底城：詛咒寶箱"] = "Beyond the Bubble",
-	["沙漠：採仙人掌"] = "Prickly Harvest",
-	["噴泉城：修電線"] = "Fountain Wire Repair",
-	["叢林：打香蕉樹"] = "Banana Tree",
-	["叢林：找回眼鏡"] = "The Thieving Monkey",
-	["冰封村：打碎詛咒石頭"] = "Frozen Defense",
-	["海賊村：煮一鍋料理"] = "Chef's Kiss",
-	["監獄：偷鯊魚披風"] = "Don Megalo",
-	["監獄：照順序拉桿子"] = "Lever Jailbreak",
-	["空島：雲裡的寶箱"] = "The Clown's Jewels",
-	["空島：打開金庫"] = "Unexpected Guest",
-	["海底城：找黑珍珠"] = "Pearl of the Deep",
-	["岩漿村：封住裂縫"] = "One Last Eruption",
-	["岩漿村：挖岩漿礦"] = "Magma Ore Extraction",
-	["競技場：打靶子"] = "Crowd Favorite",
-	["冰封村：堆雪人"] = "Snowman",
-	["上層空島：敲金鐘"] = "Echoes Through the Clouds",
-	["噴泉城：下水道的幫派"] = "Sewer Gangs",
-	["中央小鎮：開發者的電腦"] = "Early Access",
-	["中央小鎮：幫船長數船"] = "Lookout",
-	["海賊村：酒館打架"] = "Tavern Brawl",
-	["上層空島：神殿裡的寶石"] = "Temple Intel",
-	["上層空島：雷神的徒弟"] = "The Tyrant Awakens",
-	["海軍堡壘：警報響了"] = "Fortress Under Fire",
-	["海軍堡壘：守住堡壘"] = "Battle Plans",
-	["天空競技場：電拳老師的任務"] = "Electric Fighting Teacher",
-	["海底城：魚人空手道的任務"] = "Fishman Karate",
-	["全部解完：最後的大結局"] = "The Finale",
-	["隱藏任務：解一個升很多等"] = "Hidden quests: big level boosts",
-	["幫我把隱藏任務都解掉"] = "Solve the hidden quests for me",
-	["只有第一海有，每個只能解一次。滿等了也能繼續升。"] = "First Sea only, once each. Works even at max level.",
-	["40 個隱藏任務"] = "40 hidden quests",
-	["✔ 解完　✘ 還沒　⏳ 還沒開放，要等"] = "✔ done　✘ not yet　⏳ not open yet",
-	["全部解完了！"] = "All done!",
-	["還沒解過"] = "None yet",
+	["點射間隔 (毫秒)"] = "Tap Interval (ms)",
+	["龍 Dragon $1500萬"] = "Dragon $15,000,000",
+	["龍息"] = "Dragon Breath",
+	["龍息熟練度 400，還要一個火焰精華"] = "400 Dragon Breath mastery and a Fire Essence",
+	["龍息的加強版。"] = "Upgraded Dragon Breath.",
+	["龍爪"] = "Dragon Talon",
+	["龍爪的火焰精華（用骨頭抽）"] = "Dragon Talon Fire Essence (uses Bones)",
+	["龍鱗"] = "Dragon Scale",
+	["種族 V4：拿藍色齒輪、拉拉桿"] = "Race V4: get Blue Gear, pull the lever",
+	["V3 做到一半離開遊戲，要重頭來。"] = "Leaving mid-way restarts the V3 quest.",
+	["第二海你早就打開了，不會自動送你過去。想去的話按「地圖」分頁的「去第二海」"] = "You already unlocked the Second Sea, so you won't be sent there. To go, press 'Go to Second Sea' in the Map tab",
+	["第三海你早就打開了，不會自動送你過去。想去的話按「地圖」分頁的「去第三海」"] = "You already unlocked the Third Sea, so you won't be sent there. To go, press 'Go to Third Sea' in the Map tab",
+	["競技場 Colosseum"] = "Colosseum",
+	["沙漠 Desert"] = "Desert",
+	["噴泉城 Fountain City"] = "Fountain City",
+	["冰雪村 Frozen Village"] = "Frozen Village",
+	["叢林 Jungle"] = "Jungle",
+	["岩漿村 Magma Village"] = "Magma Village",
+	["海軍要塞 Marine Fortress"] = "Marine Fortress",
+	["海軍出生島 Marine Starter"] = "Marine Starter",
+	["海賊出生島 Pirate Starter"] = "Pirate Starter",
+	["中央城鎮 Middle Town"] = "Middle Town",
+	["北極 North Pole"] = "North Pole",
+	["天文台 Observatory"] = "Observatory",
+	["海盜村 Pirate Village"] = "Pirate Village",
+	["監獄 Prison"] = "Prison",
+	["海上 Sea"] = "Sea",
+	["下水道 Sewers"] = "Sewers",
+	["空島 Skylands"] = "Skylands",
+	["上層空島 Upper Skylands"] = "Upper Skylands",
+	["海底城 Underwater City"] = "Underwater City",
+	["火山洞 Volcano Cave"] = "Volcano Cave",
+	["漩渦 Whirlpool"] = "Whirlpool",
+	["尚盧克島 Jean-Luc Island"] = "Jean-Luc Island",
+	["玫瑰王國 Kingdom of Rose"] = "Kingdom of Rose",
+	["咖啡廳 Cafe"] = "Cafe",
+	["豪宅 Mansion"] = "Mansion",
+	["工廠 Factory"] = "Factory",
+	["綠色區域 Green Zone"] = "Green Zone",
+	["墓園島 Graveyard"] = "Graveyard",
+	["墓園島 Graveyard Island"] = "Graveyard Island",
+	["雪山 Snow Mountain"] = "Snow Mountain",
+	["冰火島 Hot and Cold"] = "Hot and Cold",
+	["詛咒船 Cursed Ship"] = "Cursed Ship",
+	["冰堡 Ice Castle"] = "Ice Castle",
+	["被遺忘之島 Forgotten Island"] = "Forgotten Island",
+	["黑暗競技場 Dark Arena"] = "Dark Arena",
+	["偏遠小島 Remote Island"] = "Remote Island",
+	["洞穴島 Cave Island"] = "Cave Island",
+	["因德拉島 Indra Island"] = "Indra Island",
+	["港口城鎮 Port Town"] = "Port Town",
+	["九頭蛇島 Hydra Island"] = "Hydra Island",
+	["巨樹 Great Tree"] = "Great Tree",
+	["漂浮龜島 Floating Turtle"] = "Floating Turtle",
+	["海上城堡 Castle on the Sea"] = "Castle on the Sea",
+	["鬧鬼城堡 Haunted Castle"] = "Haunted Castle",
+	["糖果海域 Sea of Treats"] = "Sea of Treats",
+	["花生島 Peanut Land"] = "Peanut Land",
+	["花生島 Peanut Island"] = "Peanut Island",
+	["冰淇淋島 Ice Cream Land"] = "Ice Cream Land",
+	["冰淇淋島 Ice Cream Island"] = "Ice Cream Island",
+	["蛋糕島 Cake Land"] = "Cake Land",
+	["蛋糕島 Loaf Island"] = "Loaf Island",
+	["巧克力島 Chocolate Land"] = "Chocolate Land",
+	["巧克力島 Chocolate Island"] = "Chocolate Island",
+	["拐杖糖島 Candy Cane Land"] = "Candy Cane Land",
+	["提基前哨站 Tiki Outpost"] = "Tiki Outpost",
+	["淹沒島 Submerged Island"] = "Submerged Island",
+	["時間神殿 Temple of Time"] = "Temple of Time",
+	["龍道場 Dragon Dojo"] = "Dragon Dojo",
+	["幻影島 Mirage Island"] = "Mirage Island",
+	["狐狸島 Kitsune Island"] = "Kitsune Island",
+	["史前島 Prehistoric Island"] = "Prehistoric Island",
+	["冰凍次元 Frozen Dimension"] = "Frozen Dimension",
+	["強盜 Bandit"] = "Bandit",
+	["蠻漢 Brute"] = "Brute",
+	["廚師 Chef"] = "Chef",
+	["海軍士官長 Chief Petty Officer"] = "Chief Petty Officer",
+	["機器人 Cyborg"] = "Cyborg",
+	["危險囚犯 Dangerous Prisoner"] = "Dangerous Prisoner",
+	["黑暗大師 Dark Master"] = "Dark Master",
+	["沙漠強盜 Desert Bandit"] = "Desert Bandit",
+	["沙漠軍官 Desert Officer"] = "Desert Officer",
+	["魚人突擊隊 Fishman Commando"] = "Fishman Commando",
+	["魚人領主 Fishman Lord"] = "Fishman Lord",
+	["魚人戰士 Fishman Warrior"] = "Fishman Warrior",
+	["帆船船長 Galley Captain"] = "Galley Captain",
+	["帆船海賊 Galley Pirate"] = "Galley Pirate",
+	["角鬥士 Gladiator"] = "Gladiator",
+	["神之守衛 God's Guard"] = "God's Guard",
+	["大猩猩 Gorilla"] = "Gorilla",
+	["冰之海軍上將 Ice Admiral"] = "Ice Admiral",
+	["雷神 Lightning God"] = "Lightning God",
+	["岩漿將軍 Magma General"] = "Magma General",
+	["軍隊士兵 Military Soldier"] = "Military Soldier",
+	["軍隊間諜 Military Spy"] = "Military Spy",
+	["黑幫老大 Mob Boss"] = "Mob Boss",
+	["猴子 Monkey"] = "Monkey",
+	["海賊 Pirate"] = "Pirate",
+	["囚犯 Prisoner"] = "Prisoner",
+	["皇家士兵 Royal Soldier"] = "Royal Soldier",
+	["皇家小隊 Royal Squad"] = "Royal Squad",
+	["殘暴囚犯 Ruthless Prisoner"] = "Ruthless Prisoner",
+	["軍刀專家 Saber Expert"] = "Saber Expert",
+	["香朵族 Shanda"] = "Shanda",
+	["天空強盜 Sky Bandit"] = "Sky Bandit",
+	["天空戰將 Sky Warlord"] = "Sky Warlord",
+	["雪地強盜 Snow Bandit"] = "Snow Bandit",
+	["雪人 Snowman"] = "Snowman",
+	["大猩猩王 The Gorilla King"] = "The Gorilla King",
+	["長袍戰士 Toga Warrior"] = "Toga Warrior",
+	["海軍新兵 Trainee"] = "Trainee",
+	["海軍中將 Vice Admiral"] = "Vice Admiral",
+	["監獄看守長 Warden"] = "Warden",
+	["雪怪 Yeti"] = "Yeti",
+	["灰鬍子 Greybeard"] = "Greybeard",
+	["鋸王 The Saw"] = "The Saw",
+	["突襲者 Raider"] = "Raider",
+	["傭兵 Mercenary"] = "Mercenary",
+	["天鵝海盜 Swan Pirate"] = "Swan Pirate",
+	["工廠員工 Factory Staff"] = "Factory Staff",
+	["海軍中尉 Marine Lieutenant"] = "Marine Lieutenant",
+	["海軍上尉 Marine Captain"] = "Marine Captain",
+	["殭屍 Zombie"] = "Zombie",
+	["吸血鬼 Vampire"] = "Vampire",
+	["雪地部隊 Snow Trooper"] = "Snow Trooper",
+	["冬季戰士 Winter Warrior"] = "Winter Warrior",
+	["實驗室部下 Lab Subordinate"] = "Lab Subordinate",
+	["角戰士 Horned Warrior"] = "Horned Warrior",
+	["岩漿忍者 Magma Ninja"] = "Magma Ninja",
+	["熔岩海賊 Lava Pirate"] = "Lava Pirate",
+	["甲板水手 Ship Deckhand"] = "Ship Deckhand",
+	["輪機長 Ship Engineer"] = "Ship Engineer",
+	["船務員 Ship Steward"] = "Ship Steward",
+	["船副 Ship Officer"] = "Ship Officer",
+	["極地戰士 Arctic Warrior"] = "Arctic Warrior",
+	["雪地潛伏者 Snow Lurker"] = "Snow Lurker",
+	["海上士兵 Sea Soldier"] = "Sea Soldier",
+	["水鬥士 Water Fighter"] = "Water Fighter",
+	["鑽石 Diamond"] = "Diamond",
+	["傑瑞米 Jeremy"] = "Jeremy",
+	["歐比圖斯 Orbitus"] = "Orbitus",
+	["法吉塔 Fajita"] = "Fajita",
+	["唐·史旺 Don Swan"] = "Don Swan",
+	["煙霧上將 Smoke Admiral"] = "Smoke Admiral",
+	["覺醒冰上將 Awakened Ice Admiral"] = "Awakened Ice Admiral",
+	["潮汐守護者 Tide Keeper"] = "Tide Keeper",
+	["黑鬍子 Darkbeard"] = "Darkbeard",
+	["詛咒船長 Cursed Captain"] = "Cursed Captain",
+	["秩序 Order"] = "Order",
+	["海盜百萬富翁 Pirate Millionaire"] = "Pirate Millionaire",
+	["手槍億萬富翁 Pistol Billionaire"] = "Pistol Billionaire",
+	["龍族戰士 Dragon Crew Warrior"] = "Dragon Crew Warrior",
+	["龍族弓手 Dragon Crew Archer"] = "Dragon Crew Archer",
+	["九頭蛇執法者 Hydra Enforcer"] = "Hydra Enforcer",
+	["劇毒突擊者 Venomous Assailant"] = "Venomous Assailant",
+	["海軍准將 Marine Commodore"] = "Marine Commodore",
+	["海軍少將 Marine Rear Admiral"] = "Marine Rear Admiral",
+	["魚人突襲者 Fishman Raider"] = "Fishman Raider",
+	["魚人隊長 Fishman Captain"] = "Fishman Captain",
+	["森林海盜 Forest Pirate"] = "Forest Pirate",
+	["神話海盜 Mythological Pirate"] = "Mythological Pirate",
+	["叢林海盜 Jungle Pirate"] = "Jungle Pirate",
+	["火槍手海盜 Musketeer Pirate"] = "Musketeer Pirate",
+	["重生骷髏 Reborn Skeleton"] = "Reborn Skeleton",
+	["活殭屍 Living Zombie"] = "Living Zombie",
+	["惡魔之魂 Demonic Soul"] = "Demonic Soul",
+	["附身木乃伊 Possessed Mummy"] = "Possessed Mummy",
+	["附身木乃伊 Posessed Mummy"] = "Posessed Mummy",
+	["花生斥候 Peanut Scout"] = "Peanut Scout",
+	["花生總統 Peanut President"] = "Peanut President",
+	["冰淇淋廚師 Ice Cream Chef"] = "Ice Cream Chef",
+	["冰淇淋指揮官 Ice Cream Commander"] = "Ice Cream Commander",
+	["餅乾工匠 Cookie Crafter"] = "Cookie Crafter",
+	["蛋糕守衛 Cake Guard"] = "Cake Guard",
+	["烘焙人員 Baking Staff"] = "Baking Staff",
+	["首席烘焙師 Head Baker"] = "Head Baker",
+	["可可戰士 Cocoa Warrior"] = "Cocoa Warrior",
+	["巧克棒戰士 Chocolate Bar Battler"] = "Chocolate Bar Battler",
+	["甜點小偷 Sweet Thief"] = "Sweet Thief",
+	["糖果叛軍 Candy Rebel"] = "Candy Rebel",
+	["糖果海賊 Candy Pirate"] = "Candy Pirate",
+	["雪魔 Snow Demon"] = "Snow Demon",
+	["島嶼亡命徒 Isle Outlaw"] = "Isle Outlaw",
+	["島嶼少年 Island Boy"] = "Island Boy",
+	["日照戰士 Sun-kissed Warrior"] = "Sun-kissed Warrior",
+	["島嶼冠軍 Isle Champion"] = "Isle Champion",
+	["巨蛇獵人 Serpent Hunter"] = "Serpent Hunter",
+	["骷髏殺手 Skull Slayer"] = "Skull Slayer",
+	["礁岩強盜 Reef Bandit"] = "Reef Bandit",
+	["珊瑚海盜 Coral Pirate"] = "Coral Pirate",
+	["海吟者 Sea Chanter"] = "Sea Chanter",
+	["海洋先知 Ocean Prophet"] = "Ocean Prophet",
+	["高階門徒 High Disciple"] = "High Disciple",
+	["大祭司 Grand Devotee"] = "Grand Devotee",
+	["石頭 Stone"] = "Stone",
+	["九頭蛇領袖 Hydra Leader"] = "Hydra Leader",
+	["公斤上將 Kilo Admiral"] = "Kilo Admiral",
+	["大象船長 Captain Elephant"] = "Captain Elephant",
+	["美麗海盜 Beautiful Pirate"] = "Beautiful Pirate",
+	["龍馬 Longma"] = "Longma",
+	["蛋糕女王 Cake Queen"] = "Cake Queen",
+	["蛋糕王子 Cake Prince"] = "Cake Prince",
+	["麵團王 Dough King"] = "Dough King",
+	["鐮刀死神 Soul Reaper"] = "Soul Reaper",
+	["因陀羅 rip_indra"] = "rip_indra",
+	["因陀羅真身 rip_indra True Form"] = "rip_indra True Form",
+	["天空暴君 Tyrant of the Skies"] = "Tyrant of the Skies",
+	["詛咒骷髏 Cursed Skeleton"] = "Cursed Skeleton",
+	["詛咒骷髏首領 Cursed Skeleton Boss"] = "Cursed Skeleton Boss",
+	["天堂守護者 Heaven's Guardian"] = "Heaven's Guardian",
+	["地獄信使 Hell's Messenger"] = "Hell's Messenger",
+	["利維坦 Leviathan"] = "Leviathan",
+	["能力老師 Ability Teacher"] = "Ability Teacher",
+	["見聞色老師 Instinct Teacher"] = "Instinct Teacher",
+	["海軍高級船商 Advanced Marines Boat Dealer"] = "Advanced Marines Boat Dealer",
+	["海軍船商 Marines Boat Dealer"] = "Marines Boat Dealer",
+	["船商 Boat Dealer"] = "Boat Dealer",
+	["豪華船商 Luxury Boat Dealer"] = "Luxury Boat Dealer",
+	["高級武器商人 Advanced Weapon Dealer"] = "Advanced Weapon Dealer",
+	["武器商人 Weapon Dealer"] = "Weapon Dealer",
+	["劍商人 Sword Dealer"] = "Sword Dealer",
+	["東方劍商人 Sword Dealer of the East"] = "Sword Dealer of the East",
+	["西方劍商人 Sword Dealer of the West"] = "Sword Dealer of the West",
+	["大師劍商人 Master Sword Dealer"] = "Master Sword Dealer",
+	["傳說劍商人 Legendary Sword Dealer"] = "Legendary Sword Dealer",
+	["冒險家 Adventurer"] = "Adventurer",
+	["海盜冒險家 Pirate Adventurer"] = "Pirate Adventurer",
+	["沙漠冒險家 Desert Adventurer"] = "Desert Adventurer",
+	["空島冒險家 Sky Adventurer"] = "Sky Adventurer",
+	["天使守衛 Angel Guard"] = "Angel Guard",
+	["釣客 Angler"] = "Angler",
+	["漁夫 Fisherman"] = "Fisherman",
+	["霸氣編輯器 Aura Editor"] = "Aura Editor",
+	["鐵匠 Blacksmith"] = "Blacksmith",
+	["果實商人 Blox Fruit Dealer"] = "Blox Fruit Dealer",
+	["進階果實商人 Advanced Fruit Dealer"] = "Advanced Fruit Dealer",
+	["果實轉蛋 Blox Fruit Gacha"] = "Blox Fruit Gacha",
+	["移除果實 Remove Blox Fruit"] = "Remove Blox Fruit",
+	["競技場皇帝 Colosseum Emperor"] = "Colosseum Emperor",
+	["黑腳老師 Dark Step Teacher"] = "Dark Step Teacher",
+	["瘋狂科學家（教電擊） Mad Scientist"] = "Mad Scientist",
+	["魚人空手道老師 Water Kung-fu Teacher"] = "Water Kung-fu Teacher",
+	["沙漠商人 Desert Merchant"] = "Desert Merchant",
+	["資深船長（去第二海） Experienced Captain"] = "Experienced Captain",
+	["軍事偵探 Military Detective"] = "Military Detective",
+	["劍士帽商人 Hasan"] = "Hasan",
+	["黑色披風商人 Parlus"] = "Parlus",
+	["勾玉戒指商人 Yoshi"] = "Yoshi",
+	["貪心精靈 Greedy Elf"] = "Greedy Elf",
+	["魔法精靈 Magic Elf"] = "Magic Elf",
+	["聖誕樹精靈 Tree Elf"] = "Tree Elf",
+	["聖誕老人 Santa Claus"] = "Santa Claus",
+	["聖誕爪爪 Santa Claws"] = "Santa Claws",
+	["典獄長 Head Jailer"] = "Head Jailer",
+	["獄卒 Jail Keeper"] = "Jail Keeper",
+	["海神王 King Neptune"] = "King Neptune",
+	["活骷髏 Living Skeleton"] = "Living Skeleton",
+	["海軍隊長 Marine Leader"] = "Marine Leader",
+	["加入海軍 Marine Recruiter"] = "Marine Recruiter",
+	["加入海賊 Pirate Recruiter"] = "Pirate Recruiter",
+	["有錢人 Rich Man"] = "Rich Man",
+	["生病的老人 Sick Man"] = "Sick Man",
+	["設定重生點 Set Home Point"] = "Set Home Point",
+	["市長 The Mayor"] = "The Mayor",
+	["村民 Villager"] = "Villager",
+	["鼴鼠 Mole"] = "Mole",
+	["武術大師（教超人拳） Martial Arts Master"] = "Martial Arts Master",
+	["死亡舞步老師 Phoeyu, the Reformed"] = "Phoeyu, the Reformed",
+	["鯊魚人空手道老師 Sharkman Teacher"] = "Sharkman Teacher",
+	["前代英雄（教電爪） Previous Hero"] = "Previous Hero",
+	["烏佐斯（教龍爪） Uzoth"] = "Uzoth",
+	["龍爪賢者 Dragon Talon Sage"] = "Dragon Talon Sage",
+	["古代僧侶（教神人拳） Ancient Monk"] = "Ancient Monk",
+	["沙菲（教血拳） Shafi"] = "Shafi",
+	["教龍息的人 Sabi"] = "Sabi",
+	["煉金術士（種族 V2） Alchemist"] = "Alchemist",
+	["阿羅威（種族 V3） Arowe"] = "Arowe",
+	["阿羅威（種族 V3） arowe"] = "arowe",
+	["遠古之人（種族 V4） Ancient One"] = "Ancient One",
+	["封印之王（種族 V4） Sealed King"] = "Sealed King",
+	["神秘力量（去時間神殿） Mysterious Force"] = "Mysterious Force",
+	["巴提羅 Bartilo"] = "Bartilo",
+	["紅髮之王 King Red Head"] = "King Red Head",
+	["船長先生（去第三海） Mr. Captain"] = "Mr. Captain",
+	["海上船長 Sea Captain"] = "Sea Captain",
+	["覺醒專家 Awakenings Expert"] = "Awakenings Expert",
+	["神祕男子（真三刀） Mysterious Man"] = "Mysterious Man",
+	["最強之神（兜弓） The Strongest God"] = "The Strongest God",
+	["羅多爾夫（詛咒船商人） El Rodolfo"] = "El Rodolfo",
+	["詛咒船兌換員 El Admin"] = "El Admin",
+	["食屍鬼面具商人 El Perro"] = "El Perro",
+	["研究員（食屍鬼種族） Experimic"] = "Experimic",
+	["船團長 Crew Captain"] = "Crew Captain",
+	["重置能力點 Plokster"] = "Plokster",
+	["隨機換種族 tort"] = "tort",
+	["咖啡師 Barista"] = "Barista",
+	["霸氣顏色商人 Barista Cousin"] = "Barista Cousin",
+	["居民 Citizen"] = "Citizen",
+	["飢餓的人 Hungry Man"] = "Hungry Man",
+	["角男（彩虹霸氣） Horned Man"] = "Horned Man",
+	["死亡之王 Death King"] = "Death King",
+	["地穴守門人 Crypt Master"] = "Crypt Master",
+	["精英獵人 Elite Hunter"] = "Elite Hunter",
+	["玩家獵人 Player Hunter"] = "Player Hunter",
+	["龍獵人 Dragon Hunter"] = "Dragon Hunter",
+	["道場訓練師 Dojo Trainer"] = "Dojo Trainer",
+	["鯊魚獵人 Shark Hunter"] = "Shark Hunter",
+	["海獸獵人 Beast Hunter"] = "Beast Hunter",
+	["造船師老師 Shipwright Teacher"] = "Shipwright Teacher",
+	["甜點師傅 Sweet Crafter"] = "Sweet Crafter",
+	["裝備宅宅 Nerd"] = "Nerd",
+	["經理 Manager"] = "Manager",
+	["客人 Customer"] = "Customer",
 }
 -- 原本就是英文的字，中文模式要翻回來
 local ZH = { ["Menu key"] = "選單按鍵", ["Color"] = "顏色", ["Input"] = "色碼", ["Animation"] = "動畫", ["None"] = "無", ["Rainbow"] = "彩虹", ["Speed"] = "速度", ["Mode"] = "模式", ["Toggle"] = "切換", ["Key: None"] = "按鍵：無", ["Key: ..."] = "按鍵：…", ["Search"] = "搜尋", ["Clear Search"] = "清除搜尋", ["Loading catalog"] = "讀取中", ["No items available"] = "沒有項目", ["This catalog does not have any items yet."] = "這個分類目前沒有東西。", ["No matches"] = "找不到", ["Try a different search."] = "換個關鍵字試試。" }
