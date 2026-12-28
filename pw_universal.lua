@@ -68914,13 +68914,11 @@ return function(window)
 		hopping = true
 		notify("找伺服器中…")
 		local found = {}
-		for page = 1, 10 do
-			local ok, list = pcall(browser.InvokeServer, browser, page)
-			for id, info in pairs(ok and type(list) == "table" and list or {}) do
-				local count = type(info) == "table" and tonumber(info.Count)
-				if id ~= game.JobId and count and count <= Players.MaxPlayers - 2 then
-					found[#found + 1] = { id = id, count = count, order = math.random() }
-				end
+		local ok, list = pcall(browser.InvokeServer, browser, "list") -- 遊戲改過：以前一頁一頁要，現在一次全給
+		for id, info in pairs(ok and type(list) == "table" and list or {}) do
+			local count = type(info) == "table" and tonumber(info.Count)
+			if id ~= game.JobId and count and count <= Players.MaxPlayers - 2 then
+				found[#found + 1] = { id = id, count = count, order = math.random() }
 			end
 		end
 		table.sort(found, function(a, b)
@@ -70908,7 +70906,7 @@ return function(window, S)
 			end
 			return "wait"
 		end },
-		{ key = "Rescue Hasan", name = "沙漠：金字塔裡的 Hasan", limit = 90, at = Vector3.new(1298, 40, 4438), run = function(words)
+		{ key = "Rescue Hasan", name = "沙漠：金字塔裡的 Hasan", limit = 240, at = Vector3.new(1298, 40, 4438), run = function(words)
 			local moment = "Rescue Hasan"
 			local step = words.UpdateProgress and words.UpdateProgress[1] or 0
 			if step >= 1 then
@@ -70919,8 +70917,20 @@ return function(window, S)
 			local scene = inWorld("Rescue Hasan")
 			local inside = scene and scene:FindFirstChild("WalkInPoint")
 			if not inside then return "wait" end
-			if fightMine(inside.Position) then return "wait" end
-			if go(inside.Position + Vector3.new(0, 4, 0), 4) and every(8) then send(moment, "StartWaves") end
+			-- 這裡的骷髏身上沒有「專屬於誰」的標記，用名字認
+			if S.clear(inside.Position + Vector3.new(0, 20, 0), 130, function(model) return model.Name == "Desert Skeleton" end) then
+				worked = os.clock()
+				return "wait"
+			end
+			if words.SetActive and words.SetActive[1] == true then
+				-- 答應幫忙之後還要踩到梯子頂端那塊看不見的板子，骷髏才會出來；用飛的要故意上下穿過去
+				local plate = inWorld("Map", "Desert", "TriggerWaves")
+				if not plate or words.MenaceAwakened then return "wait" end
+				worked = os.clock()
+				if go(plate.Position + Vector3.new(0, words.dip and 0 or 6, 0), 1.5) then words.dip = not words.dip end
+			elseif go(inside.Position + Vector3.new(0, 4, 0), 4) and every(8) then
+				send(moment, "StartWaves")
+			end
 			return "wait"
 		end },
 		{ key = "Fortress Flagpole", name = "海軍堡壘：把旗子升上去", at = Vector3.new(-4935, 60, 4318), run = function(words)
