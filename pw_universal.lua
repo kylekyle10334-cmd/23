@@ -66964,6 +66964,19 @@ return function(window)
 		local ok, result = pcall(remote.InvokeServer, remote, ...)
 		return ok and result or nil, ok
 	end
+	-- 海底城要先打倒提基前哨站的天空暴君，潛水艇工人才肯載；沒打倒就去接那裡的任務會永遠站在工人旁邊
+	do -- 主檔的區域變數快到上限了，所以放在 S 上
+	local seaOpen, seaAsked = nil, -100
+	function S.sealed(position)
+		if SEA ~= 3 or seaOpen or not position or not submerged(position) then return false end
+		if os.clock() - seaAsked > 20 then
+			seaAsked = os.clock()
+			local answer, ok = net("RF/SubmarineWorkerSpeak", "AskKilledTikiBoss")
+			if ok then seaOpen = answer == true end -- net 會把 false 變成 nil，所以看 ok；沒問成就不要當成沒開
+		end
+		return seaOpen == false
+	end
+	end
 	local function mapPart(...) -- workspace.Map 底下一層一層找，少一層就回傳 nil
 		local item = workspace:FindFirstChild("Map")
 		for _, name in ipairs({ ... }) do
@@ -67092,7 +67105,13 @@ return function(window)
 	end
 	local finished = {} -- 不能接的任務：做過的永遠跳過，一直被拒絕的跳過五分鐘
 	local chosen, chosenLevel, retryAt = nil, nil, 0 -- 找不到時隔 5 秒才再找
+	-- S.sunken：因為海底城還沒開而跳過的任務（記牠的位置）；開了就重新挑
+	function S.sealedMob(mob, position)
+		local spawn = spots(mob)[1]
+		return S.sealed(position) or S.sealed(spawn and spawn.Position)
+	end
 	local function pickQuest(level)
+		if S.sunken and not S.sealed(S.sunken) then S.sunken, chosen, chosenLevel = nil, nil, nil end
 		if chosenLevel == level and (chosen or os.clock() < retryAt) then return chosen end
 		chosen, chosenLevel, retryAt = nil, level, os.clock() + 5
 		local range, list = SEA_LEVELS[SEA], {}
@@ -67116,7 +67135,9 @@ return function(window)
 		end)
 		for _, quest in ipairs(list) do
 			quest.Position = giver(quest.Name, quest.Need, quest.Mob)
-			if quest.Position then
+			if quest.Position and S.sealedMob(quest.Mob, quest.Position) then
+				S.sunken = submerged(quest.Position) and quest.Position or spots(quest.Mob)[1].Position
+			elseif quest.Position then
 				chosen = quest
 				return quest
 			end
@@ -67584,6 +67605,12 @@ return function(window)
 			-- 身上的任務一定先解完。怪剛好死光、或升級後有更高的任務，都不能跑去接新的
 			local info = quest.Info
 			local home = quest.InternalQuestName and giver(quest.InternalQuestName, info.LevelReq, mob) or mob == pick.Mob and pick.Position or nil
+			if S.sealedMob(mob, home) then -- 去不了的任務留著只會卡住，換一個做得到的
+				once("sealed", "海底城還沒開，先在提基前哨站練等。想開的話，到「打王」分頁打開「打天空暴君」，打倒牠一次就好")
+				missingAt, lastClaim = nil, os.clock()
+				call("AbandonQuest")
+				return true
+			end
 			if nearest(mob) or find({ mob }) or #spots(mob) > 0 or mob == pick.Mob then
 				missingAt = nil
 			else
@@ -75461,6 +75488,7 @@ local EN = {
 	["V3 做到一半離開遊戲，要重頭來。"] = "Leaving mid-way restarts the V3 quest.",
 	["第二海你早就打開了，不會自動送你過去。想去的話按「地圖」分頁的「去第二海」"] = "You already unlocked the Second Sea, so you won't be sent there. To go, press 'Go to Second Sea' in the Map tab",
 	["第三海你早就打開了，不會自動送你過去。想去的話按「地圖」分頁的「去第三海」"] = "You already unlocked the Third Sea, so you won't be sent there. To go, press 'Go to Third Sea' in the Map tab",
+	["海底城還沒開，先在提基前哨站練等。想開的話，到「打王」分頁打開「打天空暴君」，打倒牠一次就好"] = "Submerged Island is locked, so levelling at Tiki Outpost for now. To unlock it, turn on 'Tyrant of the Skies' in the Boss tab and beat it once",
 	["競技場 Colosseum"] = "Colosseum",
 	["沙漠 Desert"] = "Desert",
 	["噴泉城 Fountain City"] = "Fountain City",
