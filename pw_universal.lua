@@ -67762,7 +67762,8 @@ return function(window)
 		for _, holder in ipairs({ LP.Backpack, LP.Character }) do
 			for _, item in ipairs(holder and holder:GetChildren() or {}) do
 				local original = item:IsA("Tool") and item:GetAttribute("OriginalName")
-				if original and item.Name:find("Fruit", 1, true) and not noStore[item] then
+				local keep = original == S.keepFruit and os.clock() < (S.keepUntil or 0) -- 正要交給 Trevor 的不收
+				if original and item.Name:find("Fruit", 1, true) and not noStore[item] and not keep then
 					call("StoreFruit", original, item)
 					task.wait(0.5)
 					if item.Parent then
@@ -67906,6 +67907,7 @@ return function(window)
 	local function fruitInfo(id)
 		for _, info in ipairs(FRUITS) do if info.id == id then return info end end
 	end
+	S.fruitInfo = fruitInfo
 	local function eaten() -- 現在吃的果實，沒有是空字串
 		local value = LP:FindFirstChild("Data") and LP.Data:FindFirstChild("DevilFruit")
 		return value and value.Value
@@ -69987,6 +69989,39 @@ return function(window, S)
 
 	---- 開第三海 ----
 	local begunAt = -100
+	-- 準備一顆 100 萬以上的果實拿在手上：身上有就用身上的，沒有就從倉庫拿最便宜的那顆
+	local function fruitForTrevor()
+		local character = S.body()
+		for _, holder in ipairs({ LP.Backpack, character }) do
+			for _, item in ipairs(holder and holder:GetChildren() or {}) do
+				local id = item:IsA("Tool") and item.Name:find("Fruit", 1, true) and item:GetAttribute("OriginalName")
+				local info = id and S.fruitInfo(id)
+				if info and info.price >= 1e6 then
+					S.keepFruit, S.keepUntil = id, os.clock() + 30
+					S.hold(item.Name)
+					task.wait(0.5)
+					refresh("TalkTrevor")
+					return true
+				end
+			end
+		end
+		local best
+		for id, record in pairs(S.inventory()) do
+			local info = (tonumber(record.Quantity) or 0) >= 1 and S.fruitInfo(id)
+			if info and info.price >= 1e6 and (not best or info.price < best.price) then best = info end
+		end
+		if not best then
+			S.once("trevor1", "去第三海要給 Trevor 一顆 100 萬以上的果實，你身上和倉庫都沒有")
+			return false
+		end
+		if S.loadAt and os.clock() - S.loadAt < 20 then return false end -- 拿不出來就別一直送
+		S.loadAt = os.clock()
+		S.keepFruit, S.keepUntil = best.id, os.clock() + 30
+		S.notify("從倉庫拿出「" .. best.zh .. "」，準備交給 Trevor")
+		call("LoadFruit", best.id)
+		task.wait(1.5)
+		return true
+	end
 	local function thirdWorld()
 		if SEA ~= 2 then return false end
 		if S.level() < 1500 then S.once("third", "開第三海要 1500 等") return false end
@@ -70026,18 +70061,20 @@ return function(window, S)
 			end
 			return true
 		end
-		-- Trevor：0 = 給過果實了、1 = 還沒拿果實來、2 = 身上有他要的果實
+		-- Trevor：true = 還沒答應幫他、0 = 給過果實了、1 = 答應了但沒帶果實、2 = 身上有他要的果實
 		local trevor = progress("TalkTrevor", "1")
+		if trevor == true then return talk("Trevor", "TalkTrevor", "2") end
 		if trevor == 0 then
 			local boss = S.find({ "Don Swan" })
 			if boss then return S.fight(boss) end
 			S.once("donswan", "等 Don Swan 重生，出來就去打")
 		elseif trevor == 2 and cfg.GiveFruit then
+			S.keepUntil = os.clock() + 30
 			return talk("Trevor", "TalkTrevor", "3")
-		elseif trevor == 2 then
-			S.once("trevor2", "Trevor 要你身上那顆果實。願意給的話，打開「任務」分頁的「可以交出我的果實」")
-		elseif trevor == 1 then
-			S.once("trevor1", "去第三海要給 Trevor 一顆 100 萬以上的果實，先從倉庫拿一顆到身上")
+		elseif trevor == 1 and cfg.GiveFruit then
+			return fruitForTrevor()
+		elseif trevor == 1 or trevor == 2 then
+			S.once("trevor2", "去第三海要交一顆 100 萬以上的果實。願意給的話，打開「任務」分頁的「可以交出我的果實」")
 		end
 		return false
 	end
