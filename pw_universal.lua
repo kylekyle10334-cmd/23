@@ -68593,6 +68593,12 @@ return {
 			["Cyborg 的船"] = { "船", "解鎖一種特別的船，解鎖後再去船商那裡買來開。" }, ["守護者號"] = { "船", "特別的船。", "要先解鎖才買得到" },
 		}
 		local KINDS = { "拳法", "劍", "槍", "能力", "配件", "種族", "船", "其他", "聖誕糖果" }
+		if SEA == 3 then -- 第二海有賣、第三海也有同一個商人的（2026-12-29 對過遊戲裡的 NPC 名單）
+			local also, list = {}, {}
+			for _, name in ipairs({ "黑腳", "電擊", "魚人空手道", "龍息", "超人拳", "死亡舞步", "鯊魚人空手道", "霸氣顏色", "重置能力點", "船團人數 +1", "小艇", "單桅船", "雙桅船", "大雙桅船", "守護者號" }) do also[name] = true end
+			for _, entry in ipairs(SHELF[2]) do if also[entry[1]] then list[#list + 1] = entry end end
+			SHELF[3] = table.move(SHELF[3], 1, #SHELF[3], #list + 1, list)
+		end
 		local ITEMS = {} -- 只放現在這個海的；認不出是哪個海就全部放
 		S.zhName = {} -- 遊戲裡的名字 → 商店用的中文名
 		for sea, list in ipairs(SHELF) do
