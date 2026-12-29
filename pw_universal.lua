@@ -66815,7 +66815,7 @@ return function(window)
 		Retreat = true, RetreatHp = 35, Stats = false, StatPicks = { "Melee" }, Gacha = false, BuyFruit = false, FruitPicks = {},
 		Fruit = false, Store = false, Codes = false, Travel = false, Island = nil, AntiAfk = true,
 		Aura = false, UseSkill = false, KeyZ = true, KeyX = true, KeyC = true, KeyV = true, KeyF = false, Hold = 0.2,
-		NoPopup = true, Mastery = false, MasteryWeapon = "Blox Fruit", MasteryHp = 30, Awake = false, Ken = false,
+		NoPopup = true, Mastery = false, MasteryWeapon = "Blox Fruit", MasteryHp = 30, FruitHeight = 8, Awake = false, Ken = false,
 	}
 	-- S：給其他分頁（bf_*.lua）共用的東西
 	local S = { cfg = cfg, SEA = SEA, LP = LP, handles = {}, stoppable = {}, runs = {}, provoked = setmetatable({}, { __mode = "k" }) }
@@ -67446,6 +67446,36 @@ return function(window)
 		local need = item and mastery and tonumber(item.Text:match("%d+"))
 		return need ~= nil and mastery.Value < need
 	end
+	-- 果實的普攻：拳頭和劍那種封包對它沒用，要送果實自己的 LeftClickRemote（暴龍果實測）
+	-- 一直送第一段、0.2 秒一下傷害最高；照 1→4 段送，第四段後面會卡住
+	function S.fruitTool()
+		local tool = LP.Character and LP.Character:FindFirstChildOfClass("Tool")
+		return tool and tool.ToolTip == "Blox Fruit" and tool:FindFirstChild("LeftClickRemote") and tool or nil
+	end
+	function S.fruitTap() -- 手上拿的是有普攻的果實才回 true
+		local tool = S.fruitTool()
+		if not tool then return false end
+		local character, root = body()
+		if not root or os.clock() - (S.tapAt or 0) < 0.19 then return true end
+		for _, name in ipairs({ "Stun", "Busy" }) do
+			local value = character:FindFirstChild(name)
+			if value and value.Value and value.Value ~= 0 then return true end
+		end
+		local target = locked and livingRoot(locked)
+		if not target or (target.Position - root.Position).Magnitude > 60 then
+			local best = 60
+			target = nil
+			for _, model in ipairs(enemies()) do
+				local distance = (model.HumanoidRootPart.Position - root.Position).Magnitude
+				if distance < best then target, best = model.HumanoidRootPart, distance end
+			end
+		end
+		local flat = target and (target.Position - root.Position) * Vector3.new(1, 0, 1)
+		if not flat then return true end
+		S.tapAt = os.clock()
+		tool.LeftClickRemote:FireServer(flat.Magnitude > 0.05 and flat.Unit or root.CFrame.LookVector, 1)
+		return true
+	end
 	-- 對著 position 把勾選的技能放一輪；target 給函式的話會一直跟著目標
 	local function skills(target, all) -- all：不管使用者勾了哪些鍵都放（解任務用）
 		if casting then return end
@@ -67501,6 +67531,8 @@ return function(window)
 		local burst = grouped and together >= 2 and (diving and casting or not casting and healthy and os.clock() - burstAt > 5)
 		if not casting then diving = false end
 		local height = burst and math.min(cfg.Height, cfg.SkillHeight) or cfg.Height
+		-- 果實打不了那麼高（暴龍果 30 格就完全打不到），用果實打或在練熟練度時另外站低
+		if finishing or cfg.Weapon == "Blox Fruit" then height = math.min(height, cfg.FruitHeight) end
 		-- 拿著有範圍普攻的武器、又聚了一堆：站到怪堆前面、面向牠們揮
 		-- 貼地會被整群圍毆（實測 1 秒可以掉一半血），所以血剩 75% 就先升上去，回到 95% 才再下來
 		local percent = mine and mine.Health / math.max(mine.MaxHealth, 1) * 100 or 0
@@ -68147,7 +68179,9 @@ return function(window)
 	loop(1, watchPopup)
 	loop(1, S.watchSpinner)
 	loop(function() return cfg.Interval end, function()
-		if retreating or S.finishing and os.clock() - fightAt < 1 then return end
+		if retreating then return end
+		if (cfg.Aura or cfg.Attack and os.clock() - fightAt < 1) and S.fruitTap() then return end
+		if S.finishing and os.clock() - fightAt < 1 then return end
 		if cfg.Aura or cfg.Attack and os.clock() - fightAt < 1 then strike() end
 	end)
 	loop(2, function()
@@ -68420,6 +68454,7 @@ return {
 			mastery:CreateDropdown({ Name = "要練哪種武器", SaveName = "練哪個", State = 1, Options = { "果實", "槍", "劍", "近戰" }, Callback = function(i) cfg.MasteryWeapon = weapons[i] or "Blox Fruit" end })
 		end
 		slider(mastery, "怪的血剩多少 % 就換過去", "MasteryHp", 5, 90, nil, nil, "怪血量低於 %")
+		slider(mastery, "練的時候站怪上面多高（果實建議 8）", "FruitHeight", 3, 50, nil, nil, "練熟練度時站多高")
 		toggle(mastery, "把我有的劍全部練到 600", "SwordAll", nil, "輪流練所有的劍到 600")
 	end
 	do ---- 地圖 ----
@@ -68532,7 +68567,7 @@ return {
 			["鯊魚人空手道"] = { "拳法", "魚人空手道的加強版。", "魚人空手道熟練度 400，還要把水鑰匙給老師" },
 			["電爪"] = { "拳法", "電擊的加強版。", "電擊熟練度 400，還要解老師的任務" },
 			["龍爪"] = { "拳法", "龍息的加強版。", "龍息熟練度 400，還要一個火焰精華" },
-			["神人拳"] = { "拳法", "最強的拳法之一。", "前面幾種加強版拳法都練到 400，還要一些材料" },
+			["神人拳"] = { "拳法", "最強的拳法之一。", "下面五種拳法都練到熟練度 400，還要四種材料" },
 			["血拳"] = { "拳法", "會吸血的近戰。", "要利維坦心臟和其他材料" },
 			["武士刀"] = { "劍", "最便宜的入門劍。" }, ["彎刀"] = { "劍", "入門劍，和武士刀差不多。" },
 			["雙刀"] = { "劍", "兩把刀，比入門劍強一點。" }, ["鐵錘"] = { "劍", "普攻一下能打到 3 隻，清怪很好用。" },
@@ -68758,6 +68793,34 @@ return {
 		-- 說明文字：這是什麼、多少錢、現在能不能買。條件只問不買，選了新的或買完才重問
 		local TOOLS = { BuyBlackLeg = "Black Leg", BuyElectro = "Electro", BuyFishmanKarate = "Fishman Karate", BuySuperhuman = "Superhuman", BuyDeathStep = "Death Step",
 			BuySharkmanKarate = "Sharkman Karate", BuyElectricClaw = "Electric Claw", BuyDragonTalon = "Dragon Talon", BuyGodhuman = "Godhuman", BuySanguineArt = "Sanguine Art" }
+		-- 學這兩種拳法要先練好哪些：每種現在幾等、還差多少（沒拿在手上的也讀得到）
+		do
+		local PATHS = {
+			["超人拳"] = { 300, "黑腳", "Black Leg", "電擊", "Electro", "魚人空手道", "Fishman Karate", "龍息", "Dragon Claw" },
+			["神人拳"] = { 400, "超人拳", "Superhuman", "死亡舞步", "Death Step", "鯊魚人空手道", "Sharkman Karate", "電爪", "Electric Claw", "龍爪", "Dragon Talon",
+				items = { "魚尾", "Fish Tail", 20, "岩漿礦", "Magma Ore", 20, "龍鱗", "Dragon Scale", 10, "神秘水滴", "Mystic Droplet", 10 } },
+		}
+		function S.styleProgress(entry)
+			local path = PATHS[entry[1]]
+			if not path then return "" end
+			local ok, bag = pcall(S.inventory)
+			if not ok or not next(bag) then return "讀不到你的熟練度，等一下會再讀" end
+			local need, lines = path[1], { "你現在練到（每種要 " .. path[1] .. "）：" }
+			for i = 2, #path, 2 do
+				local record, held = bag[path[i + 1]], tool(path[i + 1])
+				local level = math.max(tonumber(record and record.Mastery) or 0, held and held:FindFirstChild("Level") and held.Level.Value or 0)
+				local learned = held or record and record.IsOwned
+				lines[#lines + 1] = not learned and "✘ " .. path[i] .. "：還沒學" or level >= need and ("✔ %s：%d"):format(path[i], level)
+					or ("✘ %s：%d，還差 %d"):format(path[i], level, need - level)
+			end
+			for i = 1, path.items and #path.items or 0, 3 do
+				local record, want = bag[path.items[i + 1]], path.items[i + 2]
+				local have = tonumber(record and record.Quantity) or 0
+				lines[#lines + 1] = (have >= want and "✔ 材料%s：%d／%d" or "✘ 材料%s：%d／%d"):format(path.items[i], have, want)
+			end
+			return table.concat(lines, "\n")
+		end
+		end
 		local function verdict(entry) -- 現在能不能買
 			if entry.candy then
 				local have = tonumber((call("Candies", "Check"))) or 0
@@ -68811,7 +68874,8 @@ return {
 			local text = info[2] .. (english and "\n英文名：" .. english or "") .. "\n價錢：" .. price(entry) .. (info[3] and "\n條件：" .. info[3] or "")
 				.. (entry.candy and "\n糖果怎麼拿：去「賺東西」打開「自動打禮物盒拿糖果」" or "")
 			about:Set(text .. "\n查詢中…")
-			local answer = verdict(entry)
+			local answer = S.styleProgress(entry)
+			answer = (answer ~= "" and answer .. "\n" or "") .. verdict(entry)
 			if entry == current then about:Set(text .. "\n" .. answer) end
 		end)
 		loop(30, function() dirty = true end) -- 錢會一直變
@@ -75489,6 +75553,17 @@ local EN = {
 	["第二海你早就打開了，不會自動送你過去。想去的話按「地圖」分頁的「去第二海」"] = "You already unlocked the Second Sea, so you won't be sent there. To go, press 'Go to Second Sea' in the Map tab",
 	["第三海你早就打開了，不會自動送你過去。想去的話按「地圖」分頁的「去第三海」"] = "You already unlocked the Third Sea, so you won't be sent there. To go, press 'Go to Third Sea' in the Map tab",
 	["海底城還沒開，先在提基前哨站練等。想開的話，到「打王」分頁打開「打天空暴君」，打倒牠一次就好"] = "Submerged Island is locked, so levelling at Tiki Outpost for now. To unlock it, turn on 'Tyrant of the Skies' in the Boss tab and beat it once",
+	["練的時候站怪上面多高（果實建議 8）"] = "Height above enemy while training (8 for fruits)",
+	["練熟練度時站多高"] = "Mastery height",
+	["下面五種拳法都練到熟練度 400，還要四種材料"] = "400 mastery on the five styles below, plus four materials",
+	["讀不到你的熟練度，等一下會再讀"] = "Can't read your mastery yet, will retry",
+	["你現在練到（每種要 "] = "Your mastery (each needs ",
+	["）："] = "):",
+	["：還沒學"] = ": not learned",
+	["✔ %s：%d"] = "✔ %s: %d",
+	["✘ %s：%d，還差 %d"] = "✘ %s: %d, %d to go",
+	["✔ 材料%s：%d／%d"] = "✔ Material %s: %d/%d",
+	["✘ 材料%s：%d／%d"] = "✘ Material %s: %d/%d",
 	["競技場 Colosseum"] = "Colosseum",
 	["沙漠 Desert"] = "Desert",
 	["噴泉城 Fountain City"] = "Fountain City",
