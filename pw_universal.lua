@@ -56027,6 +56027,7 @@ return {
 	[4777817887] = { name = "Blade Ball", hide = { aim = true }, add = { bladeball = true, bladeskin = true } }, -- 丟球格擋，槍械自瞄用不到
 	[10774764208] = { name = "Anime Pixel Legends", hide = { aim = true }, add = { apl = true } }, -- 掛機收集遊戲，沒有瞄準
 	[994732206] = { name = "Blox Fruits", hide = { aim = true }, add = { bloxfruits = true } }, -- 刷怪遊戲，槍械自瞄用不到
+	[3808081382] = { name = "The Strongest Battlegrounds", hide = { aim = true }, add = { tsb = true } }, -- 近身格鬥，槍械自瞄用不到
 }
 end)()[game.GameId]
 if PW_GAME then print("[PW] 偵測到遊戲：" .. PW_GAME.name) end
@@ -58035,6 +58036,39 @@ return function(window)
 		end
 	end)
 
+	---- 角色透明度（沒開角色上色時也能用，只有自己看得到） ----
+	local faded, fadeScan = {}, 0 -- [零件或貼圖] = 原本的 LocalTransparencyModifier
+	local function unfade()
+		for part, old in pairs(faded) do pcall(function() part.LocalTransparencyModifier = old end) end
+		table.clear(faded)
+		fadeScan = 0
+	end
+	-- 排在鏡頭和果凍娃娃之後，每一格重設一次，不然會被遊戲的鏡頭程式改回去
+	RunService:BindToRenderStep("PW_Fade", Enum.RenderPriority.Camera.Value + 3, function()
+		local character, camera = LP.Character, workspace.CurrentCamera
+		local head = character and character:FindFirstChild("Head")
+		local close = head and camera and (camera.CFrame.Position - head.Position).Magnitude < 1.5 -- 第一人稱本來就看不到自己
+		if cfg.ChamAlpha <= 0 or cfg.Chams or not character or close or dolls[character] then
+			if next(faded) then unfade() end
+			return
+		end
+		if os.clock() - fadeScan > 0.25 then
+			fadeScan = os.clock()
+			for part in pairs(faded) do
+				if not part:IsDescendantOf(character) then
+					pcall(function() part.LocalTransparencyModifier = faded[part] end)
+					faded[part] = nil
+				end
+			end
+			for _, part in ipairs(character:GetDescendants()) do
+				if faded[part] == nil and (part:IsA("BasePart") or part:IsA("Decal")) then
+					faded[part] = 0
+				end
+			end
+		end
+		for part in pairs(faded) do part.LocalTransparencyModifier = cfg.ChamAlpha / 100 end
+	end)
+
 	---- 介面 ----
 	local page = window:CreatePage({Icon = "rbxassetid://101118444346965"})
 	local anim = page:CreateSection({Name = "動作播放器", Size = 250, Side = "Left"})
@@ -58058,7 +58092,7 @@ return function(window)
 	toggle(chams, "角色上色", "Chams")
 	chams:CreateDropdown({Name = "上色材質", State = cfg.Material, Options = MATERIALS, Callback = function(v) cfg.Material = v end})
 	chams:CreateColorpicker({Name = "角色顏色", State = cfg.ChamColor, Callback = function(v) cfg.ChamColor = v end})
-	slider(chams, "角色透明度 (%)", "ChamAlpha", 0, 90)
+	slider(chams, "角色透明度 (%)", "ChamAlpha", 0, 100)
 	toggle(chams, "去掉貼圖", "Strip")
 
 	toggle(third, "強制第三人稱", "Third")
@@ -58081,6 +58115,8 @@ return function(window)
 	return function()
 		for _, c in ipairs(connections) do c:Disconnect() end
 		RunService:UnbindFromRenderStep("PW_Doll")
+		RunService:UnbindFromRenderStep("PW_Fade")
+		unfade()
 		cfg.AnimOn, cfg.Chams, cfg.Third, cfg.Doll = false, false, false, false
 		stopAnim()
 		unpaint()
@@ -68816,13 +68852,13 @@ return {
 				local record, held = bag[path[i + 1]], tool(path[i + 1])
 				local level = math.max(tonumber(record and record.Mastery) or 0, held and held:FindFirstChild("Level") and held.Level.Value or 0)
 				local learned = held or record and record.IsOwned
-				lines[#lines + 1] = not learned and "✘ " .. path[i] .. "：還沒學" or level >= need and ("✔ %s：%d"):format(path[i], level)
-					or ("✘ %s：%d，還差 %d"):format(path[i], level, need - level)
+				lines[#lines + 1] = not learned and "❌ " .. path[i] .. "：還沒學" or level >= need and ("✅ %s：%d"):format(path[i], level)
+					or ("❌ %s：%d，還差 %d"):format(path[i], level, need - level)
 			end
 			for i = 1, path.items and #path.items or 0, 3 do
 				local record, want = bag[path.items[i + 1]], path.items[i + 2]
 				local have = tonumber(record and record.Quantity) or 0
-				lines[#lines + 1] = (have >= want and "✔ 材料%s：%d／%d" or "✘ 材料%s：%d／%d"):format(path.items[i], have, want)
+				lines[#lines + 1] = (have >= want and "✅ 材料%s：%d／%d" or "❌ 材料%s：%d／%d"):format(path.items[i], have, want)
 			end
 			return table.concat(lines, "\n")
 		end
@@ -68830,36 +68866,36 @@ return {
 		local function verdict(entry) -- 現在能不能買
 			if entry.candy then
 				local have = tonumber((call("Candies", "Check"))) or 0
-				return have >= entry[2] and "✔ 可以買" or ("✘ 還不能買：糖果不夠，你有 " .. have)
+				return have >= entry[2] and "✅ 可以買" or ("❌ 還不能買：糖果不夠，你有 " .. have)
 			end
 			local poor = not entry.ghost and short(entry)
 			if entry.ghost then
 				local offer = call("Ectoplasm", "BuyCheck", entry.ghost)
-				if offer == 0 or offer == 2 then return "✔ 你已經有了" end
-				if offer == 3 then return "✘ 還不能買：條件還沒到" end
+				if offer == 0 or offer == 2 then return "✅ 你已經有了" end
+				if offer == 3 then return "❌ 還不能買：條件還沒到" end
 				local have = tonumber((call("Ectoplasm", "Check"))) or 0
-				return have >= entry[3] and "✔ 可以買" or ("✘ 還不能買：血漿不夠，你有 " .. have)
+				return have >= entry[3] and "✅ 可以買" or ("❌ 還不能買：血漿不夠，你有 " .. have)
 			end
 			if entry.talk then
 				local offer = call(table.unpack(entry.ask))
-				if entry.own and offer == entry.own then return "✔ 你已經有了" end
-				if entry.reuse and offer == entry.reuse then return "✔ 你學過了，換回來不用錢" end
-				if poor then return "✘ 還不能買：" .. poor end
-				if offer == nil or offer == false then return "✘ 還不能買：" .. (INFO[entry[1]][3] or "條件還沒到") end
-				return "✔ 可以買" .. (entry.named and "，現在賣的是「" .. tostring(offer) .. "」" or "")
+				if entry.own and offer == entry.own then return "✅ 你已經有了" end
+				if entry.reuse and offer == entry.reuse then return "✅ 你學過了，換回來不用錢" end
+				if poor then return "❌ 還不能買：" .. poor end
+				if offer == nil or offer == false then return "❌ 還不能買：" .. (INFO[entry[1]][3] or "條件還沒到") end
+				return "✅ 可以買" .. (entry.named and "，現在賣的是「" .. tostring(offer) .. "」" or "")
 			end
 			if TOOLS[entry[2]] then
-				if tool(TOOLS[entry[2]]) then return "✔ 你現在就是用這個" end
+				if tool(TOOLS[entry[2]]) then return "✅ 你現在就是用這個" end
 				local state = call(entry[2], true)
-				if state == 1 then return "✔ 你學過了，換回來不用錢" end
-				if S.locked and S.locked(entry[2]) then return "✘ 還不能買：要先解任務" end
-				if type(state) == "string" or state == 3 then return "✘ 還不能買：條件還沒到" end
+				if state == 1 then return "✅ 你學過了，換回來不用錢" end
+				if S.locked and S.locked(entry[2]) then return "❌ 還不能買：要先解任務" end
+				if type(state) == "string" or state == 3 then return "❌ 還不能買：條件還沒到" end
 			elseif entry[2] == "BuyItem" then
 				local ok, bag = pcall(S.inventory)
 				local owned = ok and bag[entry[3]]
-				if owned and owned.IsOwned then return "✔ 你已經有了" end
+				if owned and owned.IsOwned then return "✅ 你已經有了" end
 			end
-			return poor and "✘ 還不能買：" .. poor or "✔ 錢夠，可以買"
+			return poor and "❌ 還不能買：" .. poor or "✅ 錢夠，可以買"
 		end
 		local function price(entry)
 			if entry.candy then return entry[2] .. " 顆聖誕糖果" end
@@ -68924,13 +68960,13 @@ return {
 				if answer:find("已經有了", 1, true) or answer:find("學過了", 1, true) or answer:find("你現在就是", 1, true) then
 					endWish("「" .. label(entry) .. "」你已經有了，不用買")
 					return
-				elseif answer:find("✔", 1, true) then
+				elseif answer:find("✅", 1, true) then
 					if wishTries >= 3 then endWish("「" .. label(entry) .. "」試了 3 次都買不到，先停了") return end
 					-- 戰鬥中沒買成不算一次
 					wishTries, wishAt, wishState = wishTries + (S.inCombat() and 0 or 1), os.clock() + 60, "正在買"
 					buyNow(entry)
 				else
-					wishAt, wishState = os.clock() + 10, "還在等，" .. answer:gsub("^✘ 還不能買：", "")
+					wishAt, wishState = os.clock() + 10, "還在等，" .. answer:gsub("^❌ 還不能買：", "")
 				end
 			end
 			if wish == want and not wishGot then wishLabel:Set("自動買：" .. label({ want }) .. "，" .. wishState) end
@@ -69497,7 +69533,7 @@ return function(window, S)
 		end
 		local gain = type(offer.ResultStats) == "table" and type(offer.ResultStats.New) == "table" and offer.ResultStats.New[1]
 		need:Set("你的武器：" .. (S.zhName and S.zhName[weapon.Name] or weapon.Name) .. "\n升級要：" .. table.concat(parts, "、")
-			.. (gain and "\n升級後：" .. tostring(gain):gsub("(%S+) Damage", "傷害 %1") or "") .. "\n" .. (enough and "✔ 材料夠了，去找鐵匠" or "✘ 材料還不夠"))
+			.. (gain and "\n升級後：" .. tostring(gain):gsub("(%S+) Damage", "傷害 %1") or "") .. "\n" .. (enough and "✅ 材料夠了，去找鐵匠" or "❌ 材料還不夠"))
 	end)
 
 	local bones = S.section(S.pages.earn, { 3 }, { Name = "骨頭（拿來抽獎）", Key = "BF material", Size = 90, Side = "Right" })
@@ -71017,6 +71053,7 @@ return function(window, S)
 		return best
 	end
 	local worked = 0 -- 上次真的有事做是什麼時候
+	local fought = 0 -- 上次真的在打任務怪是什麼時候；敲東西不算，還沒開放的東西也敲得到
 	-- 開槍走遊戲自己的開槍函式，只換掉瞄準的位置；用拳頭那條指令伺服器會說武器不對
 	local function shoot(position)
 		local tool = S.equip("Gun")
@@ -71064,7 +71101,7 @@ return function(window, S)
 	local function mine(model) return model:GetAttribute("LocalEnemy") == LP.Name end -- 只有自己打得到的任務怪
 	local function fightMine(center)
 		if not S.clear(center, 600, mine) then return false end
-		worked = os.clock()
+		worked, fought = os.clock(), os.clock()
 		return true
 	end
 
@@ -71094,7 +71131,7 @@ return function(window, S)
 		local _, me = S.body()
 		return me ~= nil and S.clear(me.Position, 1500, function(model)
 			if not model:GetAttribute("BossIndicatorAwakened") then return false end
-			worked = os.clock()
+			worked, fought = os.clock(), os.clock()
 			return true
 		end)
 	end
@@ -71892,6 +71929,7 @@ return function(window, S)
 		return hint
 	end
 	local LIMIT = 240 -- 一個任務最多花四分鐘，免得卡死在同一個
+	local SHUT, LONGEST = 60, 900 -- 還沒開放的最多試多久；限時任務不管怎樣最多待多久
 	local NEW = 13 -- 清單第 13 個以後還沒實際解過，兩分半沒過就先跳過
 	for i = NEW + 1, #QUESTS do QUESTS[i].limit = QUESTS[i].limit or 150 end
 	local function start()
@@ -71986,6 +72024,11 @@ return function(window, S)
 		-- 有些任務隔一陣子才開放一次；到了發現沒開就先走，晚點再來
 		local open = words.SetActive and words.SetActive[1] == true
 		if quest.timed and result ~= "fail" and not open and os.clock() - math.max(current.at, worked) > current.patience then result = "later" end
+		-- 伺服器說沒開放、又沒有怪可打，就只試一分鐘（以前一直敲金鐘也算有進度，會卡在那裡不走）
+		if open then current.opened = true end
+		local spent = os.clock() - current.at
+		local shut = words.SetActive and not current.opened and spent > SHUT and os.clock() - fought > 15
+		if quest.timed and result ~= "fail" and (shut or spent > LONGEST) then result = "later" end
 		if result == "later" then
 			postpone(quest, why)
 			current = nil
@@ -72024,10 +72067,10 @@ return function(window, S)
 		end
 		local yes, no = {}, {}
 		for _, entry in ipairs(names) do
-			if done[entry[2]] then yes[#yes + 1] = "✔ " .. entry[1]
-			else no[#no + 1] = ((later[entry[2]] or 0) > os.clock() and "⏳ " or "✘ ") .. entry[1] end
+			if done[entry[2]] then yes[#yes + 1] = "✅ " .. entry[1]
+			else no[#no + 1] = ((later[entry[2]] or 0) > os.clock() and "⏳ " or "❌ ") .. entry[1] end
 		end
-		counted:Set(("解完：%d / %d\n✔ 解完　✘ 還沒　⏳ 還沒開放，要等"):format(#yes, #names))
+		counted:Set(("解完：%d / %d\n✅ 解完　❌ 還沒　⏳ 還沒開放，要等"):format(#yes, #names))
 		left:Set(#no > 0 and table.concat(no, "\n") or "全部解完了！")
 		solved:Set(#yes > 0 and table.concat(yes, "\n") or "還沒解過")
 	end)
@@ -72846,6 +72889,485 @@ end
 end)()
 local unload_bloxfruits = (PW_GAME and PW_GAME.add and PW_GAME.add.bloxfruits) and port_bloxfruits(window) or function() end
 
+-- tsb 分頁
+local port_tsb = (function()
+-- 最強戰場（The Strongest Battlegrounds）分頁：瞬移到對手背後，直接送封包放技能和普攻
+-- 技能：Character.Communicate 送 { Goal = "Console Move", Tool = 技能 }，和遊戲的手把按鍵同一種封包
+-- 普攻：呼叫遊戲自己的送出函式。那個封包帶著遊戲的檢查碼，這裡不自己做、也不改它
+return function(window)
+	local Players = game:GetService("Players")
+	local RunService = game:GetService("RunService")
+	local UserInputService = game:GetService("UserInputService")
+	local LP = Players.LocalPlayer
+
+	local cfg = {
+		On = false, Distance = 3, Range = 1000, Dummy = false, Return = true,
+		Skills = true, SkillGap = 0.6, Punch = true, PunchGap = 0.4,
+		Slot = { true, true, true, true },
+	}
+	local connections, alive = {}, true
+	local target, home, key, switch
+	local lastSkill, lastPunch = 0, 0
+
+	---- 自己和對手 ----
+	local function body(model)
+		local root = model and model:FindFirstChild("HumanoidRootPart")
+		local humanoid = model and model:FindFirstChildOfClass("Humanoid")
+		if root and humanoid and humanoid.Health > 0 then return root, humanoid end
+	end
+	local function usable(model, origin)
+		if not model or not model.Parent or model == LP.Character then return end
+		local root = body(model)
+		if not root then return end
+		if not Players:GetPlayerFromCharacter(model) and not cfg.Dummy then return end
+		if model:FindFirstChildOfClass("ForceField") then return end
+		if root.Position.Y < workspace.FallenPartsDestroyHeight + 50 then return end -- 正在掉出地圖的不要跟
+		local distance = (root.Position - origin).Magnitude
+		if distance <= cfg.Range then return root, distance end
+	end
+	-- 鎖住同一個人，直到他死掉或離開範圍才換下一個
+	local function choose(origin)
+		local root = usable(target, origin)
+		if root then return root end
+		target = nil
+		local live, best, near = workspace:FindFirstChild("Live"), nil, math.huge
+		for _, model in ipairs(live and live:GetChildren() or {}) do
+			local found, distance = usable(model, origin)
+			if found and distance < near then target, best, near = model, found, distance end
+		end
+		return best
+	end
+
+	---- 封包 ----
+	local sender, senderFor, nextSearch
+	-- 常數表中間有空位，table.find 會停在空位，要用 pairs 走完
+	local function isSender(f)
+		local ok, constants = pcall(debug.getconstants, f)
+		if not ok then return false end
+		local position, release = false, false
+		for _, v in pairs(constants) do
+			if v == "MousePos" then position = true elseif v == "LeftClickRelease" then release = true end
+		end
+		return position and release
+	end
+	-- 遊戲的送出函式每次重生都會換一個，所以跟著角色重找
+	local function findSender(character)
+		if senderFor == character and sender then return sender end
+		if senderFor == character and os.clock() < (nextSearch or 0) then return end
+		sender, senderFor, nextSearch = nil, character, os.clock() + 3
+		local handler = character:FindFirstChild("CharacterHandler")
+		local client = handler and handler:FindFirstChild("Client")
+		if not client or not getgc then return end
+		for _, f in ipairs(getgc(false)) do
+			if type(f) == "function" and islclosure(f) and not (isexecutorclosure and isexecutorclosure(f)) then
+				if isSender(f) then
+					local same, owner = pcall(function() return getfenv(f).script end)
+					if same and owner == client then sender = f return f end
+				end
+			end
+		end
+	end
+	local function punch(character)
+		local send = findSender(character)
+		if not send then return end
+		send({ Goal = "LeftClick" })
+		task.delay(0.05, function()
+			if character.Parent then pcall(send, { Goal = "LeftClickRelease" }) end
+		end)
+	end
+
+	-- 快捷列第 1 到 4 格；冷卻中的格子底下會有 Cooldown
+	local function readySkill()
+		local gui = LP:FindFirstChild("PlayerGui")
+		local bar = gui and gui:FindFirstChild("Hotbar")
+		bar = bar and bar:FindFirstChild("Backpack")
+		bar = bar and bar:FindFirstChild("Hotbar")
+		if not bar then return end
+		for slot = 1, 4 do
+			local frame = cfg.Slot[slot] and bar:FindFirstChild(tostring(slot))
+			local base = frame and frame:FindFirstChild("Base")
+			local label = base and base:FindFirstChild("ToolName")
+			if label and label.Text ~= "" and not base:FindFirstChild("Cooldown") then
+				for _, tool in ipairs(LP.Backpack:GetChildren()) do
+					if tool:IsA("Tool") and tool:GetAttribute("Skill")
+						and (tool.Name == label.Text or tool:GetAttribute("Name") == label.Text or tool:GetAttribute("FakeName") == label.Text) then
+						return tool
+					end
+				end
+			end
+		end
+	end
+	local function useSkill(character, tool)
+		local remote = character:FindFirstChild("Communicate")
+		if not remote then return end
+		local packet = { Goal = "Console Move", Tool = tool }
+		pcall(function() packet.CrushingPull = getrenv().shared.GetCrushingPullHit(tool) end)
+		remote:FireServer(packet)
+		task.delay(0.1, function()
+			if remote.Parent then remote:FireServer({ Goal = "Console Move End", Tool = tool }) end
+		end)
+	end
+
+	---- 執行 ----
+	local function stop()
+		local root = body(LP.Character)
+		if root and home and cfg.Return then
+			root.CFrame = home
+			root.AssemblyLinearVelocity = Vector3.zero
+		end
+		target, home = nil, nil
+	end
+	local behind = false
+	connections[#connections + 1] = RunService.Heartbeat:Connect(function()
+		behind = false
+		if not cfg.On then return end
+		local root = body(LP.Character)
+		if not root then target, home = nil, nil return end
+		local enemy = choose(root.Position)
+		if not enemy then
+			if home then stop() end
+			return
+		end
+		home = home or root.CFrame
+		-- 只取對手的水平方向：他倒地時身體是斜的，照抄會把自己塞進地板
+		local look = enemy.CFrame.LookVector * Vector3.new(1, 0, 1)
+		look = look.Magnitude > 0.05 and look.Unit or root.CFrame.LookVector
+		local position = enemy.Position - look * cfg.Distance
+		root.CFrame = CFrame.lookAt(position, position + look)
+		root.AssemblyLinearVelocity = Vector3.zero
+		behind = true
+	end)
+	task.spawn(function()
+		while alive do
+			task.wait(0.05)
+			local character = LP.Character
+			if cfg.On and behind and character then
+				local now = os.clock()
+				local ok, err = pcall(function()
+					if cfg.Skills and now - lastSkill >= cfg.SkillGap then
+						local tool = readySkill()
+						if tool then
+							lastSkill, lastPunch = now, now
+							useSkill(character, tool)
+							return
+						end
+					end
+					-- 打完四下遊戲會讓你停一下（ComboStun），那段時間送了也沒用
+					if cfg.Punch and now - lastPunch >= cfg.PunchGap and not character:FindFirstChild("ComboStun") then
+						lastPunch = now
+						punch(character)
+					end
+				end)
+				if not ok then warn("[PW] tsb: " .. tostring(err)) task.wait(1) end
+			end
+		end
+	end)
+	connections[#connections + 1] = UserInputService.InputBegan:Connect(function(input, typing)
+		if typing or not key then return end
+		if input.KeyCode == key or input.UserInputType == key then switch:Set(not switch:Get()) end
+	end)
+
+	---- 隱形：別人看到的身體被遊戲自己的一個動作移到地底，本體留在原地，所以還打得到人（也還會被打） ----
+	local HIDE_ID, HIDE_AT = "rbxassetid://80897999245441", 29.9 -- 停在這一秒時身體離本體約 103 格
+	local KEEP_MARK = "rbxassetid://14516273501" -- 遊戲「不要停掉的動作」名單裡一定有的一個，用來認出那張名單
+	local hiding = { on = false, turn = 0, connections = {} }
+	local LIMBS = { "HumanoidRootPart", "Torso", "Head", "Left Arm", "Right Arm", "Left Leg", "Right Leg" }
+	-- 自己的畫面：身體留在本體的位置，半透明加邊框，招式特效才會從手上出來、鏡頭也不會被拉到地底。
+	-- 關節的 Transform 不會同步給別人，所以改它只影響自己；姿勢由一個看不見的替身播同樣的動作算出來。
+	-- 剛重生或換角色時關節會晚到、也可能整個換新，所以要能認出「現在這六個關節」
+	local function bodyJoints(character)
+		local found, count = {}, 0
+		for _, name in ipairs({ "HumanoidRootPart", "Torso" }) do
+			local part = character:FindFirstChild(name)
+			for _, joint in ipairs(part and part:GetChildren() or {}) do
+				if joint:IsA("Motor6D") and joint.Part0 and joint.Part1 and joint.Part1.Parent == character and table.find(LIMBS, joint.Part1.Name) then
+					found[joint] = true
+					count += 1
+				end
+			end
+		end
+		return found, count
+	end
+	local function makeView(character, hideTrack)
+		local view = { mirrored = {}, joints = {}, fade = "PW_TsbHide" }
+		local puppet = Instance.new("Model")
+		puppet.Name = "View"
+		local copies = {}
+		for _, name in ipairs(LIMBS) do
+			local real = character:FindFirstChild(name)
+			if real then
+				local part = Instance.new("Part")
+				part.Name, part.Size, part.Transparency = name, real.Size, 1
+				part.CanCollide, part.CanQuery, part.CanTouch, part.CastShadow = false, false, false, false
+				part.Anchored = name == "HumanoidRootPart"
+				part.CFrame = CFrame.new(0, 5000, 0)
+				part.Parent = puppet
+				copies[real] = part
+			end
+		end
+		for real in pairs(copies) do
+			for _, joint in ipairs(real:GetChildren()) do
+				if joint:IsA("Motor6D") and copies[joint.Part0] and copies[joint.Part1] then
+					local copy = Instance.new("Motor6D")
+					copy.Name, copy.C0, copy.C1 = joint.Name, joint.C0, joint.C1
+					copy.Part0, copy.Part1 = copies[joint.Part0], copies[joint.Part1]
+					copy.Parent = copies[real]
+					view.joints[joint] = copy
+				end
+			end
+		end
+		local controller = Instance.new("AnimationController")
+		controller.Parent = puppet
+		local stand = Instance.new("Animator")
+		stand.Parent = controller
+		puppet.Parent = workspace.CurrentCamera
+		view.puppet = puppet
+
+		local outline = Instance.new("Highlight")
+		outline.Adornee = character
+		outline.FillTransparency = 1
+		outline.OutlineColor = Color3.new(1, 1, 1)
+		outline.OutlineTransparency = 0
+		outline.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		outline.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+		view.outline = outline
+
+		local real = character:FindFirstChildOfClass("Humanoid"):FindFirstChildOfClass("Animator")
+		local function mirror()
+			local seen = {}
+			for _, track in ipairs(real:GetPlayingAnimationTracks()) do
+				local animation = track.Animation
+				if track ~= hideTrack and animation and animation.AnimationId ~= HIDE_ID then
+					seen[track] = true
+					local copy = view.mirrored[track]
+					if not copy then
+						local ok, loaded = pcall(stand.LoadAnimation, stand, animation)
+						if ok then
+							copy = loaded
+							copy.Priority, copy.Looped = track.Priority, track.Looped
+							copy:Play(0, math.max(track.WeightTarget, 0.001), track.Speed)
+							copy.TimePosition = track.TimePosition
+							view.mirrored[track] = copy
+						end
+					end
+					if copy then
+						if not copy.IsPlaying then copy:Play(0, math.max(track.WeightTarget, 0.001), track.Speed) end
+						if copy.Priority ~= track.Priority then copy.Priority = track.Priority end
+						if copy.Speed ~= track.Speed then copy:AdjustSpeed(track.Speed) end
+						if math.abs(copy.WeightTarget - track.WeightTarget) > 0.01 then copy:AdjustWeight(math.max(track.WeightTarget, 0.001), 0.1) end
+						if math.abs(copy.TimePosition - track.TimePosition) > 0.12 then copy.TimePosition = track.TimePosition end
+					end
+				end
+			end
+			for track, copy in pairs(view.mirrored) do
+				if not seen[track] then
+					copy:Stop(0.1)
+					view.mirrored[track] = nil
+					task.delay(0.3, copy.Destroy, copy)
+				end
+			end
+		end
+		-- 動作算完之後、物理之前，把自己這邊的關節換回正常姿勢
+		view.step = RunService.Stepped:Connect(function()
+			if not character.Parent or character:FindFirstChild("Ragdoll") then return end
+			pcall(mirror)
+			for joint, copy in pairs(view.joints) do joint.Transform = copy.Transform end
+		end)
+		-- 鏡頭程式每一格都會重設透明度，所以排在它後面
+		RunService:BindToRenderStep(view.fade, Enum.RenderPriority.Camera.Value + 20, function()
+			for _, part in ipairs(character:GetDescendants()) do
+				if part:IsA("BasePart") then part.LocalTransparencyModifier = 0.6 end
+			end
+		end)
+		view.character = character
+		return view
+	end
+	local function clearView()
+		local view = hiding.view
+		hiding.view = nil
+		if not view then return end
+		view.step:Disconnect()
+		RunService:UnbindFromRenderStep(view.fade)
+		for _, part in ipairs(view.character:GetDescendants()) do
+			if part:IsA("BasePart") then part.LocalTransparencyModifier = 0 end
+		end
+		view.outline:Destroy()
+		view.puppet:Destroy()
+	end
+	-- 放技能時遊戲會停掉所有動作，只留名單上的；名單跟著角色走，重生要重找
+	local function keepList(character)
+		local handler = character:FindFirstChild("CharacterHandler")
+		local client = handler and handler:FindFirstChild("Client")
+		if not client or not getgc then return end
+		for _, f in ipairs(getgc(false)) do
+			if type(f) == "function" and islclosure(f) and not (isexecutorclosure and isexecutorclosure(f)) then
+				local ok, constants = pcall(debug.getconstants, f)
+				local stops = false
+				for _, v in pairs(ok and constants or {}) do if v == "GetPlayingAnimationTracks" then stops = true break end end
+				if stops then
+					local same, owner = pcall(function() return getfenv(f).script end)
+					if same and owner == client then
+						for _, value in pairs(debug.getupvalues(f)) do
+							if type(value) == "table" then
+								for _, id in pairs(value) do if id == KEEP_MARK then return value end end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	-- 停掉和重播不能在同一格，時間點也要多送幾次，不然別人那邊會停在第 0 秒、看得到人
+	local function playHide()
+		local track = hiding.track
+		if not track then return end
+		hiding.turn += 1
+		local mine = hiding.turn
+		local function current() return hiding.on and hiding.track == track and hiding.turn == mine end
+		hiding.busy = true
+		track:Stop(0)
+		RunService.Heartbeat:Wait()
+		RunService.Heartbeat:Wait()
+		if current() then
+			track:Play(0, 100, 0)
+			for i = 0, 11 do
+				if not current() then break end
+				track.TimePosition = HIDE_AT + (i % 2) * 0.02
+				RunService.Heartbeat:Wait()
+			end
+		end
+		if hiding.turn == mine then hiding.busy = false end
+	end
+	local function clearHide()
+		hiding.turn += 1
+		hiding.busy = false
+		for _, c in ipairs(hiding.connections) do c:Disconnect() end
+		table.clear(hiding.connections)
+		if hiding.track then pcall(function() hiding.track:Stop(0) hiding.track:Destroy() end) end
+		local at = hiding.list and table.find(hiding.list, HIDE_ID)
+		if at then table.remove(hiding.list, at) end
+		clearView()
+		hiding.track, hiding.list, hiding.character = nil, nil, nil
+	end
+	local applyHide
+	function applyHide(character)
+		clearHide()
+		hiding.character = character
+		local function current() return hiding.on and hiding.character == character and character.Parent ~= nil end
+		local humanoid = character:WaitForChild("Humanoid", 10)
+		local animator = humanoid and humanoid:WaitForChild("Animator", 10)
+		if not animator or not current() then return end
+		if humanoid.RigType ~= Enum.HumanoidRigType.R6 then warn("[PW] 隱形只支援 R6 角色") return end
+		local animation = Instance.new("Animation")
+		animation.AnimationId = HIDE_ID
+		local track = animator:LoadAnimation(animation)
+		track.Priority = Enum.AnimationPriority.Action4
+		track.Looped = true
+		local waited = os.clock()
+		while track.Length == 0 and current() and os.clock() - waited < 10 do task.wait() end
+		if track.Length == 0 or not current() then track:Destroy() return end
+		hiding.track = track
+		while current() and select(2, bodyJoints(character)) < 6 and os.clock() - waited < 10 do task.wait() end
+		if not current() then return end
+		hiding.view = makeView(character, track)
+		hiding.connections = {
+			-- 倒地那兩秒藏不住，站起來馬上藏回去
+			character.ChildRemoved:Connect(function(child)
+				if child.Name == "Ragdoll" and current() and not character:FindFirstChild("Ragdoll") then playHide() end
+			end),
+		}
+		task.spawn(playHide)
+		-- 巡邏：重生那幾秒遊戲會自己停掉動作，發現沒在藏就重播，重播兩次無效就整個重來
+		task.spawn(function()
+			local started, misses, nextList, synced = os.clock(), 0, 0, false
+			while true do
+				task.wait(0.15)
+				if not current() or hiding.track ~= track then return end
+				if humanoid.Health > 0 and hiding.view and not character:FindFirstChild("Ragdoll") then
+					local joints, count = bodyJoints(character)
+					local same = true
+					for joint in pairs(joints) do if not hiding.view.joints[joint] then same = false break end end
+					if count >= 6 and not same then
+						clearView()
+						hiding.view = makeView(character, track)
+					end
+				end
+				if humanoid.Health > 0 and not hiding.busy and not character:FindFirstChild("Ragdoll") then
+					if not hiding.list and os.clock() >= nextList and os.clock() - started < 15 then
+						nextList = os.clock() + 0.5
+						local list = keepList(character)
+						if list then
+							if not table.find(list, HIDE_ID) then table.insert(list, HIDE_ID) end
+							hiding.list = list
+						end
+					end
+					if not track.IsPlaying then
+						misses += 1
+						if misses > 2 then task.spawn(applyHide, character) return end
+						playHide()
+					elseif not synced and os.clock() - started > 1.5 then
+						synced = true -- 剛套用時別人那邊可能還沒準備好，補送一次時間點（不停掉重播，免得閃一下）
+						for i = 0, 11 do
+							if not current() or hiding.track ~= track or hiding.busy then break end
+							track.TimePosition = HIDE_AT + (i % 2) * 0.02
+							RunService.Heartbeat:Wait()
+						end
+					else
+						misses = 0
+					end
+				end
+			end
+		end)
+	end
+	local function setHide(value)
+		hiding.on = value
+		if not value then clearHide() return end
+		if LP.Character then task.spawn(applyHide, LP.Character) end
+	end
+	connections[#connections + 1] = LP.CharacterAdded:Connect(function(character)
+		if hiding.on then applyHide(character) end
+	end)
+
+	---- 介面 ----
+	local page = window:CreatePage({ Label = "背後攻擊", Icon = window.TabIcon and window.TabIcon("swords") or "" })
+	local main = page:CreateSection({ Name = "瞬移到背後", Key = "TSB main", Size = 280, Side = "Left" })
+	-- 不記住開關，免得一進遊戲就自己衝出去
+	switch = main:CreateToggle({ Name = "啟用背後攻擊", State = false, NoSave = true, Callback = function(v)
+		if cfg.On and not v then cfg.On = false stop() end
+		cfg.On = v
+	end })
+	main:CreateKeybind({ Name = "背後攻擊鍵", State = { "KeyCode", "T" }, Mode = "Toggle", Callback = function(value)
+		key = value and value[1] and Enum[value[1]][value[2]] or nil
+	end })
+	main:CreateSlider({ Name = "離背後幾格", Min = 1, Max = 10, State = cfg.Distance, Decimals = 0.5, Callback = function(v) cfg.Distance = v end })
+	main:CreateSlider({ Name = "找人範圍 (格)", Min = 20, Max = 2000, State = cfg.Range, Decimals = 1, Callback = function(v) cfg.Range = v end })
+	main:CreateToggle({ Name = "也打假人", State = cfg.Dummy, Callback = function(v) cfg.Dummy = v end })
+	main:CreateToggle({ Name = "結束後回到原位", State = cfg.Return, Callback = function(v) cfg.Return = v end })
+
+	-- 不記住開關：每次載入都是關的
+	main:CreateToggle({ Name = "隱形", State = false, NoSave = true, Callback = setHide })
+
+	local punches = page:CreateSection({ Name = "自動普攻", Key = "TSB punch", Size = 110, Side = "Right" })
+	punches:CreateToggle({ Name = "啟用自動普攻", State = cfg.Punch, Callback = function(v) cfg.Punch = v end })
+	punches:CreateSlider({ Name = "普攻間隔 (秒)", Min = 0.1, Max = 1.5, State = cfg.PunchGap, Decimals = 0.05, Callback = function(v) cfg.PunchGap = v end })
+
+	local skills = page:CreateSection({ Name = "自動技能", Key = "TSB skill", Size = 230, Side = "Right" })
+	skills:CreateToggle({ Name = "啟用自動技能", State = cfg.Skills, Callback = function(v) cfg.Skills = v end })
+	skills:CreateSlider({ Name = "技能間隔 (秒)", Min = 0.2, Max = 5, State = cfg.SkillGap, Decimals = 0.1, Callback = function(v) cfg.SkillGap = v end })
+	for slot, name in ipairs({ "使用技能 1", "使用技能 2", "使用技能 3", "使用技能 4" }) do
+		skills:CreateToggle({ Name = name, State = true, Callback = function(v) cfg.Slot[slot] = v end })
+	end
+
+	return function()
+		alive = false
+		for _, c in ipairs(connections) do c:Disconnect() end
+		setHide(false)
+		if cfg.On then cfg.On = false stop() end
+	end
+end
+end)()
+local unload_tsb = (PW_GAME and PW_GAME.add and PW_GAME.add.tsb) and port_tsb(window) or function() end
+
 -- 設定分頁（放在最後一格，要在其他控制項都建好之後）
 local settings = (function()
 -- 設定分頁：選單按鍵、主題、通知、設定檔
@@ -73274,7 +73796,37 @@ return function(window, library, createKeyList, createWatermark, createTextTools
 		local env = getgenv and getgenv() or _G
 		local queue = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
 		local enabled, queued = true, false
-		local loader = [==[
+		-- PW_BOOT：由 LxY 分流開的，換場後要從那邊回來（game_gate.lua）
+		local body = [==[
+do
+	local hui = nil
+	pcall(function() hui = gethui() end)
+	if typeof(hui) ~= "Instance" then hui = game:GetService("CoreGui") end
+	local function has(name)
+		local found = nil
+		pcall(function() found = hui:FindFirstChild(name) end)
+		return found ~= nil
+	end
+	-- one per server, however many copies were queued
+	if has("PWBootClaim") then return end
+	pcall(function()
+		local claim = Instance.new("Folder")
+		claim.Name = "PWBootClaim"
+		claim.Parent = hui
+	end)
+	local players = game:GetService("Players")
+	while not players.LocalPlayer do task.wait() end
+	local queue = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
+	local key = type(script_key) == "string" and script_key ~= "" and string.format("script_key=%q ", script_key) or ""
+	if key ~= "" then pcall(function() getgenv().script_key = script_key end) end
+	local sent = false
+	-- teleported again before the script is up: it cannot queue for itself yet
+	players.LocalPlayer.OnTeleport:Connect(function(state)
+		if state == Enum.TeleportState.Failed then sent = false return end
+		if sent or not queue or has("PW_GATE") or has("LxYUniversalClaim") then return end
+		sent = pcall(queue, key .. string.format("local SELF=%q\n", SELF) .. SELF)
+	end)
+end
 task.spawn(function()
 	if not game:IsLoaded() then game.Loaded:Wait() end
 	local Players = game:GetService("Players")
@@ -73285,7 +73837,10 @@ task.spawn(function()
 	while not player.Character and waited < 10 do waited = waited + task.wait(0.25) end
 	task.wait(2)
 	for attempt = 1, 3 do
-		local ok, source = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/kylekyle10334-cmd/23/main/pw_universal.lua") end)
+		local ok, source = pcall(function()
+			if isfile and isfile("pw_universal.lua") then return readfile("pw_universal.lua") end
+			return game:HttpGet("https://raw.githubusercontent.com/kylekyle10334-cmd/23/main/pw_universal.lua")
+		end)
 		local chunk = ok and loadstring(source)
 		if chunk then chunk() return end
 		task.wait(3)
@@ -73293,6 +73848,7 @@ task.spawn(function()
 	warn("[PW] 自動載入失敗：抓不到腳本")
 end)
 ]==]
+		local loader = env.PW_BOOT or (string.format("local SELF=%q\n", body) .. body)
 		menu:CreateToggle({Name = "傳送後自動載入", State = true, Callback = function(v) enabled = v end})
 		if env.PW_TP_CONN then env.PW_TP_CONN:Disconnect() end
 		env.PW_TP_CONN = game:GetService("Players").LocalPlayer.OnTeleport:Connect(function(state)
@@ -74142,16 +74698,16 @@ local EN = {
 	["Saber 劍（第一海）"] = "Saber (Sea 1)",
 	["Tushita（拿到聖火炬後）"] = "Tushita (needs Holy Torch)",
 	["rip_indra（含踩色塊）"] = "rip_indra (with haki pads)",
-	["✔ 你學過了，換回來不用錢"] = "✔ Already learned, switching is free",
-	["✔ 你已經有了"] = "✔ You already own it",
-	["✔ 你現在就是用這個"] = "✔ You are using this now",
-	["✔ 可以買"] = "✔ You can buy it",
-	["✔ 材料夠了，去找鐵匠"] = "✔ Enough materials, go to the Blacksmith",
-	["✔ 解完　✘ 還沒　⏳ 還沒開放，要等"] = "✔ done　✘ not yet　⏳ not open yet",
-	["✔ 錢夠，可以買"] = "✔ You can afford it",
-	["✘ 材料還不夠"] = "✘ Not enough materials yet",
-	["✘ 還不能買：條件還沒到"] = "✘ Not yet: requirements not met",
-	["✘ 還不能買：要先解任務"] = "✘ Not yet: do the quest first",
+	["✅ 你學過了，換回來不用錢"] = "✅ Already learned, switching is free",
+	["✅ 你已經有了"] = "✅ You already own it",
+	["✅ 你現在就是用這個"] = "✅ You are using this now",
+	["✅ 可以買"] = "✅ You can buy it",
+	["✅ 材料夠了，去找鐵匠"] = "✅ Enough materials, go to the Blacksmith",
+	["✅ 解完　❌ 還沒　⏳ 還沒開放，要等"] = "✅ done　❌ not yet　⏳ not open yet",
+	["✅ 錢夠，可以買"] = "✅ You can afford it",
+	["❌ 材料還不夠"] = "❌ Not enough materials yet",
+	["❌ 還不能買：條件還沒到"] = "❌ Not yet: requirements not met",
+	["❌ 還不能買：要先解任務"] = "❌ Not yet: do the quest first",
 	["「打附近所有的怪」找多遠"] = "\"Everything nearby\" range",
 	["「開始」分頁的「等級夠了自動去下一海」會做一樣的事，開那個就好。"] = "The next-sea switch on the Start page does the same thing.",
 	["一下打到整群（鐵錘這類武器才行）"] = "Hit the whole group (hammer-type weapons only)",
@@ -75566,10 +76122,29 @@ local EN = {
 	["你現在練到（每種要 "] = "Your mastery (each needs ",
 	["）："] = "):",
 	["：還沒學"] = ": not learned",
-	["✔ %s：%d"] = "✔ %s: %d",
-	["✘ %s：%d，還差 %d"] = "✘ %s: %d, %d to go",
-	["✔ 材料%s：%d／%d"] = "✔ Material %s: %d/%d",
-	["✘ 材料%s：%d／%d"] = "✘ Material %s: %d/%d",
+	["✅ %s：%d"] = "✅ %s: %d",
+	["❌ %s：%d，還差 %d"] = "❌ %s: %d, %d to go",
+	["✅ 材料%s：%d／%d"] = "✅ Material %s: %d/%d",
+	["❌ 材料%s：%d／%d"] = "❌ Material %s: %d/%d",
+	["背後攻擊"] = "Behind Attack",
+	["瞬移到背後"] = "Teleport Behind",
+	["啟用背後攻擊"] = "Enable Behind Attack",
+	["背後攻擊鍵"] = "Behind Attack Key",
+	["離背後幾格"] = "Distance Behind",
+	["找人範圍 (格)"] = "Search Range (studs)",
+	["也打假人"] = "Include Dummies",
+	["結束後回到原位"] = "Return When Done",
+	["自動普攻"] = "Auto Punch",
+	["啟用自動普攻"] = "Enable Auto Punch",
+	["普攻間隔 (秒)"] = "Punch Interval (s)",
+	["自動技能"] = "Auto Skills",
+	["啟用自動技能"] = "Enable Auto Skills",
+	["技能間隔 (秒)"] = "Skill Interval (s)",
+	["使用技能 1"] = "Use Skill 1",
+	["使用技能 2"] = "Use Skill 2",
+	["使用技能 3"] = "Use Skill 3",
+	["使用技能 4"] = "Use Skill 4",
+	["隱形"] = "Hide Body",
 	["競技場 Colosseum"] = "Colosseum",
 	["沙漠 Desert"] = "Desert",
 	["噴泉城 Fountain City"] = "Fountain City",
@@ -75884,7 +76459,7 @@ local PREFIX = {
 	["已自動載入 "] = "Auto loaded ",
 	["這是什麼："] = "What it is: ", ["價錢："] = "Price: ", ["條件："] = "Needs: ", ["現在："] = "Now: ",
 	["等級："] = "Level: ", ["錢："] = "Money: ", ["碎片："] = "Fragments: ", ["下一步："] = "Next: ", ["用途："] = "Used for: ", ["值得刷嗎："] = "Worth farming? ",
-	["你有幾個："] = "You have: ", ["哪裡打得到："] = "Drops in: ", ["你的武器："] = "Your weapon: ", ["升級要："] = "Upgrade needs: ", ["升級後："] = "After upgrade: ", ["✔ "] = "✔ ", ["✘ "] = "✘ ", ["⏳ "] = "⏳ ", ["解完："] = "Solved: ",
+	["你有幾個："] = "You have: ", ["哪裡打得到："] = "Drops in: ", ["你的武器："] = "Your weapon: ", ["升級要："] = "Upgrade needs: ", ["升級後："] = "After upgrade: ", ["✅ "] = "✅ ", ["❌ "] = "❌ ", ["⏳ "] = "⏳ ", ["解完："] = "Solved: ",
 }
 
 return function(menuGui, otherGuis)
@@ -76017,6 +76592,7 @@ local function PW_UNLOAD_SELF()
 	guard("unload_bladeskin", function() unload_bladeskin() end)
 	guard("unload_apl", function() unload_apl() end)
 	guard("unload_bloxfruits", function() unload_bloxfruits() end)
+	guard("unload_tsb", function() unload_tsb() end)
 	guard("do", function() do
 		local env = getgenv and getgenv() or _G
 		if env.PW_TP_CONN then env.PW_TP_CONN:Disconnect() env.PW_TP_CONN = nil end
