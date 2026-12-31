@@ -57443,7 +57443,19 @@ return function(window)
 	local ROOT, FOLDER = "MyUI", "MyUI/routes"
 	local hasFiles = writefile and readfile and isfile and listfiles and makefolder and isfolder and delfile
 	local memory = {}
-	local function filePath(name) return FOLDER .. "/" .. game.PlaceId .. "_" .. name .. ".json" end
+	-- Lynx 的檔名不能有中文：名字有中文時改用 u8_ 加十六進位存，清單上再換回來
+	local function filePath(name)
+		if name:find("[\128-\255]") then
+			name = "u8_" .. name:gsub(".", function(c) return string.format("%02x", c:byte()) end)
+		end
+		return FOLDER .. "/" .. game.PlaceId .. "_" .. name .. ".json"
+	end
+	local function shownName(file)
+		local hex = file:match("^u8_(%x+)$")
+		if not hex or #hex % 2 == 1 then return file end
+		local name = hex:gsub("%x%x", function(pair) return string.char(tonumber(pair, 16)) end)
+		return utf8.len(name) and name or file
+	end
 	local function routeNames()
 		local names = {}
 		if hasFiles then
@@ -57451,7 +57463,7 @@ return function(window)
 				if not isfolder(FOLDER) then return end
 				for _, file in ipairs(listfiles(FOLDER)) do
 					local name = file:match("[^/\\]+$"):match("^" .. game.PlaceId .. "_(.+)%.json$")
-					if name then names[#names + 1] = name end
+					if name then names[#names + 1] = shownName(name) end
 				end
 			end)
 		else
@@ -73009,9 +73021,11 @@ return function(window)
 	-- 會把人打飛的技能放過一次就記住，之後排到最後當收尾
 	local launchers = {} -- [技能名] = true
 	local swingAt, swingFor, linkAt = 0, nil, 0 -- linkAt：上一次用 Q 接招的時間
+	local countAt = 0 -- 遊戲上一次更新「上一拳時間」是什麼時候；連打型的技能打的時候會一直更新
 	local function watchSwing(character)
 		if swingFor == character then return end
-		swingFor, swingAt = character, 0
+		swingFor, swingAt, countAt = character, 0, 0
+		connections[#connections + 1] = character:GetAttributeChangedSignal("ComboTimer"):Connect(function() countAt = os.clock() end)
 		connections[#connections + 1] = character:GetAttributeChangedSignal("Combo"):Connect(function() swingAt = os.clock() end)
 	end
 	local function learn(tool, enemy)
@@ -73115,6 +73129,11 @@ return function(window)
 					local down = target and target:FindFirstChild("Ragdoll")
 					local fresh = swingAt > math.max(lastSkill, linkAt) and now - swingAt < 1.2 -- 這一輪普攻還接得上
 					local third = fresh and character:GetAttribute("Combo") == 4 -- 遊戲記的是「下一下是第幾下」
+					-- 連打型的技能（Bald 第 2 招）打完還停在第 3 下，不用等歸零：0.2 秒沒再更新就是打完了，馬上接下一個
+					local since = now - countAt
+					local after = not down and countAt > lastSkill + 0.15 and math.max(lastSkill, swingAt) == lastSkill and lastSkill > linkAt
+						and since >= 0.2 and since < 1 and character:GetAttribute("Combo") == 4
+					third = third or after
 					-- 倒地時按 Q 是脫身，要往旁邊；平常往前衝會打人
 					local fallen = character:FindFirstChild("Ragdoll")
 					if cfg.Dash and now - lastDash >= 0.5 and (not combo or fallen) then
@@ -73752,14 +73771,26 @@ return function(window, library, createKeyList, createWatermark, createTextTools
 		return true
 	end
 
-	local function path(name) return CONFIGS .. "/" .. name .. ".json" end
+	-- 有的執行器（Lynx）檔名不能有中文，一寫就報錯。名字有中文時檔名改成 u8_ 加十六進位，清單上再換回來
+	local function path(name)
+		if name:find("[\128-\255]") then
+			name = "u8_" .. name:gsub(".", function(c) return string.format("%02x", c:byte()) end)
+		end
+		return CONFIGS .. "/" .. name .. ".json"
+	end
+	local function shownName(file)
+		local hex = file:match("^u8_(%x+)$")
+		if not hex or #hex % 2 == 1 then return file end
+		local name = hex:gsub("%x%x", function(pair) return string.char(tonumber(pair, 16)) end)
+		return utf8.len(name) and name or file
+	end
 	local function list()
 		local names = {}
 		if hasFiles then
 			pcall(function()
 				for _, file in ipairs(listfiles(CONFIGS)) do
 					local name = file:match("([^/\\]+)%.json$")
-					if name then names[#names + 1] = name end
+					if name then names[#names + 1] = shownName(name) end
 				end
 			end)
 		else
