@@ -73441,7 +73441,7 @@ return function(window)
 	local page = window:CreatePage({ Label = "背後攻擊", Icon = window.TabIcon and window.TabIcon("swords") or "" })
 	local main = page:CreateSection({ Name = "瞬移到背後", Key = "TSB main", Size = 280, Side = "Left" })
 	-- 不記住開關，免得一進遊戲就自己衝出去
-	switch = main:CreateToggle({ Name = "啟用背後攻擊", State = false, NoSave = true, Callback = function(v)
+	switch = main:CreateToggle({ Name = "啟用背後攻擊", State = false, Callback = function(v)
 		if cfg.On and not v then cfg.On = false stop() end
 		cfg.On = v
 	end })
