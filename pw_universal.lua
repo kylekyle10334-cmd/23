@@ -72903,11 +72903,11 @@ return function(window)
 	local cfg = {
 		On = false, Distance = 3, Range = 1000, Dummy = false, Return = true,
 		Skills = true, SkillGap = 0.6, Punch = true, PunchGap = 0.4,
-		Slot = { true, true, true, true },
+		Slot = { true, true, true, true }, Ult = true, UltFirst = 3, Dash = true, Combo = true,
 	}
 	local connections, alive = {}, true
 	local target, home, key, switch
-	local lastSkill, lastPunch = 0, 0
+	local lastSkill, lastPunch, lastUlt, lastDash = 0, 0, 0, 0
 
 	---- 自己和對手 ----
 	local function body(model)
@@ -72939,33 +72939,62 @@ return function(window)
 	end
 
 	---- 封包 ----
-	local sender, senderFor, nextSearch
-	-- 常數表中間有空位，table.find 會停在空位，要用 pairs 走完
-	local function isSender(f)
-		local ok, constants = pcall(debug.getconstants, f)
-		if not ok then return false end
-		local position, release = false, false
-		for _, v in pairs(constants) do
-			if v == "MousePos" then position = true elseif v == "LeftClickRelease" then release = true end
-		end
-		return position and release
-	end
-	-- 遊戲的送出函式每次重生都會換一個，所以跟著角色重找
-	local function findSender(character)
-		if senderFor == character and sender then return sender end
-		if senderFor == character and os.clock() < (nextSearch or 0) then return end
-		sender, senderFor, nextSearch = nil, character, os.clock() + 3
+	-- 在遊戲的角色程式裡找「常數同時有這兩個字」的函式。每次重生都會換一個，所以跟著角色重找
+	local found, foundFor = {}, nil -- [種類] = { 函式, 下次再找的時間 }
+	local function findGame(character, kind, first, second)
+		if foundFor ~= character then found, foundFor = {}, character end
+		local entry = found[kind]
+		if entry and (entry.run or os.clock() < entry.again) then return entry.run end
+		entry = { again = os.clock() + 3 }
+		found[kind] = entry
 		local handler = character:FindFirstChild("CharacterHandler")
 		local client = handler and handler:FindFirstChild("Client")
 		if not client or not getgc then return end
 		for _, f in ipairs(getgc(false)) do
 			if type(f) == "function" and islclosure(f) and not (isexecutorclosure and isexecutorclosure(f)) then
-				if isSender(f) then
+				local ok, constants = pcall(debug.getconstants, f)
+				local one, two = false, false
+				-- 常數表中間有空位，table.find 會停在空位，要用 pairs 走完
+				for _, v in pairs(ok and constants or {}) do
+					if v == first then one = true elseif v == second then two = true end
+				end
+				if one and two then
 					local same, owner = pcall(function() return getfenv(f).script end)
-					if same and owner == client then sender = f return f end
+					if same and owner == client then entry.run = f return f end
 				end
 			end
 		end
+	end
+	local function findSender(character) return findGame(character, "send", "MousePos", "LeftClickRelease") end
+	-- Q：遊戲自己的衝刺函式，冷卻和能不能衝都由它判斷。0 往前、90 往右
+	-- 函式裡第 13 個變數是上一次往前衝的時間（冷卻 5 秒）；衝完它有變才算真的衝出去
+	local function dashedAt(run)
+		local ok, at = pcall(debug.getupvalue, run, 13)
+		return ok and type(at) == "number" and at or nil
+	end
+	local function dash(character, angle)
+		local run = findGame(character, "dash", "Dashh", "SideDashDisable")
+		if not run then return false end
+		local before = dashedAt(run)
+		pcall(run, angle)
+		return before == nil or dashedAt(run) ~= before
+	end
+	local function dashReady(character)
+		local run = findGame(character, "dash", "Dashh", "SideDashDisable")
+		if not run then return false end
+		local at = dashedAt(run)
+		if at then return tick() - at >= 5.05 end
+		return os.clock() - lastDash >= 5.2
+	end
+	-- 大招：能量滿 100 才送，和遊戲畫面上那顆大招按鈕同一個封包
+	local function ultReady(character)
+		return (LP:GetAttribute("Ultimate") or 0) >= 100 and not character:GetAttribute("Ulted")
+	end
+	local function useUlt(character)
+		local remote = character:FindFirstChild("Communicate")
+		local humanoid = character:FindFirstChildOfClass("Humanoid")
+		if not remote or not humanoid then return end
+		remote:FireServer({ Goal = "KeyPress", Key = Enum.KeyCode.G, MoveDirection = humanoid.MoveDirection, Tick = 1 })
 	end
 	local function punch(character)
 		local send = findSender(character)
@@ -72976,6 +73005,26 @@ return function(window)
 		end)
 	end
 
+	-- 連招：第 4 下普攻會把人打飛，所以打 3 下就接技能；放完技能段數會重算，可以再打 3 下
+	-- 會把人打飛的技能放過一次就記住，之後排到最後當收尾
+	local launchers = {} -- [技能名] = true
+	local swingAt, swingFor, linkAt = 0, nil, 0 -- linkAt：上一次用 Q 接招的時間
+	local function watchSwing(character)
+		if swingFor == character then return end
+		swingFor, swingAt = character, 0
+		connections[#connections + 1] = character:GetAttributeChangedSignal("Combo"):Connect(function() swingAt = os.clock() end)
+	end
+	local function learn(tool, enemy)
+		local name, started = tool.Name, os.clock()
+		if launchers[name] or not enemy or enemy:FindFirstChild("Ragdoll") then return end
+		task.spawn(function()
+			while alive and os.clock() - started < 2.5 do
+				if not body(enemy) or swingAt > started then return end -- 他死掉也會倒，那不算這招打飛的；又揮拳了也分不清
+				if enemy:FindFirstChild("Ragdoll") then launchers[name] = true return end
+				task.wait(0.05)
+			end
+		end)
+	end
 	-- 快捷列第 1 到 4 格；冷卻中的格子底下會有 Cooldown
 	local function readySkill()
 		local gui = LP:FindFirstChild("PlayerGui")
@@ -72983,7 +73032,14 @@ return function(window)
 		bar = bar and bar:FindFirstChild("Backpack")
 		bar = bar and bar:FindFirstChild("Hotbar")
 		if not bar then return end
-		for slot = 1, 4 do
+		-- 有的角色大招只能放一次技能就結束，所以開大時先放選好的那一招
+		local order = { 1, 2, 3, 4 }
+		if LP.Character and LP.Character:GetAttribute("Ulted") then
+			table.remove(order, cfg.UltFirst)
+			table.insert(order, 1, cfg.UltFirst)
+		end
+		local later -- 連招時先留著的收尾技能
+		for _, slot in ipairs(order) do
 			local frame = cfg.Slot[slot] and bar:FindFirstChild(tostring(slot))
 			local base = frame and frame:FindFirstChild("Base")
 			local label = base and base:FindFirstChild("ToolName")
@@ -72991,11 +73047,14 @@ return function(window)
 				for _, tool in ipairs(LP.Backpack:GetChildren()) do
 					if tool:IsA("Tool") and tool:GetAttribute("Skill")
 						and (tool.Name == label.Text or tool:GetAttribute("Name") == label.Text or tool:GetAttribute("FakeName") == label.Text) then
-						return tool
+						if not (cfg.Combo and launchers[tool.Name]) or LP.Character:GetAttribute("Ulted") then return tool end
+						later = later or tool
+						break
 					end
 				end
 			end
 		end
+		return later
 	end
 	local function useSkill(character, tool)
 		local remote = character:FindFirstChild("Communicate")
@@ -73044,15 +73103,46 @@ return function(window)
 			if cfg.On and behind and character then
 				local now = os.clock()
 				local ok, err = pcall(function()
-					if cfg.Skills and now - lastSkill >= cfg.SkillGap then
+					if cfg.Ult and now - lastUlt >= 1 and ultReady(character) then
+						lastUlt = now
+						useUlt(character)
+						return
+					end
+					-- 開大動作還在做（身上有保護罩那兩秒多）先別送，等招式換成大招版再放
+					if now - lastUlt < 0.6 or now - lastUlt < 8 and (character:FindFirstChildOfClass("ForceField") or character:FindFirstChild("Freeze")) then return end
+					local combo = cfg.Combo and cfg.Punch and (cfg.Skills or cfg.Dash) and not character:GetAttribute("Ulted")
+					watchSwing(character)
+					local down = target and target:FindFirstChild("Ragdoll")
+					local fresh = swingAt > math.max(lastSkill, linkAt) and now - swingAt < 1.2 -- 這一輪普攻還接得上
+					local third = fresh and character:GetAttribute("Combo") == 4 -- 遊戲記的是「下一下是第幾下」
+					-- 倒地時按 Q 是脫身，要往旁邊；平常往前衝會打人
+					local fallen = character:FindFirstChild("Ragdoll")
+					if cfg.Dash and now - lastDash >= 0.5 and (not combo or fallen) then
+						lastDash = now
+						dash(character, fallen and 90 or 0)
+					end
+					-- 第 3 下打到之後用 Q 接：對手會被撞退但不會倒，人一直貼在他背後，等段數歸零再打 3 下
+					if combo and third and cfg.Dash and not fallen and dashReady(character) then
+						if now - swingAt < 0.25 then return end
+						lastDash = now
+						if dash(character, 0) then linkAt = now return end
+					end
+					if cfg.Skills and now - lastSkill >= cfg.SkillGap and (not combo or third) then
 						local tool = readySkill()
 						if tool then
+							-- 第 3 下揮出去約 0.25 秒才打到，等打到再接
+							if combo and now - swingAt < 0.25 then return end
+							learn(tool, target)
 							lastSkill, lastPunch = now, now
 							useSkill(character, tool)
 							return
 						end
 					end
 					-- 打完四下遊戲會讓你停一下（ComboStun），那段時間送了也沒用
+					if combo and down then return end -- 他倒在地上打不到，等他起來再從第 1 下打
+					-- 剛放完技能或 Q 時段數還停在第 4 下，馬上揮會把人打飛；上一拳過 1 秒遊戲就從第 1 下重算
+					if combo and math.max(lastSkill, linkAt) > swingAt and character:GetAttribute("Combo") == 4
+						and workspace:GetServerTimeNow() - (character:GetAttribute("ComboTimer") or 0) <= 1.05 then return end
 					if cfg.Punch and now - lastPunch >= cfg.PunchGap and not character:FindFirstChild("ComboStun") then
 						lastPunch = now
 						punch(character)
@@ -73345,18 +73435,24 @@ return function(window)
 	main:CreateToggle({ Name = "結束後回到原位", State = cfg.Return, Callback = function(v) cfg.Return = v end })
 
 	-- 不記住開關：每次載入都是關的
-	main:CreateToggle({ Name = "隱形", State = false, NoSave = true, Callback = setHide })
+	main:CreateToggle({ Name = "隱形", State = false, Callback = setHide })
 
 	local punches = page:CreateSection({ Name = "自動普攻", Key = "TSB punch", Size = 110, Side = "Right" })
 	punches:CreateToggle({ Name = "啟用自動普攻", State = cfg.Punch, Callback = function(v) cfg.Punch = v end })
 	punches:CreateSlider({ Name = "普攻間隔 (秒)", Min = 0.1, Max = 1.5, State = cfg.PunchGap, Decimals = 0.05, Callback = function(v) cfg.PunchGap = v end })
 
-	local skills = page:CreateSection({ Name = "自動技能", Key = "TSB skill", Size = 230, Side = "Right" })
+	local skills = page:CreateSection({ Name = "自動技能", Key = "TSB skill", Size = 260, Side = "Right" })
 	skills:CreateToggle({ Name = "啟用自動技能", State = cfg.Skills, Callback = function(v) cfg.Skills = v end })
+	skills:CreateToggle({ Name = "連招 (3 下接 Q 或技能)", State = cfg.Combo, Callback = function(v) cfg.Combo = v end })
 	skills:CreateSlider({ Name = "技能間隔 (秒)", Min = 0.2, Max = 5, State = cfg.SkillGap, Decimals = 0.1, Callback = function(v) cfg.SkillGap = v end })
 	for slot, name in ipairs({ "使用技能 1", "使用技能 2", "使用技能 3", "使用技能 4" }) do
 		skills:CreateToggle({ Name = name, State = true, Callback = function(v) cfg.Slot[slot] = v end })
 	end
+
+	local extra = page:CreateSection({ Name = "大招和 Q", Key = "TSB extra", Size = 140, Side = "Right" })
+	extra:CreateToggle({ Name = "能量滿自動開大", State = cfg.Ult, Callback = function(v) cfg.Ult = v end })
+	extra:CreateDropdown({ Name = "大招先放第幾招", State = cfg.UltFirst, Options = { "第 1 招", "第 2 招", "第 3 招", "第 4 招" }, Callback = function(v) cfg.UltFirst = v end })
+	extra:CreateToggle({ Name = "自動用 Q 衝刺", State = cfg.Dash, Callback = function(v) cfg.Dash = v end })
 
 	return function()
 		alive = false
@@ -73934,20 +74030,31 @@ end)
 		end
 		ready = wasReady
 	end
+	-- 換到哪一個設定檔，自動儲存和自動載入就跟著換，不然下次進來讀到的還是舊的那個
+	local function follow(name)
+		if state.AutoSave then state.AutoSaveName = name end
+		if state.AutoLoad then state.AutoLoadName = name end
+		saveState()
+		refresh(name)
+	end
 	profiles:CreateButton({Name = "建立設定檔", Callback = function()
 		local name = cfg.Name:gsub('[\\/:%*%?"<>|%.]', ""):match("^%s*(.-)%s*$")
 		if name == "" then notify("請先輸入名稱") return end
-		if read(name) then notify("已經有同名的設定檔") return end
-		if write(name) then refresh(name) notify("已建立 " .. name) else notify("建立失敗") end
+		local existed = read(name) ~= nil -- 打已經有的名字就當成存到那一個
+		if write(name) then follow(name) notify((existed and "已儲存 " or "已建立 ") .. name) else notify("儲存失敗") end
 	end})
 	picker = profiles:CreateDropdown({Name = "設定檔", State = 1, Options = { "(無)" }, NoSave = true, Callback = function(v) cfg.Selected = v end})
 	profiles:CreateButton({Name = "重新整理清單", Callback = function() refresh() end})
 	profiles:CreateButton({Name = "載入選取的設定檔", Confirm = true, Callback = function()
-		local json = selected() and read(selected())
-		if json and apply(json) then notify("已載入 " .. selected()) else notify("載入失敗") end
+		local name = selected()
+		local json = name and read(name)
+		if not json then notify("載入失敗") return end
+		follow(name) -- 先換過去再套用，不然自動儲存會把這份寫進舊的設定檔
+		if apply(json) then notify("已載入 " .. name) else notify("載入失敗") end
 	end})
 	profiles:CreateButton({Name = "覆蓋儲存到選取的", Confirm = true, Callback = function()
-		if selected() and write(selected()) then notify("已儲存 " .. selected()) else notify("沒有可儲存的設定檔") end
+		local name = selected()
+		if name and write(name) then follow(name) notify("已儲存 " .. name) else notify("沒有可儲存的設定檔") end
 	end})
 	profiles:CreateButton({Name = "刪除選取的設定檔", Confirm = true, Callback = function()
 		local name = selected()
@@ -76145,6 +76252,15 @@ local EN = {
 	["使用技能 3"] = "Use Skill 3",
 	["使用技能 4"] = "Use Skill 4",
 	["隱形"] = "Hide Body",
+	["大招和 Q"] = "Ultimate and Q",
+	["能量滿自動開大"] = "Auto Ultimate When Full",
+	["自動用 Q 衝刺"] = "Auto Q Dash",
+	["大招先放第幾招"] = "First Ultimate Skill",
+	["第 1 招"] = "Skill 1",
+	["第 2 招"] = "Skill 2",
+	["第 3 招"] = "Skill 3",
+	["第 4 招"] = "Skill 4",
+	["連招 (3 下接 Q 或技能)"] = "Combo (3 Punches Then Q or Skill)",
 	["競技場 Colosseum"] = "Colosseum",
 	["沙漠 Desert"] = "Desert",
 	["噴泉城 Fountain City"] = "Fountain City",
