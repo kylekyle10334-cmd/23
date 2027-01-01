@@ -53064,14 +53064,18 @@ return function(window)
 	-- 遊戲自己的 Atmosphere / Sky 會蓋掉設定，先暫時移開
 	local hidden = {}
 	local function hide(className, on)
-		if on and not hidden[className] then
-			hidden[className] = {}
+		if on then
+			-- 每幀都看：死掉重生、換地圖時遊戲會放新的進來，只藏第一次的話新的會蓋掉我們的。
+			-- 有新的就只記新的，關掉時還原目前這個場景的，不會把上一張地圖的也放回來
+			local fresh = nil
 			for _, child in ipairs(Lighting:GetChildren()) do
 				if child:IsA(className) and child.Name ~= "PW_Sky" then
-					table.insert(hidden[className], child)
-					child.Parent = nil
+					fresh = fresh or {}
+					table.insert(fresh, child)
 				end
 			end
+			for _, child in ipairs(fresh or {}) do pcall(function() child.Parent = nil end) end
+			hidden[className] = fresh or hidden[className] or {}
 		elseif not on and hidden[className] then
 			for _, child in ipairs(hidden[className]) do pcall(function() child.Parent = Lighting end) end
 			hidden[className] = nil
@@ -53083,6 +53087,11 @@ return function(window)
 		if not on then
 			if made[name] then made[name]:Destroy() made[name] = nil end
 			return
+		end
+		-- 遊戲換場景時可能連我們的一起清掉，不在了就重做
+		if made[name] and made[name].Parent ~= Lighting then
+			pcall(function() made[name]:Destroy() end)
+			made[name] = nil
 		end
 		if not made[name] then
 			made[name] = Instance.new(class)
@@ -53133,7 +53142,11 @@ return function(window)
 			return
 		end
 		local key = cfg.SkyOn and (custom ~= "" and custom or tostring(cfg.Sky)) or ""
-		if key == skyKey then return end
+		-- 天空還在就不用動；被遊戲清掉（死掉、換地圖）就重新放。遊戲自己新放的天空每幀都藏起來
+		if key == skyKey and (key == "" or (sky and sky.Parent == Lighting)) then
+			if key ~= "" then hide("Sky", true) end
+			return
+		end
 		skyKey = key
 		if sky then sky:Destroy() sky = nil end
 		hide("Sky", key ~= "")
@@ -56028,6 +56041,7 @@ return {
 	[10774764208] = { name = "Anime Pixel Legends", hide = { aim = true }, add = { apl = true } }, -- 掛機收集遊戲，沒有瞄準
 	[994732206] = { name = "Blox Fruits", hide = { aim = true }, add = { bloxfruits = true } }, -- 刷怪遊戲，槍械自瞄用不到
 	[3808081382] = { name = "The Strongest Battlegrounds", hide = { aim = true }, add = { tsb = true } }, -- 近身格鬥，槍械自瞄用不到
+	[66654135] = { name = "Murder Mystery 2", hide = { aim = true }, add = { mm2 = true } }, -- 警長只能打兇手，通用自瞄會瞄到平民
 }
 end)()[game.GameId]
 if PW_GAME then print("[PW] 偵測到遊戲：" .. PW_GAME.name) end
@@ -60892,7 +60906,6 @@ local unload_skins = (PW_GAME and PW_GAME.hide.skins) and function() end or port
 -- bladeball 分頁
 local port_bladeball = (function()
 -- 格擋分頁：只在 games.lua 指定的遊戲出現 (Blade Ball)
--- 自動格擋按 F，封包由遊戲自己送
 -- 格擋冷卻由伺服器算，客戶端清掉也沒用 (實測過)，所以只做衝刺無冷卻
 return function(window)
 	local Players = game:GetService("Players")
@@ -60905,9 +60918,11 @@ return function(window)
 	-- 選單只留 提前時間 和 貼身距離；其他選項改成內建，值用使用者實戰覺得穩的那組 (2026-12-20)
 	-- Ping/Spike/Predict/Anticipate 內建關閉 (程式還在，只是不開)
 	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 390, Range = 18, Ping = true, Spike = false, Retry = 100, Clash = true, StopTyping = true, Predict = false, Anticipate = false, Rearm = true, RearmRange = 150, RearmSpeed = 700, Keep = false, KeepRange = 25, Approach = false, ApproachRange = 12, Curve = false, CurveAngle = 45, CurveHeight = 0, EmptyHop = false, EmptySeconds = 20,
-		Lock = false, LockMode = 1, LockKey = Enum.KeyCode.N, Roam = false, RoamRadius = 45, Hop = false, BallAway = false, BallRange = 25, ServerBall = true, ServerEarly = 0.05 }
+		Lock = false, LockMode = 1, LockKey = Enum.KeyCode.N, Roam = false, RoamRadius = 45, Hop = false, BallAway = false, BallRange = 25, ServerBall = true, ServerEarly = 0.05,
+		}
 
 	local aliveName = "Alive"
+
 	local pre = setmetatable({}, { __mode = "k" }) -- [球] = 這一趟已經預先按過的時間
 	local connections = {}
 	local fired = setmetatable({}, { __mode = "k" }) -- [球] = 這一波按下去的時間
@@ -60919,6 +60934,7 @@ return function(window)
 	local nextSpam = 0
 	local lastPressAt = 0
 	local aligned = setmetatable({}, { __mode = "k" }) -- [球] = 從什麼時候起一直直直朝我飛 (遠處曲線球用)
+	local echoAt, echoValue, rescued = -10, nil, setmetatable({}, { __mode = "k" }) -- Parrying 上次有變動的時間；這一輪補按過沒
 	local lastOpenAt = -10 -- 上一次看到格擋打開 (Parrying 變 true) 的時間
 	local wasParrying, holdUntil = false, 0 -- 格擋窗口沒彈到東西就收掉時，先等成功通知 (通知比窗口晚約 0.1 秒到)
 	local lastApproachSpeed = 0 -- 最近一顆衝我來的球的相對速度 (補按只在球夠快時才做)
@@ -61141,7 +61157,6 @@ return function(window)
 		if not key then return end
 		curveNow = false
 		local camera = workspace.CurrentCamera
-		-- 鎖定目標優先：有人可打就對準他，這一球不做曲線 (曲線會把鏡頭轉開，就不會打向他)
 		local who, body = lockTarget()
 		local aim = nil
 		if camera and who and not curveSaved then
@@ -61356,6 +61371,7 @@ return function(window)
 				local frozen = frozenFor(ball, velocity.Magnitude, now)
 				if ball:GetAttribute("target") ~= LP.Name then
 					fired[ball], mine[ball], parried[ball], clash[ball] = nil, false, nil, nil
+					rescued[ball] = nil
 					aligned[ball] = nil
 					-- 預判返彈：我剛打出去的球，追的人離球很近，它馬上會彈回來，
 					-- 球回來的時間比「通知我換目標 + 我的按鍵送到伺服器」還短 (實測 0.07 到 0.3 秒回來，
@@ -61522,8 +61538,13 @@ return function(window)
 					-- (實測 2026-12-21 18:02 和 18:11 兩次死亡都是這樣)。收到成功通知就立刻解除。
 					-- 只算同一顆球、同一次回頭 (fired 在球目標不是我時清掉)：成功後先開著格擋的那幾下補按不算，
 					-- 不然下一球回頭時被擋住 (實測 2026-12-21 18:16 死亡：晚了 0.18 秒才按)
+					-- 例外：按下去完全沒反應 (Parrying 沒有任何變動、也沒成功通知；變成 false 也算有收到) = 遊戲沒收下，0.15 秒後就補按，不等滿 0.5 秒
+					-- (實測 2027-01-01 打人機 244 次按鍵：收下的 242 次有 95% 在 0.15 秒內有反應；沒收下那次球 0.36 秒打到，死了)。
+					-- 第一下其實有送出的話，遊戲自己的按鍵鎖還鎖著，這下會被丟掉，不會變成空揮。每一輪只補一次
 					if fired[ball] and fired[ball] > lastSuccess and now - fired[ball] < 0.5 then
-						continue
+						local deaf = not rescued[ball] and echoAt < fired[ball] and now - fired[ball] >= math.max(0.15, LP:GetNetworkPing() * 2 + 0.05)
+						if not deaf then continue end
+						rescued[ball] = true
 					end
 					local spam = cfg.Clash and clash[ball] and now - clash[ball] < 0.35 and now >= nextSpam
 					-- 剛彈開一顆、這顆還在衝過來且快到了：冷卻一結束就要按進去，每 0.05 秒按一次直到收到成功
@@ -61557,7 +61578,9 @@ return function(window)
 		-- 格擋窗口收掉了、最近 0.15 秒又沒收到成功通知：球可能剛好在窗口最後一刻被彈開，通知還在路上。
 		-- 這時馬上再按，按下去的窗口會在球已經彈開之後才開 = 空按，被鎖 1.3 秒 (實測 2026-12-20 10.35 秒那次死亡)。
 		-- 先等 0.12 秒；真的沒彈到的話反正被鎖，晚按沒有損失
-		local parryingNow = character:GetAttribute("Parrying") == true
+		local echo = character:GetAttribute("Parrying")
+		if echo ~= echoValue then echoValue, echoAt = echo, now end
+		local parryingNow = echo == true
 		if wasParrying and not parryingNow and now - lastSuccess > 0.15 then holdUntil = now + 0.12 end
 		if parryingNow and not wasParrying then lastOpenAt = now end
 		wasParrying = parryingNow
@@ -62062,7 +62085,7 @@ return function(window)
 	-- 換伺服器、被踢、閃退之後前面的段都還在。拿來查「為什麼沒打」，平常不用開
 	local recorder = { M = nil }
 	-- build.py 換成這個檔案內容的雜湊，紀錄裡才知道是哪一版打的
-	local VERSION = "4ad7e70e"
+	local VERSION = "062a4c66"
 	-- 兩種延遲 (毫秒)：GetNetworkPing 很平滑，Data Ping 看得出突然飆高
 	local function pings()
 		local ok, data = pcall(function()
@@ -75267,6 +75290,672 @@ end
 end)()
 local unload_tsb = (PW_GAME and PW_GAME.add and PW_GAME.add.tsb) and port_tsb(window) or function() end
 
+-- mm2 分頁
+local port_mm2 = (function()
+-- Murder Mystery 2 分頁：身分透視、撿槍、靜默瞄準、刷金幣
+-- 身分讀遊戲自己的 CurrentRoundClient.PlayerData；讀不到就看誰身上有刀、有槍
+-- 不含任何花錢的功能（開箱、升階都沒有）
+return function(window)
+	local Players = game:GetService("Players")
+	local RunService = game:GetService("RunService")
+	local UserInputService = game:GetService("UserInputService")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local LP = Players.LocalPlayer
+
+	local cfg = {
+		Esp = false, Murderer = true, Police = true, Innocent = true, Names = true, Announce = true, GunEsp = true,
+		AutoGrab = false,
+		Silent = false, Gun = true, Knife = true, Fov = 200, Circle = true, Part = 1, Wall = true, Lead = true,
+		Farm = false, Speed = 16, Avoid = 20, Full = 1,
+	}
+	local connections, alive = {}, true
+	local function connect(signal, run)
+		local c = signal:Connect(run)
+		connections[#connections + 1] = c
+		return c
+	end
+	local function notify(message)
+		if window.Notify then window.Notify(message) end
+	end
+	-- 同一種錯誤只印一次，不洗版
+	local told = {}
+	local function guarded(name, run)
+		local ok, err = pcall(run)
+		if not ok and told[name] ~= tostring(err) then
+			told[name] = tostring(err)
+			warn("[PW] mm2 " .. name .. ": " .. tostring(err))
+		end
+	end
+
+	---- 角色 ----
+	local function body(model)
+		local root = model and model:FindFirstChild("HumanoidRootPart")
+		local humanoid = model and model:FindFirstChildOfClass("Humanoid")
+		if root and humanoid and humanoid.Health > 0 then return root, humanoid end
+	end
+	local function owns(player, name)
+		local character, bag = player.Character, player:FindFirstChild("Backpack")
+		return (character and character:FindFirstChild(name) or bag and bag:FindFirstChild(name)) ~= nil
+	end
+	local function place(root, cframe)
+		root.CFrame = cframe
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+	end
+
+	---- 回合資料 ----
+	local round = { module = nil, pushed = nil, bags = {} }
+	local function folder(...)
+		local item = ReplicatedStorage
+		for _, name in ipairs({ ... }) do
+			item = item and item:FindFirstChild(name)
+		end
+		return item
+	end
+	-- 呼叫過遊戲模組的執行緒之後不能再碰選單，所以自己開一條
+	task.spawn(function()
+		local module
+		for _ = 1, 40 do
+			module = folder("Modules", "CurrentRoundClient")
+			if module or not alive then break end
+			task.wait(0.5)
+		end
+		if module then
+			local ok, result = pcall(require, module)
+			if ok and type(result) == "table" then round.module = result end
+		end
+		local gameplay = folder("Remotes", "Gameplay")
+		local changed = gameplay and gameplay:FindFirstChild("PlayerDataChanged")
+		if changed and alive then
+			connect(changed.OnClientEvent, function(data)
+				if type(data) == "table" then round.pushed = data end
+			end)
+		end
+		-- 袋子的數量：遊戲每撿一個會通知一次（種類, 現在幾個, 最多幾個）
+		local collected = gameplay and gameplay:FindFirstChild("CoinCollected")
+		if collected and alive then
+			connect(collected.OnClientEvent, function(kind, now, most)
+				if type(now) == "number" and type(most) == "number" and most > 0 then
+					round.bags[tostring(kind)] = { now = now, most = most }
+				end
+			end)
+		end
+		-- 模組讀不到才自己去問伺服器
+		local ask = gameplay and gameplay:FindFirstChild("GetCurrentPlayerData")
+		while alive and ask do
+			if not (round.module and type(round.module.PlayerData) == "table") then
+				local ok, data = pcall(function() return ask:InvokeServer() end)
+				if ok and type(data) == "table" then round.pushed = data end
+			end
+			task.wait(5)
+		end
+	end)
+	local function roundData()
+		local data = round.module and round.module.PlayerData
+		if type(data) == "table" and next(data) ~= nil then return data end
+		return type(round.pushed) == "table" and round.pushed or {}
+	end
+
+	-- roles[玩家名] = 身分；死掉的、沒上場的不在裡面
+	local roles, known = {}, false
+	local function readRoles()
+		local data, found = roundData(), {}
+		known = next(data) ~= nil
+		for _, player in ipairs(Players:GetPlayers()) do
+			local entry = data[player.Name]
+			local has = type(entry) == "table"
+			if not (has and (entry.Dead == true or entry.Killed == true)) then
+				local role = has and type(entry.Role) == "string" and entry.Role or nil
+				if owns(player, "Knife") then
+					role = "Murderer"
+				elseif owns(player, "Gun") and role ~= "Sheriff" then
+					role = "Hero" -- 撿到槍的平民
+				end
+				found[player.Name] = role
+			end
+		end
+		roles = found
+	end
+	local function whoIs(role)
+		for name, value in pairs(roles) do
+			if value == role then return Players:FindFirstChild(name) end
+		end
+	end
+	local function playing()
+		return roles[LP.Name] ~= nil
+	end
+
+	---- 地圖上的東西：有新的出現就記住，不用一直翻整張地圖 ----
+	local world, scannedAt = {}, {}
+	local WATCH = { GunDrop = true, CoinContainer = true }
+	connect(workspace.DescendantAdded, function(item)
+		if WATCH[item.Name] then world[item.Name] = item end
+	end)
+	local function find(name)
+		local item = world[name]
+		if item and item:IsDescendantOf(workspace) then return item end
+		world[name] = nil
+		if os.clock() - (scannedAt[name] or -math.huge) < 5 then return end
+		scannedAt[name] = os.clock()
+		world[name] = workspace:FindFirstChild(name, true)
+		return world[name]
+	end
+	local function partOf(item)
+		if not item then return end
+		return item:IsA("BasePart") and item or item:FindFirstChildWhichIsA("BasePart", true)
+	end
+
+	---- 身分透視 ----
+	local LOOK = {
+		Murderer = { text = "兇手", color = Color3.fromRGB(255, 60, 60), key = "Murderer" },
+		Sheriff = { text = "警長", color = Color3.fromRGB(70, 150, 255), key = "Police" },
+		Hero = { text = "英雄", color = Color3.fromRGB(255, 215, 70), key = "Police" },
+		Innocent = { text = "平民", color = Color3.fromRGB(90, 225, 110), key = "Innocent" },
+	}
+	local GUN = { text = "掉在地上的槍", color = Color3.fromRGB(255, 170, 50) }
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "PW_MM2"
+	gui.IgnoreGuiInset = true
+	gui.ResetOnSpawn = false
+	local gotHidden, hidden = pcall(function() return gethui() end)
+	gui.Parent = gotHidden and hidden or LP:WaitForChild("PlayerGui")
+
+	local marks = {} -- [玩家或槍] = { glow, board, label }
+	local function unmark(key)
+		local mark = marks[key]
+		if not mark then return end
+		marks[key] = nil
+		mark.glow:Destroy()
+		mark.board:Destroy()
+	end
+	local function paint(key, model, part, look, title)
+		local mark = marks[key]
+		if not mark then
+			mark = { glow = Instance.new("Highlight"), board = Instance.new("BillboardGui"), label = Instance.new("TextLabel") }
+			mark.glow.FillTransparency = 0.65
+			mark.glow.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+			mark.glow.Parent = gui
+			mark.board.AlwaysOnTop = true
+			mark.board.Size = UDim2.fromOffset(220, 36)
+			mark.board.StudsOffsetWorldSpace = Vector3.new(0, 2.6, 0)
+			mark.board.Parent = gui
+			mark.label.BackgroundTransparency = 1
+			mark.label.Size = UDim2.fromScale(1, 1)
+			mark.label.Font = Enum.Font.GothamBold
+			mark.label.TextSize = 13
+			mark.label.TextStrokeTransparency = 0.2
+			mark.label.Parent = mark.board
+			marks[key] = mark
+		end
+		mark.glow.Adornee = model
+		mark.glow.FillColor = look.color
+		mark.glow.OutlineColor = look.color
+		mark.board.Adornee = part
+		mark.board.Enabled = cfg.Names
+		mark.label.TextColor3 = look.color
+		mark.label.Text = title
+	end
+	local function drawMarks()
+		local seen = {}
+		local mine = body(LP.Character)
+		local function away(part)
+			return mine and "  " .. math.floor((part.Position - mine.Position).Magnitude) .. "m" or ""
+		end
+		if cfg.Esp then
+			for _, player in ipairs(Players:GetPlayers()) do
+				local look = LOOK[roles[player.Name] or ""]
+				local root = look and player ~= LP and cfg[look.key] and body(player.Character)
+				if root then
+					seen[player] = true
+					paint(player, player.Character, player.Character:FindFirstChild("Head") or root, look,
+						look.text .. "  " .. player.Name .. away(root))
+				end
+			end
+		end
+		if cfg.Esp and cfg.GunEsp then
+			local gun = find("GunDrop")
+			local part = partOf(gun)
+			if part then
+				seen[gun] = true
+				paint(gun, gun, part, GUN, GUN.text .. away(part))
+			end
+		end
+		for key in pairs(marks) do
+			if not seen[key] then unmark(key) end
+		end
+	end
+	local lastMurderer
+	local function announce()
+		local murderer, sheriff = whoIs("Murderer"), whoIs("Sheriff")
+		local name = murderer and murderer.Name
+		if name == lastMurderer then return end
+		lastMurderer = name
+		if not name or not (cfg.Esp and cfg.Announce) then return end
+		if murderer == LP then return end
+		notify(("兇手：%s　警長：%s"):format(name, sheriff and sheriff.Name or "還不知道"))
+	end
+
+	---- 撿槍 ----
+	local touch = firetouchinterest
+	local function poke(root, part)
+		if not touch then return end
+		pcall(touch, root, part, 0)
+		pcall(touch, root, part, 1)
+	end
+	local grabbing = false
+	local tries = {} -- [掉的槍] = 自動試過幾次
+	-- 瞬移到槍那邊，拿到或超過 0.6 秒就回原位。回傳有沒有拿到、沒拿到的原因
+	local function grab()
+		if grabbing then return false end
+		local character = LP.Character
+		local root = body(character)
+		if not root then return false, "你現在是死的" end
+		if owns(LP, "Gun") then return false, "你已經有槍了" end
+		if owns(LP, "Knife") or roles[LP.Name] == "Murderer" then return false, "你是兇手，不能撿槍" end
+		if known and not playing() then return false, "你這回合沒有上場" end
+		local gun = find("GunDrop")
+		local part = partOf(gun)
+		if not part then return false, "現在沒有掉在地上的槍" end
+		grabbing = true
+		local home, started = root.CFrame, os.clock()
+		local ok, err = pcall(function()
+			repeat
+				place(root, CFrame.new(part.Position + Vector3.new(0, 1, 0)))
+				poke(root, part)
+				RunService.Heartbeat:Wait()
+			until owns(LP, "Gun") or not part:IsDescendantOf(workspace) or not root.Parent or os.clock() - started > 0.6
+		end)
+		if root.Parent and LP.Character == character then place(root, home) end
+		grabbing = false
+		if not ok then error(err, 0) end
+		if owns(LP, "Gun") then return true end
+		return false, "沒有撿到，可能被別人拿走了"
+	end
+	local function grabNow()
+		task.spawn(guarded, "grab", function()
+			local done, why = grab()
+			if done then notify("撿到槍了") elseif why then notify(why) end
+		end)
+	end
+	local function autoGrab()
+		if not cfg.AutoGrab or grabbing then return end
+		local gun = find("GunDrop")
+		if not gun or (tries[gun] or 0) >= 3 or roles[LP.Name] ~= "Innocent" or not body(LP.Character) then return end
+		tries[gun] = (tries[gun] or 0) + 1
+		if grab() then notify("撿到槍了") end
+	end
+
+	---- 靜默瞄準 ----
+	-- 改的是遊戲「滑鼠指到哪裡」的兩個函式，遊戲自己照正常流程開槍、丟刀
+	local wallParams = RaycastParams.new()
+	wallParams.FilterType = Enum.RaycastFilterType.Exclude
+	local function clear(from, part, model)
+		wallParams.FilterDescendantsInstances = { LP.Character }
+		local hit = workspace:Raycast(from, part.Position - from, wallParams)
+		return hit == nil or hit.Instance:IsDescendantOf(model)
+	end
+	local KNIFE_SPEED = 600 -- 丟出去的刀飛多快（參考別的腳本的數字）
+	local function aimPoint()
+		local character = LP.Character
+		local root = body(character)
+		local camera = workspace.CurrentCamera
+		local tool = character and character:FindFirstChildOfClass("Tool")
+		if not root or not camera or not tool then return end
+		local knife = tool.Name == "Knife"
+		if knife and not cfg.Knife or not knife and not (tool.Name == "Gun" and cfg.Gun) then return end
+		local center, best, near = UserInputService:GetMouseLocation(), nil, cfg.Fov
+		for _, player in ipairs(Players:GetPlayers()) do
+			local role = roles[player.Name]
+			-- 槍只瞄兇手：打到平民自己會死
+			if player ~= LP and (knife and (role or not known) or role == "Murderer") then
+				local model = player.Character
+				local target = body(model)
+				local part = target and (cfg.Part == 1 and model:FindFirstChild("Head") or target)
+				if part then
+					local point = camera:WorldToViewportPoint(part.Position)
+					local distance = (Vector2.new(point.X, point.Y) - center).Magnitude
+					if point.Z > 0 and distance <= near and (not cfg.Wall or clear(root.Position, part, model)) then
+						near = distance
+						best = part.Position
+						if knife and cfg.Lead then
+							best += target.AssemblyLinearVelocity * ((best - root.Position).Magnitude / KNIFE_SPEED)
+						end
+					end
+				end
+			end
+		end
+		return best
+	end
+	-- 掛鉤只裝一次，重跑腳本時換 state 就好
+	local env = getgenv and getgenv() or _G
+	local hook = env.PW_MM2Hook
+	if not hook then hook = {} env.PW_MM2Hook = hook end
+	hook.point = function()
+		if not (alive and cfg.Silent) then return end
+		local ok, point = pcall(aimPoint)
+		return ok and point or nil
+	end
+	local function installHook()
+		if hook.installed or hook.installing then return end
+		if not hookfunction then
+			warn("[PW] 這個執行器沒有 hookfunction，靜默瞄準不能用")
+			notify("這個執行器不支援靜默瞄準")
+			return
+		end
+		hook.installing = true
+		task.spawn(function()
+			local wrap = newcclosure or function(f) return f end
+			local ok, err = pcall(function()
+				local module = folder("ClientServices", "WeaponService")
+				local service = module and require(module)
+				if type(service) ~= "table" then error("WeaponService", 0) end
+				local function cover(name)
+					if type(service[name]) ~= "function" then return false end
+					local old
+					old = hookfunction(service[name], wrap(function(...)
+						local point = hook.point and not (checkcaller and checkcaller()) and hook.point()
+						if not point then return old(...) end
+						-- 遊戲要哪一種就給哪一種
+						if typeof((old(...))) == "Vector3" then return point end
+						return CFrame.new(point)
+					end))
+					return true
+				end
+				local one, two = cover("GetMouseTargetCFrame"), cover("GetTargetPosition")
+				if not (one or two) then error("GetMouseTargetCFrame", 0) end
+				hook.installed = true
+			end)
+			hook.installing = false
+			if not ok then hook.failed = tostring(err) end
+		end)
+	end
+	local circle = Instance.new("Frame")
+	circle.AnchorPoint = Vector2.new(0.5, 0.5)
+	circle.BackgroundTransparency = 1
+	circle.Visible = false
+	circle.Parent = gui
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(1, 0)
+	corner.Parent = circle
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.new(1, 1, 1)
+	stroke.Transparency = 0.3
+	stroke.Parent = circle
+	connect(RunService.RenderStepped, function()
+		circle.Visible = cfg.Silent and cfg.Circle
+		if not circle.Visible then return end
+		local mouse = UserInputService:GetMouseLocation()
+		circle.Position = UDim2.fromOffset(mouse.X, mouse.Y)
+		circle.Size = UDim2.fromOffset(cfg.Fov * 2, cfg.Fov * 2)
+	end)
+
+	---- 刷金幣 ----
+	local farm = { state = "還沒開", skip = {}, waiting = {}, misses = 0, rest = 0, solid = {} }
+	local UNDER = Vector3.new(0, -5, 0) -- 躲在金幣下面，別人比較看不到
+	local SKY = CFrame.new(5000, 504, 5000)
+	local pass = false -- 有大袋子通行證的是 50 個
+	task.spawn(function()
+		local ok, has = pcall(function() return game:GetService("MarketplaceService"):UserOwnsGamePassAsync(LP.UserId, 429957) end)
+		pass = ok and has == true
+	end)
+	local function bagState()
+		local entry = roundData()[LP.Name]
+		local now = type(entry) == "table" and tonumber(entry.Coins) or nil
+		local most, seen, full = pass and 50 or 40, false, true
+		for _, bag in pairs(round.bags) do
+			seen = true
+			if bag.now < bag.most then full = false end
+		end
+		for _, name in ipairs({ "Coin", "Coins" }) do
+			local bag = round.bags[name]
+			if bag then now, most = math.max(now or 0, bag.now), bag.most end
+		end
+		return now, most, seen and full or now ~= nil and now >= most
+	end
+	local function coinPart(item)
+		local sensor = item:FindFirstChildWhichIsA("TouchTransmitter", true)
+		local part = sensor and sensor.Parent
+		if part and part:IsA("BasePart") then return part end
+	end
+	local function fresh(part)
+		return part:IsDescendantOf(workspace) and part:FindFirstChildWhichIsA("TouchTransmitter") ~= nil
+	end
+	local function nextCoin(container, from)
+		local murderer = whoIs("Murderer")
+		local danger = murderer and murderer ~= LP and cfg.Avoid > 0 and body(murderer.Character)
+		local best, near, blocked = nil, math.huge, false
+		for _, item in ipairs(container:GetChildren()) do
+			local part = coinPart(item)
+			if part and (farm.skip[part] or 0) < os.clock() then
+				if danger and (part.Position - danger.Position).Magnitude < cfg.Avoid then
+					blocked = true
+				else
+					local distance = (part.Position - from).Magnitude
+					if distance < near then best, near = part, distance end
+				end
+			end
+		end
+		return best, blocked
+	end
+	-- 刷的時候穿牆；停下來要把碰撞還回去
+	connect(RunService.Stepped, function()
+		if not farm.moving then return end
+		local character = LP.Character
+		for _, part in ipairs(character and character:GetChildren() or {}) do
+			if part:IsA("BasePart") and part.CanCollide then
+				farm.solid[part] = true
+				part.CanCollide = false
+			end
+		end
+	end)
+	local function solid()
+		farm.moving = false
+		for part in pairs(farm.solid) do
+			if part.Parent then part.CanCollide = true end
+		end
+		table.clear(farm.solid)
+	end
+	local function lobby()
+		local spot = workspace:FindFirstChild("Lobby", true)
+		spot = spot and spot:FindFirstChild("Spawns", true)
+		spot = spot and spot:FindFirstChildWhichIsA("BasePart", true)
+		return spot and spot.CFrame + Vector3.new(0, 4, 0)
+	end
+	-- 收工：人在地底下或高空，一定要送回站得住的地方
+	local function leave(ended)
+		local away = farm.hold ~= nil or farm.sky
+		solid()
+		if away and farm.character == LP.Character then
+			local root = body(LP.Character)
+			if root then place(root, ended and lobby() or farm.home) end
+		end
+		farm.home, farm.character, farm.hold, farm.sky = nil, nil, nil, false
+		if farm.floor then farm.floor:Destroy() farm.floor = nil end
+	end
+	local function toSky(root)
+		if not farm.floor then
+			local floor = Instance.new("Part")
+			floor.Name = "PW_MM2_Floor"
+			floor.Size = Vector3.new(20, 2, 20)
+			floor.CFrame = SKY - Vector3.new(0, 4, 0)
+			floor.Anchored = true
+			floor.Parent = workspace
+			farm.floor = floor
+		end
+		if not farm.sky or (root.Position - SKY.Position).Magnitude > 30 then place(root, SKY) end
+		farm.sky = true
+	end
+	local function step(dt)
+		if grabbing then return end
+		local character = LP.Character
+		local root = body(character)
+		if not root then
+			-- 死了會換新角色，舊位置不用送回去
+			solid()
+			farm.home, farm.character, farm.hold, farm.sky = nil, nil, nil, false
+			farm.state = "等重生"
+			return
+		end
+		if not playing() then
+			if farm.home then leave(true) end
+			farm.state = known and "等下一回合" or "讀不到回合資料"
+			return
+		end
+		local container = find("CoinContainer")
+		if container ~= farm.container then
+			farm.container, farm.misses, farm.rest = container, 0, 0
+			table.clear(farm.skip)
+			table.clear(farm.waiting)
+			table.clear(round.bags)
+		end
+		if not container then
+			if farm.home then leave(true) end
+			farm.state = "地圖上還沒有金幣"
+			return
+		end
+		if farm.character ~= character then
+			farm.character, farm.home, farm.hold, farm.sky = character, root.CFrame, nil, false
+		end
+		local now, most, full = bagState()
+		local amount = now and ("（%d/%d）"):format(now, most) or ""
+		if full then
+			solid()
+			farm.hold = nil
+			if cfg.Full == 1 then
+				toSky(root)
+				farm.state = "袋子滿了，在高空等" .. amount
+			else
+				if not farm.returned then place(root, farm.home) farm.returned = true end
+				farm.state = "袋子滿了，回到原位" .. amount
+			end
+			return
+		end
+		farm.returned, farm.sky = false, false
+		-- 碰過的金幣過 0.6 秒還在，就是伺服器沒收；連續 8 次就先停，不要一直送
+		for part, at in pairs(farm.waiting) do
+			if os.clock() - at > 0.6 then
+				farm.waiting[part] = nil
+				if fresh(part) then farm.misses += 1 else farm.misses = 0 end
+			end
+		end
+		if farm.misses >= 8 then farm.misses, farm.rest = 0, os.clock() + 15 end
+		if os.clock() < farm.rest then
+			if farm.hold then leave() end
+			farm.state = "撿了沒反應，休息一下" .. amount
+			return
+		end
+		local coin, blocked = nextCoin(container, root.Position)
+		if not coin then
+			farm.state = (blocked and "金幣都在兇手旁邊，先等" or "等金幣出現") .. amount
+			if farm.hold then place(root, farm.hold) end -- 還在地底下，不能放手
+			return
+		end
+		farm.moving = true
+		farm.state = "撿金幣中" .. amount
+		local goal = coin.Position + (touch and UNDER or Vector3.zero)
+		local offset = goal - root.Position
+		local reach = cfg.Speed * math.min(dt, 0.1)
+		local spot = offset.Magnitude <= reach and goal or root.Position + offset.Unit * reach
+		farm.hold = CFrame.new(spot)
+		place(root, farm.hold)
+		if spot == goal then
+			poke(root, coin)
+			farm.skip[coin] = os.clock() + 2
+			farm.waiting[coin] = os.clock()
+		end
+	end
+	connect(RunService.Heartbeat, function(dt)
+		if cfg.Farm then guarded("farm", function() step(dt) end) end
+	end)
+
+	---- 介面 ----
+	local page = window:CreatePage({ Label = "MM2", Icon = window.TabIcon and window.TabIcon("coin") or "" })
+	local function toggle(section, name, key, after)
+		return section:CreateToggle({ Name = name, State = cfg[key], Callback = function(v)
+			cfg[key] = v
+			if after then after(v) end
+		end })
+	end
+	local function slider(section, name, key, min, max, step_)
+		section:CreateSlider({ Name = name, Min = min, Max = max, State = cfg[key], Decimals = step_ or 1, Callback = function(v) cfg[key] = v end })
+	end
+
+	local esp = page:CreateSection({ Name = "身分透視", Key = "MM2 esp", Size = 250, Side = "Left" })
+	local who = esp:CreateLabel({ Name = "MM2 身分", Text = "讀取中…" })
+	toggle(esp, "啟用身分透視", "Esp")
+	toggle(esp, "顯示兇手", "Murderer")
+	toggle(esp, "顯示警長和英雄", "Police")
+	toggle(esp, "顯示平民", "Innocent")
+	toggle(esp, "顯示名字和距離", "Names")
+	toggle(esp, "知道兇手是誰時通知", "Announce")
+	toggle(esp, "標出掉在地上的槍", "GunEsp")
+
+	local gun = page:CreateSection({ Name = "撿槍", Key = "MM2 gun", Size = 120, Side = "Left" })
+	gun:CreateButton({ Name = "馬上撿槍", Callback = grabNow })
+	local grabKey
+	gun:CreateKeybind({ Name = "撿槍鍵", State = { "KeyCode", "G" }, Mode = "Toggle", Callback = function(value)
+		grabKey = value and value[1] and Enum[value[1]][value[2]] or nil
+	end })
+	toggle(gun, "槍一掉就自動撿", "AutoGrab")
+
+	local silent = page:CreateSection({ Name = "MM2 靜默瞄準", Key = "MM2 silent", Size = 250, Side = "Right" })
+	toggle(silent, "啟用 MM2 靜默瞄準", "Silent", function(on) if on then installHook() end end)
+	toggle(silent, "槍（只瞄兇手）", "Gun")
+	toggle(silent, "丟刀（瞄離準星最近的人）", "Knife")
+	silent:CreateDropdown({ Name = "瞄哪裡", State = cfg.Part, Options = { "頭", "身體" }, Callback = function(v) cfg.Part = v end })
+	slider(silent, "瞄準範圍 (像素)", "Fov", 20, 1000, 10)
+	toggle(silent, "顯示範圍圈", "Circle")
+	toggle(silent, "隔牆不打", "Wall")
+	toggle(silent, "丟刀算提前量", "Lead")
+
+	local coins = page:CreateSection({ Name = "刷金幣", Key = "MM2 coins", Size = 200, Side = "Right" })
+	local progress = coins:CreateLabel({ Name = "MM2 金幣", Text = "還沒開" })
+	toggle(coins, "啟用自動刷金幣", "Farm", function(on)
+		if not on then leave() farm.state = "還沒開" end
+	end)
+	slider(coins, "移動速度 (越快越容易被踢)", "Speed", 10, 60)
+	slider(coins, "離兇手多近就不撿 (0 = 不管)", "Avoid", 0, 60)
+	coins:CreateDropdown({ Name = "袋子滿了之後", State = cfg.Full, Options = { "躲到高空等", "回到原位" }, Callback = function(v) cfg.Full = v end })
+
+	connect(UserInputService.InputBegan, function(input, typing)
+		if typing or not grabKey then return end
+		if input.KeyCode == grabKey or input.UserInputType == grabKey then grabNow() end
+	end)
+
+	task.spawn(function()
+		while alive do
+			guarded("roles", readRoles)
+			guarded("marks", drawMarks)
+			guarded("announce", announce)
+			guarded("autograb", autoGrab)
+			guarded("status", function()
+				local function named(role) local player = whoIs(role) return player and player.Name or "—" end
+				local mine = LOOK[roles[LP.Name] or ""]
+				who:Set(("我：%s\n兇手：%s\n警長：%s\n英雄：%s"):format(mine and mine.text or "沒上場", named("Murderer"), named("Sheriff"), named("Hero")))
+				progress:Set(farm.state)
+				if hook.failed then
+					notify("靜默瞄準裝不上，遊戲可能改版了")
+					warn("[PW] mm2 silent: " .. hook.failed)
+					hook.failed = nil
+				end
+			end)
+			task.wait(0.2)
+		end
+	end)
+
+	return function()
+		alive = false
+		hook.point = nil
+		cfg.Farm, cfg.Silent = false, false
+		for _, c in ipairs(connections) do c:Disconnect() end
+		leave()
+		for key in pairs(marks) do unmark(key) end
+		gui:Destroy()
+	end
+end
+end)()
+local unload_mm2 = (PW_GAME and PW_GAME.add and PW_GAME.add.mm2) and port_mm2(window) or function() end
+
 -- 設定分頁（放在最後一格，要在其他控制項都建好之後）
 local settings = (function()
 -- 設定分頁：選單按鍵、主題、通知、設定檔
@@ -78126,6 +78815,120 @@ local EN = {
 	["一直買新飾品（一次 400 模擬資料）"] = "Keep buying trinkets (400 Simulation Data)",
 	["3 級以上幫我抽屬性（一次 2,000 模擬資料）"] = "Reforge grade 3+ (2,000 Simulation Data)",
 	["拆掉剩下的 1 級飾品（拿不回來）"] = "Scrap leftover grade 1 (permanent)",
+	["鎖定目標"] = "Target lock",
+	["把球打向鎖定的人"] = "Send ball to locked player",
+	["鎖定誰"] = "Lock onto",
+	["球速面板"] = "Ball speed panel",
+	["格擋範圍圈"] = "Parry range ring",
+	["標出伺服器的球"] = "Show server ball",
+	["畫面顯示"] = "On-screen display",
+	["只打我選的人"] = "Only the one I pick",
+	["離我最近的人"] = "Nearest to me",
+	["離我最遠的人"] = "Farthest from me",
+	["選滑鼠旁的人（再按取消）"] = "Pick player at mouse (again to clear)",
+	["自動繞場走"] = "Auto circle the arena",
+	["繞場半徑 (格)"] = "Circle radius (studs)",
+	["繞場時跳躍"] = "Jump while circling",
+	["球太近就走開"] = "Walk away from close ball",
+	["離球多近就走開 (格)"] = "Walk away within (studs)",
+	["身分透視"] = "Role ESP",
+	["啟用身分透視"] = "Enable role ESP",
+	["顯示兇手"] = "Show murderer",
+	["顯示警長和英雄"] = "Show sheriff and hero",
+	["顯示平民"] = "Show innocents",
+	["顯示名字和距離"] = "Show name and distance",
+	["知道兇手是誰時通知"] = "Notify when murderer is known",
+	["標出掉在地上的槍"] = "Mark dropped gun",
+	["撿槍"] = "Gun pickup",
+	["馬上撿槍"] = "Grab gun now",
+	["撿槍鍵"] = "Grab gun key",
+	["槍一掉就自動撿"] = "Auto grab dropped gun",
+	["MM2 靜默瞄準"] = "MM2 silent aim",
+	["啟用 MM2 靜默瞄準"] = "Enable MM2 silent aim",
+	["槍（只瞄兇手）"] = "Gun (murderer only)",
+	["丟刀（瞄離準星最近的人）"] = "Knife throw (closest to crosshair)",
+	["瞄哪裡"] = "Aim at",
+	["瞄準範圍 (像素)"] = "Aim radius (px)",
+	["顯示範圍圈"] = "Show radius circle",
+	["隔牆不打"] = "Skip targets behind walls",
+	["丟刀算提前量"] = "Lead knife throws",
+	["刷金幣"] = "Coin farm",
+	["啟用自動刷金幣"] = "Enable coin farm",
+	["移動速度 (越快越容易被踢)"] = "Move speed (faster = more kick risk)",
+	["離兇手多近就不撿 (0 = 不管)"] = "Skip coins near murderer (0 = off)",
+	["袋子滿了之後"] = "When bag is full",
+	["躲到高空等"] = "Wait in the sky",
+	["回到原位"] = "Go back to start",
+	["還沒開"] = "Off",
+	["兇手"] = "Murderer",
+	["警長"] = "Sheriff",
+	["英雄"] = "Hero",
+	["平民"] = "Innocent",
+	["掉在地上的槍"] = "Dropped gun",
+	["沒上場"] = "Not playing",
+	["還不知道"] = "unknown",
+	["等重生"] = "Waiting to respawn",
+	["走不過去"] = "Can't reach it",
+	["拿到了"] = "Got it",
+	["蛋掉了（被守衛或別人打到）"] = "Egg dropped (hit by a guard or player)",
+	["回到安全區但沒有入手"] = "Back in the safe zone but not credited",
+	["蛋被別人拿走了"] = "Someone else took the egg",
+	["天黑了"] = "Night fell",
+	["伺服器說還沒進到拿蛋的區域"] = "Server says you are not in the egg area yet",
+	["帶蛋回安全區"] = "Carrying egg to the safe zone",
+	["晚上拿不了蛋，等天亮"] = "Can't steal at night, waiting for day",
+	["快天黑了，等下一輪"] = "Almost night, waiting for next round",
+	["現在沒有符合條件的蛋"] = "No matching egg right now",
+	["讀不到遊戲資料，可能改版了"] = "Can't read game data, the game may have updated",
+	["出錯了，等一下再試"] = "Error, retrying soon",
+	["偷蛋"] = "Eggs",
+	["自動拿蛋"] = "Auto steal",
+	["拿蛋狀態"] = "Egg status",
+	["啟用自動拿蛋"] = "Enable auto steal",
+	["也撿掉在地上的蛋"] = "Also pick up dropped eggs",
+	["要拿哪些蛋"] = "Which eggs",
+	["先拿哪一種"] = "Take first",
+	["稀有度最高的"] = "Highest rarity",
+	["最近的"] = "Nearest",
+	["最大顆的"] = "Biggest",
+	["最低稀有度"] = "Minimum rarity",
+	["全部都拿"] = "Take all",
+	["罕見以上"] = "Uncommon+",
+	["稀有以上"] = "Rare+",
+	["史詩以上"] = "Epic+",
+	["傳說以上"] = "Legendary+",
+	["神話以上"] = "Mythic+",
+	["宇宙以上"] = "Cosmic+",
+	["秘密以上"] = "Secret+",
+	["永恆以上"] = "Eternal+",
+	["神聖以上"] = "Divine+",
+	["泰坦以上"] = "Titan+",
+	["光暗以上"] = "Light & Dark",
+	["森林"] = "Forest",
+	["湖泊"] = "Lake",
+	["沙漠"] = "Desert",
+	["叢林"] = "Jungle",
+	["雪地"] = "Snow",
+	["火山"] = "Volcano",
+	["深海"] = "Abyss Ocean",
+	["史前"] = "Prehistoric",
+	["風暴之地"] = "Stormlands",
+	["宇宙"] = "Cosmic",
+	["櫻花"] = "Cherry Blossom",
+	["泰坦神殿"] = "Titan Temple",
+	["光暗"] = "Light Dark",
+	["魔法森林"] = "Enchanted Forest",
+	["外星"] = "Alien",
+	["凍原"] = "Tundra",
+	["只拿跑得贏守衛的蛋"] = "Only eggs I can outrun the guard with",
+	["剩下的蛋都跑不贏守衛"] = "Can't outrun the guard for the eggs left",
+	["守衛醒著，等牠回去睡"] = "Guard is awake, waiting for it to sleep",
+	["守衛醒了，先不拿"] = "Guard woke up, skipping",
+	["被打倒了，等爬起來"] = "Knocked down, getting up",
+	["被打倒了，爬起來再拿"] = "Knocked down, will retry",
+	["被踢自動重進"] = "Rejoin When Kicked",
+	["重進次數上限"] = "Rejoin Limit",
+	["只去走路跑得贏的區域"] = "Only Areas Walking Can Escape",
 	["競技場 Colosseum"] = "Colosseum",
 	["沙漠 Desert"] = "Desert",
 	["噴泉城 Fountain City"] = "Fountain City",
@@ -78429,22 +79232,6 @@ local EN = {
 	["裝備宅宅 Nerd"] = "Nerd",
 	["經理 Manager"] = "Manager",
 	["客人 Customer"] = "Customer",
-	["鎖定目標"] = "Target lock",
-	["把球打向鎖定的人"] = "Send ball to locked player",
-	["鎖定誰"] = "Lock onto",
-	["球速面板"] = "Ball speed panel",
-	["格擋範圍圈"] = "Parry range ring",
-	["標出伺服器的球"] = "Show server ball",
-	["畫面顯示"] = "On-screen display",
-	["只打我選的人"] = "Only the one I pick",
-	["離我最近的人"] = "Nearest to me",
-	["離我最遠的人"] = "Farthest from me",
-	["選滑鼠旁的人（再按取消）"] = "Pick player at mouse (again to clear)",
-	["自動繞場走"] = "Auto circle the arena",
-	["繞場半徑 (格)"] = "Circle radius (studs)",
-	["繞場時跳躍"] = "Jump while circling",
-	["球太近就走開"] = "Walk away from close ball",
-	["離球多近就走開 (格)"] = "Walk away within (studs)",
 }
 -- 原本就是英文的字，中文模式要翻回來
 local ZH = { ["Menu key"] = "選單按鍵", ["Color"] = "顏色", ["Input"] = "色碼", ["Animation"] = "動畫", ["None"] = "無", ["Rainbow"] = "彩虹", ["Speed"] = "速度", ["Mode"] = "模式", ["Toggle"] = "切換", ["Key: None"] = "按鍵：無", ["Key: ..."] = "按鍵：…", ["Search"] = "搜尋", ["Clear Search"] = "清除搜尋", ["Loading catalog"] = "讀取中", ["No items available"] = "沒有項目", ["This catalog does not have any items yet."] = "這個分類目前沒有東西。", ["No matches"] = "找不到", ["Try a different search."] = "換個關鍵字試試。" }
@@ -78591,6 +79378,7 @@ local function PW_UNLOAD_SELF()
 	guard("unload_apl", function() unload_apl() end)
 	guard("unload_bloxfruits", function() unload_bloxfruits() end)
 	guard("unload_tsb", function() unload_tsb() end)
+	guard("unload_mm2", function() unload_mm2() end)
 	guard("do", function() do
 		local env = getgenv and getgenv() or _G
 		if env.PW_TP_CONN then env.PW_TP_CONN:Disconnect() env.PW_TP_CONN = nil end
