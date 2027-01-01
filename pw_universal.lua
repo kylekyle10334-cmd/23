@@ -75360,7 +75360,7 @@ local unload_tsb = (PW_GAME and PW_GAME.add and PW_GAME.add.tsb) and port_tsb(wi
 local port_mm2 = (function()
 -- Murder Mystery 2 分頁：身分透視、撿槍、靜默瞄準、刷金幣
 -- 身分讀遊戲自己的 CurrentRoundClient.PlayerData；讀不到就看誰身上有刀、有槍
--- 不含任何花錢的功能（開箱、升階都沒有）
+-- 不含任何花遊戲幣的功能（開箱、升階都沒有）
 return function(window)
 	local Players = game:GetService("Players")
 	local RunService = game:GetService("RunService")
@@ -75373,6 +75373,9 @@ return function(window)
 		AutoGrab = false,
 		Silent = false, Gun = true, Knife = true, Fov = 200, Circle = true, Part = 1, Wall = true, Lead = true,
 		Farm = false, Speed = 16, Avoid = 20, Full = 1,
+		Wallbang = false, GunLead = true, Shoot = false, KnifeOut = false, TpShoot = true,
+		KillAll = false, Reach = false, ReachDist = 15, AutoKnife = false, Wide = 0,
+		Hide = false, AntiTrap = false, AntiFling = false, AntiFade = false, TrapEsp = false,
 	}
 	local connections, alive = {}, true
 	local function connect(signal, run)
@@ -75442,8 +75445,18 @@ return function(window)
 		if collected and alive then
 			connect(collected.OnClientEvent, function(kind, now, most)
 				if type(now) == "number" and type(most) == "number" and most > 0 then
-					round.bags[tostring(kind)] = { now = now, most = most }
+					round.last = tostring(kind)
+					round.bags[round.last] = { now = now, most = most }
 				end
+			end)
+		end
+		-- 新回合開始發金幣時清掉上一回合的袋子
+		local started = gameplay and gameplay:FindFirstChild("CoinsStarted")
+		if started and alive then
+			round.resets = true
+			connect(started.OnClientEvent, function()
+				table.clear(round.bags)
+				round.last = nil
 			end)
 		end
 		-- 模組讀不到才自己去問伺服器
@@ -75561,6 +75574,13 @@ return function(window)
 		mark.label.TextColor3 = look.color
 		mark.label.Text = title
 	end
+	local TRAP = { text = "陷阱", color = Color3.fromRGB(170, 90, 245) }
+	local traps = setmetatable({}, { __mode = "k" })
+	local function noteTrap(item)
+		local parent = item.Name == "Trap" and item.Parent
+		if parent and (parent:IsA("Folder") or parent:IsA("Model")) then traps[item] = true end
+	end
+	connect(workspace.DescendantAdded, noteTrap)
 	local function drawMarks()
 		local seen = {}
 		local mine = body(LP.Character)
@@ -75584,6 +75604,15 @@ return function(window)
 			if part then
 				seen[gun] = true
 				paint(gun, gun, part, GUN, GUN.text .. away(part))
+			end
+		end
+		if cfg.TrapEsp then
+			for trap in pairs(traps) do
+				local part = trap:IsDescendantOf(workspace) and partOf(trap)
+				if part then
+					seen[trap] = true
+					paint(trap, part, part, TRAP, TRAP.text .. away(part))
+				end
 			end
 		end
 		for key in pairs(marks) do
@@ -75661,6 +75690,15 @@ return function(window)
 		return hit == nil or hit.Instance:IsDescendantOf(model)
 	end
 	local KNIFE_SPEED = 600 -- 丟出去的刀飛多快（參考別的腳本的數字）
+	-- 槍是瞬間命中，但自己看到的對方慢半拍：用延遲估他現在實際在哪
+	local function predicted(part, model)
+		local root = model:FindFirstChild("HumanoidRootPart")
+		if not cfg.GunLead or not root then return part.Position end
+		local ok, ping = pcall(function() return LP:GetNetworkPing() end)
+		local velocity = root.AssemblyLinearVelocity
+		if velocity.Magnitude > 100 then velocity = velocity.Unit * 100 end
+		return part.Position + Vector3.new(velocity.X, 0, velocity.Z) * math.clamp(0.06 + (ok and ping or 0.1), 0.08, 0.35)
+	end
 	local function aimPoint()
 		local character = LP.Character
 		local root = body(character)
@@ -75680,9 +75718,10 @@ return function(window)
 				if part then
 					local point = camera:WorldToViewportPoint(part.Position)
 					local distance = (Vector2.new(point.X, point.Y) - center).Magnitude
-					if point.Z > 0 and distance <= near and (not cfg.Wall or clear(root.Position, part, model)) then
+					local open = not cfg.Wall or (not knife and cfg.Wallbang) or clear(root.Position, part, model)
+					if point.Z > 0 and distance <= near and open then
 						near = distance
-						best = part.Position
+						best = knife and part.Position or predicted(part, model)
 						if knife and cfg.Lead then
 							best += target.AssemblyLinearVelocity * ((best - root.Position).Magnitude / KNIFE_SPEED)
 						end
@@ -75735,6 +75774,261 @@ return function(window)
 			if not ok then hook.failed = tostring(err) end
 		end)
 	end
+	-- 穿牆：開槍封包裡的起點是自己客戶端給的，改到目標頭上 1.5 格
+	hook.origin = function(remote, target)
+		if not (alive and cfg.Wallbang) then return end
+		local tool = remote.Parent
+		if not tool or tool.Name ~= "Gun" then return end
+		return CFrame.new(target.Position + Vector3.new(0, 1.5, 0))
+	end
+	local function installWall()
+		if hook.wall then return end
+		if not hookmetamethod or not getnamecallmethod then
+			notify("這個執行器不支援手動開槍穿牆（自動射兇手仍然可以）")
+			return
+		end
+		local wrap = newcclosure or function(f) return f end
+		local old
+		old = hookmetamethod(game, "__namecall", wrap(function(self, ...)
+			-- 這裡面不能再用冒號呼叫，不然要送的方法名會被換掉
+			if getnamecallmethod() == "FireServer" and hook.origin and not (checkcaller and checkcaller()) then
+				local _, target = ...
+				if typeof(self) == "Instance" and self.Name == "Shoot" and typeof(target) == "CFrame" then
+					local start = hook.origin(self, target)
+					if start then return old(self, start, target) end
+				end
+			end
+			return old(self, ...)
+		end))
+		hook.wall = true
+	end
+
+	---- 警長／兇手的動作 ----
+	local function toolOf(name)
+		local character, bag = LP.Character, LP:FindFirstChild("Backpack")
+		return character and character:FindFirstChild(name) or bag and bag:FindFirstChild(name)
+	end
+	local function alivePlayer(player)
+		return player and player ~= LP and (roles[player.Name] or not known) and body(player.Character) and true or false
+	end
+	-- 直接開一槍打兇手。回傳有沒有送出、沒送的原因
+	local function shootMurderer()
+		if grabbing then return false end
+		local character = LP.Character
+		local root, humanoid = body(character)
+		if not root then return false, "你現在是死的" end
+		local gun = toolOf("Gun")
+		if not gun then return false, "你沒有槍" end
+		local murderer = whoIs("Murderer")
+		if not alivePlayer(murderer) then return false, "現在找不到兇手" end
+		local model = murderer.Character
+		local other = body(model)
+		local head = model:FindFirstChild("Head") or other
+		local remote = gun:FindFirstChild("Shoot")
+		if not remote then return false, "這把槍沒有開火事件" end
+		grabbing = true
+		local home
+		local ok, sent, why = pcall(function()
+			if gun.Parent ~= character then
+				humanoid:EquipTool(gun)
+				task.wait(0.1)
+			end
+			local function muzzle()
+				local attach = root:FindFirstChild("GunRaycastAttachment")
+				return attach and attach.WorldCFrame or root.CFrame
+			end
+			if not cfg.Wallbang and not clear(muzzle().Position, head, model) then
+				if not cfg.TpShoot then return false, "兇手被牆擋住" end
+				local look = other.CFrame.LookVector
+				local spots = { Vector3.new(0, 6, 0), Vector3.new(0, 2, 0) - look * 4, Vector3.new(0, 2, 0) + look * 3 }
+				local spot = other.Position + spots[1]
+				for _, offset in ipairs(spots) do
+					if clear(other.Position + offset, head, model) then spot = other.Position + offset break end
+				end
+				home = root.CFrame
+				place(root, CFrame.new(spot))
+				task.wait(0.15)
+			end
+			local aim = predicted(head, model)
+			local start = cfg.Wallbang and CFrame.new(aim + Vector3.new(0, 1.5, 0)) or muzzle()
+			remote:FireServer(start, CFrame.new(aim))
+			if home then task.wait(0.15) end
+			return true
+		end)
+		if home and root.Parent and LP.Character == character then place(root, home) end
+		grabbing = false
+		if not ok then error(sent, 0) end
+		return sent, why
+	end
+	local function knifeTool(equip)
+		local character = LP.Character
+		local _, humanoid = body(character)
+		if not humanoid then return end
+		local knife = character:FindFirstChild("Knife")
+		if not knife and equip then
+			local stored = toolOf("Knife")
+			if stored then
+				humanoid:EquipTool(stored)
+				knife = character:FindFirstChild("Knife")
+			end
+		end
+		return knife
+	end
+	local function knifeEvent(knife, name)
+		local events = knife and knife:FindFirstChild("Events")
+		return events and events:FindFirstChild(name)
+	end
+	-- 跟遊戲自己的刀一樣：先送揮刀，再送碰到誰
+	local function stab(targets, equip)
+		local knife = knifeTool(equip)
+		local swing, touched = knifeEvent(knife, "KnifeStabbed"), knifeEvent(knife, "HandleTouched")
+		if not swing or not touched or #targets == 0 then return 0 end
+		swing:FireServer()
+		local count = 0
+		for _, player in ipairs(targets) do
+			local root = alivePlayer(player) and body(player.Character)
+			if root then touched:FireServer(root) count += 1 end
+		end
+		return count
+	end
+	local function within(position, distance)
+		local found = {}
+		for _, player in ipairs(Players:GetPlayers()) do
+			local root = alivePlayer(player) and body(player.Character)
+			if root and (root.Position - position).Magnitude <= distance then found[#found + 1] = player end
+		end
+		return found
+	end
+	local function killAll() return stab(within(Vector3.zero, math.huge), true) end
+	local function throwNow()
+		local knife = knifeTool(true)
+		local remote, handle = knifeEvent(knife, "KnifeThrown"), knife and knife:FindFirstChild("Handle")
+		if not remote or not handle then return false, "你沒有刀" end
+		local ok, point = pcall(aimPoint)
+		if not ok or not point then return false, "準星附近沒有人" end
+		remote:FireServer(handle.CFrame, CFrame.new(point))
+		return true
+	end
+	-- 丟出去的刀判定加大：刀還在飛的時候，靠近的人直接回報碰到
+	connect(game:GetService("CollectionService"):GetInstanceAddedSignal("ThrowingKnife"), function(flying)
+		if cfg.Wide <= 0 then return end
+		task.spawn(guarded, "wide", function()
+			local link = flying:WaitForChild("HandleLink", 3)
+			local tool = link and link.Value and link.Value.Parent
+			local character = LP.Character
+			if not tool or not character or not tool:IsDescendantOf(character) then return end
+			local swing, touched = knifeEvent(tool, "KnifeStabbed"), knifeEvent(tool, "HandleTouched")
+			if not swing or not touched then return end
+			local hit = {}
+			while alive and flying.Parent do
+				local position = flying:IsA("BasePart") and flying.Position or flying:GetPivot().Position
+				for _, player in ipairs(within(position, cfg.Wide)) do
+					if not hit[player] then
+						hit[player] = true
+						swing:FireServer()
+						touched:FireServer(player.Character.HumanoidRootPart)
+					end
+				end
+				task.wait(0.05)
+			end
+		end)
+	end)
+
+	---- 保命 ----
+	local trappedUntil, solidOthers = 0, {}
+	task.spawn(function()
+		local system = ReplicatedStorage:WaitForChild("TrapSystem", 10)
+		local hit = system and system:FindFirstChild("TrapHitLocal")
+		if hit and alive then
+			connect(hit.OnClientEvent, function() trappedUntil = os.clock() + 6 end)
+		end
+	end)
+	local function freeTrap()
+		if not cfg.AntiTrap or os.clock() > trappedUntil then return end
+		local root, humanoid = body(LP.Character)
+		if not root then return end
+		if humanoid.WalkSpeed < 16 then humanoid.WalkSpeed = 16 end
+		if humanoid.JumpPower < 50 then humanoid.JumpPower = 50 end
+		root.Anchored = false
+	end
+	local function unfling()
+		for part in pairs(solidOthers) do
+			if part.Parent then part.CanCollide = true end
+		end
+		table.clear(solidOthers)
+	end
+	connect(RunService.Stepped, function()
+		if not cfg.AntiFling then return end
+		for _, player in ipairs(Players:GetPlayers()) do
+			local model = player ~= LP and player.Character
+			for _, part in ipairs(model and model:GetChildren() or {}) do
+				if part:IsA("BasePart") and part.CanCollide then
+					solidOthers[part] = true
+					part.CanCollide = false
+				end
+			end
+		end
+	end)
+	local FADES = { CameraFade = true, SpawnFade = true, Fade = true, DeathFade = true }
+	local function unfade()
+		if not cfg.AntiFade then return end
+		local playerGui = LP:FindFirstChild("PlayerGui")
+		for _, screen in ipairs(playerGui and playerGui:GetChildren() or {}) do
+			if FADES[screen.Name] then
+				for _, item in ipairs(screen:GetChildren()) do
+					if item.Name == "Fade" or item.Name == "Frame" then item.Visible = false end
+				end
+			end
+		end
+	end
+
+	---- 傳送 ----
+	local function mapSpawn()
+		for _, model in ipairs(workspace:GetChildren()) do
+			local spawns = model.Name ~= "Lobby" and model:FindFirstChild("CoinContainer") and model:FindFirstChild("Spawns")
+			local list = spawns and spawns:GetChildren()
+			if list and #list > 0 then return list[math.random(#list)].CFrame + Vector3.new(0, 3, 0) end
+		end
+	end
+	local function goTo(cframe, missing)
+		local root = body(LP.Character)
+		if not root then notify("你現在是死的") return end
+		if not cframe then notify(missing) return end
+		place(root, cframe)
+	end
+	local function goRole(role, label)
+		local player = whoIs(role)
+		local root = player and player ~= LP and body(player.Character)
+		goTo(root and root.CFrame + Vector3.new(0, 3, 0), "現在找不到" .. label)
+	end
+	local function bombJump()
+		local character = LP.Character
+		local root, humanoid = body(character)
+		if not root then return false, "你現在是死的" end
+		local bomb = toolOf("FakeBomb")
+		if not bomb then
+			local remote = folder("Remotes", "Extras", "ReplicateToy")
+			if remote then pcall(function() remote:InvokeServer("FakeBomb") end) end
+			task.wait(0.15)
+			bomb = toolOf("FakeBomb")
+		end
+		if not bomb then return false, "拿不到假炸彈（要有這個玩具）" end
+		humanoid:EquipTool(bomb)
+		task.wait(0.1)
+		local remote = bomb:FindFirstChild("Remote")
+		if not remote then return false, "假炸彈沒有反應" end
+		humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+		task.wait(0.05)
+		remote:FireServer(CFrame.new(root.Position - Vector3.new(0, 3, 0)), 50)
+		return true
+	end
+	local function act(name, run)
+		task.spawn(guarded, name, function()
+			local done, why = run()
+			if not done and why then notify(why) end
+		end)
+	end
+
 	local circle = Instance.new("Frame")
 	circle.AnchorPoint = Vector2.new(0.5, 0.5)
 	circle.BackgroundTransparency = 1
@@ -75757,7 +76051,8 @@ return function(window)
 
 	---- 刷金幣 ----
 	local farm = { state = "還沒開", skip = {}, waiting = {}, misses = 0, rest = 0, solid = {} }
-	local UNDER = Vector3.new(0, -5, 0) -- 躲在金幣下面，別人比較看不到
+	-- 金幣離地 2 格，角色站著的中心離地約 3.1：抬高 1 格就是正常走路的高度
+	local STAND = Vector3.new(0, 1, 0)
 	local SKY = CFrame.new(5000, 504, 5000)
 	local pass = false -- 有大袋子通行證的是 50 個
 	task.spawn(function()
@@ -75772,10 +76067,9 @@ return function(window)
 			seen = true
 			if bag.now < bag.most then full = false end
 		end
-		for _, name in ipairs({ "Coin", "Coins" }) do
-			local bag = round.bags[name]
-			if bag then now, most = math.max(now or 0, bag.now), bag.most end
-		end
+		-- 跟遊戲畫面看同一個來源：袋子名稱會隨活動換（Coin、SnowToken…），看最後動到的那一袋
+		local bag = round.last and round.bags[round.last]
+		if bag then now, most = bag.now, bag.most end
 		return now, most, seen and full or now ~= nil and now >= most
 	end
 	local function coinPart(item)
@@ -75872,7 +76166,7 @@ return function(window)
 			farm.container, farm.misses, farm.rest = container, 0, 0
 			table.clear(farm.skip)
 			table.clear(farm.waiting)
-			table.clear(round.bags)
+			if not round.resets then table.clear(round.bags) round.last = nil end
 		end
 		if not container then
 			if farm.home then leave(true) end
@@ -75887,7 +76181,17 @@ return function(window)
 		if full then
 			solid()
 			farm.hold = nil
-			if cfg.Full == 1 then
+			if cfg.Full == 3 then
+				local _, humanoid = body(character)
+				humanoid.Health = 0
+				farm.state = "袋子滿了，重生" .. amount
+			elseif cfg.Full == 4 and roles[LP.Name] == "Murderer" then
+				if os.clock() - (farm.acted or 0) > 0.5 then farm.acted = os.clock() killAll() end
+				farm.state = "袋子滿了，兇手全殺" .. amount
+			elseif cfg.Full == 4 and toolOf("Gun") then
+				if os.clock() - (farm.acted or 0) > 1 then farm.acted = os.clock() act("shoot", shootMurderer) end
+				farm.state = "袋子滿了，射兇手" .. amount
+			elseif cfg.Full == 1 or cfg.Full == 4 then
 				toSky(root)
 				farm.state = "袋子滿了，在高空等" .. amount
 			else
@@ -75913,12 +76217,12 @@ return function(window)
 		local coin, blocked = nextCoin(container, root.Position)
 		if not coin then
 			farm.state = (blocked and "金幣都在兇手旁邊，先等" or "等金幣出現") .. amount
-			if farm.hold then place(root, farm.hold) end -- 還在地底下，不能放手
+			if farm.hold then place(root, farm.hold) end -- 碰撞還關著，放手會掉下去
 			return
 		end
 		farm.moving = true
 		farm.state = "撿金幣中" .. amount
-		local goal = coin.Position + (touch and UNDER or Vector3.zero)
+		local goal = coin.Position + STAND
 		local offset = goal - root.Position
 		local reach = cfg.Speed * math.min(dt, 0.1)
 		local spot = offset.Magnitude <= reach and goal or root.Position + offset.Unit * reach
@@ -75930,9 +76234,62 @@ return function(window)
 			farm.waiting[coin] = os.clock()
 		end
 	end
+	local function hideStep()
+		local character = LP.Character
+		local root = body(character)
+		if not root then
+			farm.home, farm.character, farm.sky = nil, nil, false
+			return
+		end
+		if roles[LP.Name] ~= "Innocent" then
+			if farm.home then leave(true) end
+			return
+		end
+		if grabbing then return end
+		if farm.character ~= character then farm.character, farm.home, farm.sky = character, root.CFrame, false end
+		toSky(root)
+	end
 	connect(RunService.Heartbeat, function(dt)
-		if cfg.Farm then guarded("farm", function() step(dt) end) end
+		if cfg.Farm then
+			guarded("farm", function() step(dt) end)
+		elseif cfg.Hide then
+			guarded("hide", hideStep)
+		end
+		guarded("trap", freeTrap)
 	end)
+	-- 每 0.2 秒做一次的自動動作
+	local shotAt, killedAt, equippedAt, reachKnife, reachLink = 0, 0, 0, nil, nil
+	local function autoActions()
+		local mine = roles[LP.Name]
+		if cfg.Shoot and toolOf("Gun") and os.clock() - shotAt > 0.8 then
+			local murderer = whoIs("Murderer")
+			local out = murderer and murderer.Character and murderer.Character:FindFirstChild("Knife")
+			if murderer and murderer ~= LP and (out or not cfg.KnifeOut) then
+				shotAt = os.clock()
+				task.spawn(guarded, "shoot", shootMurderer)
+			end
+		end
+		if mine == "Murderer" then
+			if cfg.AutoKnife and os.clock() - equippedAt > 1 then equippedAt = os.clock() knifeTool(true) end
+			if cfg.KillAll and os.clock() - killedAt > 0.5 then killedAt = os.clock() killAll() end
+		end
+		local knife = cfg.Reach and knifeTool(false) or nil
+		if knife ~= reachKnife then
+			if reachLink then reachLink:Disconnect() reachLink = nil end
+			reachKnife = knife
+			if knife then
+				reachLink = knife.Activated:Connect(function()
+					local root = body(LP.Character)
+					local touched = knifeEvent(knife, "HandleTouched")
+					if not (alive and cfg.Reach and root and touched) then return end
+					for _, player in ipairs(within(root.Position, cfg.ReachDist)) do
+						touched:FireServer(player.Character.HumanoidRootPart)
+					end
+				end)
+			end
+		end
+		unfade()
+	end
 
 	---- 介面 ----
 	local page = window:CreatePage({ Label = "MM2", Icon = window.TabIcon and window.TabIcon("coin") or "" })
@@ -75964,6 +76321,52 @@ return function(window)
 	end })
 	toggle(gun, "槍一掉就自動撿", "AutoGrab")
 
+	local police = page:CreateSection({ Name = "警長", Key = "MM2 police", Size = 200, Side = "Left" })
+	police:CreateButton({ Name = "射兇手", Callback = function() act("shoot", shootMurderer) end })
+	local keys = {}
+	local function keybind(section, name, state, run)
+		section:CreateKeybind({ Name = name, State = state, Mode = "Toggle", Callback = function(value)
+			local key = value and value[1] and Enum[value[1]][value[2]] or nil
+			keys[name] = key and { key = key, run = run } or nil
+		end })
+	end
+	keybind(police, "射兇手鍵", { "KeyCode", "H" }, function() act("shoot", shootMurderer) end)
+	toggle(police, "自動射兇手", "Shoot")
+	toggle(police, "兇手拿出刀才射", "KnifeOut")
+	toggle(police, "隔牆時瞬移過去開槍", "TpShoot")
+	toggle(police, "子彈穿牆", "Wallbang", function(on) if on then installWall() end end)
+
+	local killer = page:CreateSection({ Name = "兇手", Key = "MM2 killer", Size = 280, Side = "Right" })
+	killer:CreateButton({ Name = "全部殺掉", Callback = function() act("killall", function() return killAll() > 0, "你不是兇手，或沒有人可以殺" end) end })
+	keybind(killer, "全部殺掉鍵", nil, function() act("killall", function() return killAll() > 0, "你不是兇手，或沒有人可以殺" end) end)
+	killer:CreateButton({ Name = "只殺警長", Callback = function()
+		act("killsheriff", function()
+			local sheriff = whoIs("Sheriff") or whoIs("Hero")
+			return sheriff ~= nil and stab({ sheriff }, true) > 0, "現在找不到警長，或你沒有刀"
+		end)
+	end })
+	toggle(killer, "自動全部殺掉", "KillAll")
+	toggle(killer, "揮刀距離加長", "Reach")
+	slider(killer, "揮刀距離 (格)", "ReachDist", 5, 60)
+	slider(killer, "丟出去的刀判定半徑 (0 = 關)", "Wide", 0, 25)
+	keybind(killer, "立刻丟刀鍵", { "KeyCode", "Y" }, function() act("throw", throwNow) end)
+	toggle(killer, "自動拿出刀", "AutoKnife")
+
+	local safe = page:CreateSection({ Name = "保命和傳送", Key = "MM2 safe", Size = 330, Side = "Left" })
+	toggle(safe, "平民自動躲到高空", "Hide", function(on) if not on and not cfg.Farm then leave() end end)
+	toggle(safe, "防陷阱", "AntiTrap")
+	toggle(safe, "標出陷阱", "TrapEsp", function(on)
+		if on then for _, item in ipairs(workspace:GetDescendants()) do noteTrap(item) end end
+	end)
+	toggle(safe, "防被甩飛", "AntiFling", function(on) if not on then unfling() end end)
+	toggle(safe, "拿掉黑畫面", "AntiFade")
+	safe:CreateButton({ Name = "炸彈跳", Callback = function() act("bomb", bombJump) end })
+	keybind(safe, "炸彈跳鍵", nil, function() act("bomb", bombJump) end)
+	safe:CreateButton({ Name = "傳送到大廳", Callback = function() goTo(lobby(), "找不到大廳") end })
+	safe:CreateButton({ Name = "傳送到地圖", Callback = function() goTo(mapSpawn(), "現在沒有地圖") end })
+	safe:CreateButton({ Name = "傳送到兇手", Callback = function() goRole("Murderer", "兇手") end })
+	safe:CreateButton({ Name = "傳送到警長", Callback = function() goRole("Sheriff", "警長") end })
+
 	local silent = page:CreateSection({ Name = "MM2 靜默瞄準", Key = "MM2 silent", Size = 250, Side = "Right" })
 	toggle(silent, "啟用 MM2 靜默瞄準", "Silent", function(on) if on then installHook() end end)
 	toggle(silent, "槍（只瞄兇手）", "Gun")
@@ -75973,6 +76376,7 @@ return function(window)
 	toggle(silent, "顯示範圍圈", "Circle")
 	toggle(silent, "隔牆不打", "Wall")
 	toggle(silent, "丟刀算提前量", "Lead")
+	toggle(silent, "槍算提前量（照延遲）", "GunLead")
 
 	local coins = page:CreateSection({ Name = "刷金幣", Key = "MM2 coins", Size = 200, Side = "Right" })
 	local progress = coins:CreateLabel({ Name = "MM2 金幣", Text = "還沒開" })
@@ -75981,11 +76385,17 @@ return function(window)
 	end)
 	slider(coins, "移動速度 (越快越容易被踢)", "Speed", 10, 60)
 	slider(coins, "離兇手多近就不撿 (0 = 不管)", "Avoid", 0, 60)
-	coins:CreateDropdown({ Name = "袋子滿了之後", State = cfg.Full, Options = { "躲到高空等", "回到原位" }, Callback = function(v) cfg.Full = v end })
+	coins:CreateDropdown({ Name = "袋子滿了之後", State = cfg.Full, Options = { "躲到高空等", "回到原位", "重生", "兇手全殺／警長射兇手" }, Callback = function(v) cfg.Full = v end })
 
 	connect(UserInputService.InputBegan, function(input, typing)
 		if typing or not grabKey then return end
 		if input.KeyCode == grabKey or input.UserInputType == grabKey then grabNow() end
+	end)
+	connect(UserInputService.InputBegan, function(input, typing)
+		if typing then return end
+		for _, bind in pairs(keys) do
+			if input.KeyCode == bind.key or input.UserInputType == bind.key then bind.run() end
+		end
 	end)
 
 	task.spawn(function()
@@ -75994,6 +76404,7 @@ return function(window)
 			guarded("marks", drawMarks)
 			guarded("announce", announce)
 			guarded("autograb", autoGrab)
+			guarded("actions", autoActions)
 			guarded("status", function()
 				local function named(role) local player = whoIs(role) return player and player.Name or "—" end
 				local mine = LOOK[roles[LP.Name] or ""]
@@ -76011,8 +76422,10 @@ return function(window)
 
 	return function()
 		alive = false
-		hook.point = nil
-		cfg.Farm, cfg.Silent = false, false
+		hook.point, hook.origin = nil, nil
+		cfg.Farm, cfg.Silent, cfg.Hide, cfg.AntiFling = false, false, false, false
+		if reachLink then reachLink:Disconnect() end
+		unfling()
 		for _, c in ipairs(connections) do c:Disconnect() end
 		leave()
 		for key in pairs(marks) do unmark(key) end
