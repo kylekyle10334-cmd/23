@@ -73331,9 +73331,11 @@ return function(window)
 		target, home = nil, nil
 	end
 	local behind = false
+	local guard -- 防丟虛空，在下面
+	local throwing -- 正在把人丟虛空，在下面
 	connections[#connections + 1] = RunService.Heartbeat:Connect(function()
 		behind = false
-		if not cfg.On then return end
+		if not cfg.On or guard.spot or throwing then return end -- 正在閃的時候不要又貼回去
 		local root = body(LP.Character)
 		if not root then target, home = nil, nil return end
 		local enemy = choose(root.Position)
@@ -73414,6 +73416,271 @@ return function(window)
 	connections[#connections + 1] = UserInputService.InputBegan:Connect(function(input, typing)
 		if typing or not key then return end
 		if input.KeyCode == key or input.UserInputType == key then switch:Set(not switch:Get()) end
+	end)
+
+	---- 防丟虛空 ----
+	-- 被抓的時候伺服器只是把人固定住，「跟著抓的人走」是每個人自己的客戶端在做（SmoothGrab），
+	-- 放手後也是以自己客戶端的位置為準。所以有三個時機：
+	-- 1. 抓到之前先閃開  2. 被往地底帶的時候不跟著走，留在原地  3. 放手的那一瞬間馬上回到被抓之前站的地方
+	-- （第 3 個是給惡狼第 2 招那種：放手時伺服器會再把人放到對方旁邊）
+	guard = { Rescue = true, Dodge = true, Others = true, Floor = true, windups = {} }
+	-- 惡狼會抓人的招，起手動作 = 從起手算起要躲多久
+	-- 量到的：前兩招起手後約 0.48 秒抓住、會拖著走 20～40 格；第三招約 0.67 秒後抓住，中間 0.33 秒時換成第四個動作
+	local GRABS = { ["12272894215"] = 0.8, ["12296882427"] = 0.8, ["12307656616"] = 1, ["12309835105"] = 0.6 }
+	-- 其他角色會抓人的招：打者 Beatdown／Homerun／Foul Ball、忍者 Scatter、劍士 Atmos Cleave／Pinpoint Cut、
+	-- 紫色 Bullet Barrage／Head First、科技 Trinity Tear（用自己放招量的）
+	local OTHER_GRABS = {
+		["14048285180"] = 0.8, ["14004235777"] = 0.8, ["14351441234"] = 1.1, ["13376962659"] = 0.9, ["15145462680"] = 0.9,
+		["15295895753"] = 0.7, ["17799224866"] = 2, ["18179181663"] = 1.3, ["77509627104305"] = 1.1,
+	}
+	local GRAB_RANGE = 20
+	local function held(character)
+		return character:FindFirstChild("BeingGrabbed") or character:FindFirstChild("RootAnchor")
+	end
+	-- 位置同步：遊戲預設一秒只送 15 次自己的位置，一開就調到 120（使用者要求不還原）。分成小格的瞬移對方才看得到
+	-- 每一格，放手後拉回也比較快送到。有的執行器要寫前綴、有的不要，兩種都寫
+	if setfflag then
+		pcall(setfflag, "S2PhysicsSenderRate", "120")
+		pcall(setfflag, "DFIntS2PhysicsSenderRate", "120")
+	end
+	local floorParams = RaycastParams.new()
+	floorParams.FilterType = Enum.RaycastFilterType.Exclude
+	local function floorBelow(position)
+		local depth = position.Y - workspace.FallenPartsDestroyHeight
+		if depth <= 0 then return false end
+		floorParams.FilterDescendantsInstances = { workspace:FindFirstChild("Live"), workspace:FindFirstChild("Thrown"), guard.floor }
+		return workspace:Raycast(position, Vector3.new(0, -depth, 0), floorParams) ~= nil
+	end
+	local function place(root, cframe)
+		root.CFrame = cframe
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+	end
+	-- 比剛才站的地方低很多、底下又完全沒有地板，才算掉進虛空；一般跳下高處不會動到
+	local function rescue()
+		local character = LP.Character
+		local root = body(character)
+		if throwing or not guard.Rescue or not root or not guard.safe or guard.safeFor ~= character or held(character) then return end
+		local drop = guard.safe.Position.Y - root.Position.Y
+		if drop < 25 then return end
+		-- 剛被抓過、放手時低很多：可能被丟進地圖底下的夾層（那裡有地板，掉不死但出不來），一樣拉回
+		local carried = guard.heldAt and os.clock() - guard.heldAt < 1.5 and drop > 60
+		if not carried and floorBelow(root.Position) then return end
+		place(root, guard.safe)
+	end
+	-- 被抓住、正被往地底帶：自己的畫面不跟著走。遊戲每格會再拉一次，所以物理前、畫面前都要放回來；
+	-- 離對方超過 100 格之後，遊戲自己也會放棄拉
+	local function stay()
+		local character = LP.Character
+		local root = body(character)
+		if throwing or not guard.Rescue or not root or not guard.safe or guard.safeFor ~= character or not held(character) then return end
+		if guard.safe.Position.Y - root.Position.Y > 60 then place(root, guard.safe) end
+	end
+	-- 虛空地板：只有自己看得到、只接得住自己。掉到很低的時候才鋪在腳下，擋在 -502 上面
+	local function layFloor(root)
+		local low = guard.Floor and not throwing and root and root.Position.Y < workspace.FallenPartsDestroyHeight + 300
+		if not low then
+			if guard.floor then guard.floor:Destroy() guard.floor = nil end
+			return
+		end
+		if not guard.floor then
+			local part = Instance.new("Part")
+			part.Name, part.Anchored, part.Transparency = "Floor", true, 0.5
+			part.Size = Vector3.new(400, 2, 400)
+			part.Material = Enum.Material.Neon
+			part.Color = Color3.fromRGB(90, 160, 255)
+			part.Parent = workspace.CurrentCamera
+			guard.floor = part
+		end
+		guard.floor.CFrame = CFrame.new(root.Position.X, workspace.FallenPartsDestroyHeight + 1, root.Position.Z)
+	end
+	local function watchSelf(character)
+		-- 遊戲自己的程式看到「低於 -502 又沒被抓」就直接讓你死，所以標記一拿掉就要先搬走，不等下一格
+		connections[#connections + 1] = character.ChildRemoved:Connect(function(child)
+			if child.Name == "BeingGrabbed" or child.Name == "RootAnchor" then rescue() end
+		end)
+	end
+	local function watchEnemy(model, already)
+		-- 剛重生時遊戲會把所有動作很快播一遍（預載），那不是真的在出招
+		local from = already == true and 0 or os.clock() + 3
+		if model == LP.Character or model.Name == LP.Name then return end
+		local humanoid = model:WaitForChild("Humanoid", 10)
+		local animator = humanoid and humanoid:WaitForChild("Animator", 10)
+		if not animator or not alive then return end
+		connections[#connections + 1] = animator.AnimationPlayed:Connect(function(track)
+			local id = track.Animation and string.match(track.Animation.AnimationId, "%d+")
+			local lasts = id and (GRABS[id] or guard.Others and OTHER_GRABS[id])
+			if lasts and os.clock() >= from then guard.windups[model] = os.clock() + lasts end
+		end)
+	end
+	local safeAt = 0
+	local function keepSafe()
+		rescue()
+		local character, now = LP.Character, os.clock()
+		local root, humanoid = body(character)
+		layFloor(root)
+		if not root or throwing then guard.spot = nil return end
+		if held(character) then guard.spot, guard.heldAt = nil, now return end -- 還是被抓到了，等放手再救
+		-- 有人正在起手，而且離我（或我原本站的地方）夠近：先離開，等那招過了再回來
+		local threat
+		for model, ends in pairs(guard.windups) do
+			local enemy = now < ends and model.Parent and body(model)
+			if not enemy then
+				guard.windups[model] = nil
+			elseif (enemy.Position - root.Position).Magnitude <= GRAB_RANGE
+				or guard.spot and (enemy.Position - guard.spot.Position).Magnitude <= GRAB_RANGE then
+				threat = enemy
+			end
+		end
+		if guard.Dodge and threat and not root.Anchored then
+			guard.spot = guard.spot or root.CFrame
+			-- 對方跟著瞬移過來就再換一個地方
+			if not guard.away or (threat.Position - guard.away.Position).Magnitude <= GRAB_RANGE then
+				local angle = math.random() * math.pi * 2
+				guard.away = guard.spot + Vector3.new(math.cos(angle) * 40, 60, math.sin(angle) * 40)
+			end
+			place(root, guard.away)
+			return
+		elseif guard.spot then
+			place(root, guard.spot)
+			guard.spot = nil
+		end
+		guard.away = nil
+		if now - safeAt >= 0.1 and not root.Anchored and humanoid.FloorMaterial ~= Enum.Material.Air and floorBelow(root.Position) then
+			safeAt = now
+			local look = root.CFrame.LookVector * Vector3.new(1, 0, 1)
+			look = look.Magnitude > 0.05 and look.Unit or Vector3.zAxis
+			-- 倒地時身體貼著地板，直接記會把站著的人塞進地裡
+			if not character:FindFirstChild("Ragdoll") then
+				guard.safe, guard.safeFor = CFrame.lookAt(root.Position, root.Position + look), character
+			end
+		end
+	end
+	connections[#connections + 1] = RunService.Heartbeat:Connect(keepSafe)
+	connections[#connections + 1] = RunService.Stepped:Connect(function() rescue() stay() end)
+	connections[#connections + 1] = RunService.RenderStepped:Connect(stay)
+	connections[#connections + 1] = LP.CharacterAdded:Connect(watchSelf)
+	if LP.Character then watchSelf(LP.Character) end
+	task.spawn(function()
+		local live = workspace:WaitForChild("Live", 30)
+		if not live or not alive then return end
+		connections[#connections + 1] = live.ChildAdded:Connect(watchEnemy)
+		for _, model in ipairs(live:GetChildren()) do task.spawn(watchEnemy, model, true) end
+	end)
+
+	---- 丟虛空：用抓人招抓住對手，放手前的最後一刻自己瞬移到地圖底下，伺服器會把他放在我旁邊 ----
+	-- 被抓的人怎麼跟著走，寫在遊戲客戶端的 SmoothGrab（每個人自己的畫面各跑一份）：
+	-- 1. 一格移動超過 100 就不跟了，所以不能一次瞬移到底，要拆成很多小格（不到半秒就到）
+	-- 2. 離被抓的地方超過 500 格、或低於 -400，放開 0.1 秒後會把自己放回原位；
+	--    一格移動超過 75、而且腳下沒有地板，也會放回原位
+	-- 有些招放手時伺服器會再把人放到我旁邊，那種要貼著死線（-502）他才來不及回去
+	-- 抓住的時間會變（對方快死時比較長），所以不寫死秒數。數字 = 出招到抓住大約幾秒，超過就當沒抓到
+	local THROWS = {
+		["Lethal Whirlwind Stream"] = 0.6, -- 惡狼第 2 招，假人丟死過好幾次
+	}
+	-- 伺服器沒有把人放到我旁邊的：假人一定丟不死（假人沒有自己的客戶端），只能靠真人自己的客戶端跟下來
+	local MAYBE = {
+		["Beatdown"] = 0.55, -- 貼死線時假人死過兩次、被拉回三次，不穩；對真人停淺一點才不會觸發他自己的拉回
+		["Flowing Water"] = 0.6, ["Homerun"] = 0.6, ["Foul Ball"] = 0.85, ["Scatter"] = 0.65,
+		["Atmos Cleave"] = 0.6, ["Pinpoint Cut"] = 0.5, ["Bullet Barrage"] = 1.8, ["Head First"] = 1.05, ["Trinity Tear"] = 0.9,
+	}
+	local VOID_Y = workspace.FallenPartsDestroyHeight + 3
+	local GLIDE, STEP = 1700, 30 -- 每秒最多幾格、每一格畫面最多幾格
+	-- 停在哪個高度：整張圖底下有一塊板子（約 210～220），停在它下面一點、離被抓的地方又在 470 格以內、高於 -400
+	local function depth(deep, fromY)
+		return deep and VOID_Y or math.max(math.min(150, fromY - 30), fromY - 470, -385)
+	end
+	local throwCfg = { Auto = false, Maybe = true }
+	local lastThrow = 0
+	-- 快捷列上放好了、沒在冷卻的抓人招
+	local function throwTool()
+		local gui = LP:FindFirstChild("PlayerGui")
+		local bar = gui and gui:FindFirstChild("Hotbar")
+		bar = bar and bar:FindFirstChild("Backpack")
+		bar = bar and bar:FindFirstChild("Hotbar")
+		if not bar then return end
+		local function find(list, deep) for slot = 1, 4 do
+			local frame = bar:FindFirstChild(tostring(slot))
+			local base = frame and frame:FindFirstChild("Base")
+			local label = base and base:FindFirstChild("ToolName")
+			local timing = label and list[label.Text] -- 用畫面上的招名認，工具本身的名字可能不一樣
+			if timing and not base:FindFirstChild("Cooldown") then
+				for _, tool in ipairs(LP.Backpack:GetChildren()) do
+					if tool:IsA("Tool")
+						and (tool.Name == label.Text or tool:GetAttribute("Name") == label.Text or tool:GetAttribute("FakeName") == label.Text) then
+						return tool, timing, deep
+					end
+				end
+			end
+		end end
+		local tool, timing, deep = find(THROWS, true)
+		if not tool and throwCfg.Maybe then tool, timing, deep = find(MAYBE, false) end
+		return tool, timing, deep
+	end
+	local function throwOnce()
+		if throwing then return end
+		local character = LP.Character
+		local root = body(character)
+		if not root or held(character) or root.Anchored then return end
+		local tool, timing, deep = throwTool()
+		if not tool then return end
+		local enemyRoot = choose(root.Position)
+		local enemy = enemyRoot and target
+		if not enemy or held(enemy) then return end -- 已經被別人抓住的抓不到
+		local back, started = guard.spot or root.CFrame, os.clock()
+		guard.spot = nil
+		local job = { enemy = enemy }
+		throwing = job
+		local sent, grabbedAt, releasedAt
+		local ok, err = pcall(function()
+			while alive and throwing == job and root.Parent and body(character) do
+				local now = os.clock()
+				local other = enemy.Parent and enemy:FindFirstChild("HumanoidRootPart")
+				if not grabbedAt then
+					if not other or not body(enemy) or sent and now - sent > timing + 0.6 then break end -- 沒抓到
+					if sent and held(enemy) then
+						grabbedAt = now
+						job.to = depth(deep, root.Position.Y)
+					else
+						-- 先貼好背後再出招，抓到之前都跟著他
+						local look = other.CFrame.LookVector * Vector3.new(1, 0, 1)
+						look = look.Magnitude > 0.05 and look.Unit or root.CFrame.LookVector
+						local position = other.Position - look * 3
+						if not root.Anchored then place(root, CFrame.lookAt(position, position + look)) end
+						if not sent and now - started > 0.25 then sent = now useSkill(character, tool) end
+					end
+				elseif not releasedAt then
+					local since = now - grabbedAt
+					local dt = now - (job.last or now)
+					job.last = now
+					job.y = math.max(job.to, (job.y or root.Position.Y) - math.min(STEP, GLIDE * dt))
+					if not other or not held(enemy) then releasedAt = now
+					elseif since > 5 then break
+					elseif not root.Anchored then place(root, CFrame.new(back.Position.X, job.y, back.Position.Z)) end
+				elseif now - releasedAt < 0.3 or root.Anchored and now - releasedAt < 3 then
+					-- 有的招（Trinity Tear）會把我也固定住，等解開才回得去
+					if not root.Anchored then place(root, CFrame.new(back.Position.X, job.y, back.Position.Z)) end
+				else
+					break
+				end
+				RunService.Heartbeat:Wait()
+			end
+		end)
+		if not ok then warn("[PW] tsb throw: " .. tostring(err)) end
+		if root.Parent and body(character) then place(root, back) end
+		lastThrow = os.clock()
+		throwing = nil
+	end
+	task.spawn(function()
+		while alive do
+			task.wait(0.1)
+			if throwCfg.Auto and not throwing and os.clock() - lastThrow > 0.5 then throwOnce() end
+		end
+	end)
+	local throwKey
+	connections[#connections + 1] = UserInputService.InputBegan:Connect(function(input, typing)
+		if typing or not throwKey then return end
+		if input.KeyCode == throwKey or input.UserInputType == throwKey then task.spawn(throwOnce) end
 	end)
 
 	---- 隱形：別人看到的身體被遊戲自己的一個動作移到地底，本體留在原地，所以還打得到人（也還會被打） ----
@@ -73696,6 +73963,19 @@ return function(window)
 	-- 不記住開關：每次載入都是關的
 	main:CreateToggle({ Name = "隱形", State = false, Callback = setHide })
 
+	local void = page:CreateSection({ Name = "防丟虛空", Key = "TSB void", Size = 160, Side = "Left" })
+	void:CreateToggle({ Name = "掉進虛空自動拉回", State = guard.Rescue, Callback = function(v) guard.Rescue = v end })
+	void:CreateToggle({ Name = "虛空地板 (只有自己踩得到)", State = guard.Floor, Callback = function(v) guard.Floor = v end })
+	void:CreateToggle({ Name = "閃開惡狼的抓人招", State = guard.Dodge, Callback = function(v) guard.Dodge = v end })
+	void:CreateToggle({ Name = "其他角色的抓人招也閃", State = guard.Others, Callback = function(v) guard.Others = v end })
+
+	local toss = page:CreateSection({ Name = "把人丟虛空", Key = "TSB throw", Size = 125, Side = "Left" })
+	toss:CreateKeybind({ Name = "丟虛空鍵", State = { "KeyCode", "H" }, Mode = "Toggle", Callback = function(value)
+		throwKey = value and value[1] and Enum[value[1]][value[2]] or nil
+	end })
+	toss:CreateToggle({ Name = "也用還沒丟成功過的招", State = throwCfg.Maybe, Callback = function(v) throwCfg.Maybe = v end })
+	toss:CreateToggle({ Name = "自動一直丟", State = false, Callback = function(v) throwCfg.Auto = v end })
+
 	local punches = page:CreateSection({ Name = "自動普攻", Key = "TSB punch", Size = 110, Side = "Right" })
 	punches:CreateToggle({ Name = "啟用自動普攻", State = cfg.Punch, Callback = function(v) cfg.Punch = v end })
 	punches:CreateSlider({ Name = "普攻間隔 (秒)", Min = 0.1, Max = 1.5, State = cfg.PunchGap, Decimals = 0.05, Callback = function(v) cfg.PunchGap = v end })
@@ -73716,6 +73996,8 @@ return function(window)
 	return function()
 		alive = false
 		for _, c in ipairs(connections) do c:Disconnect() end
+		throwing = nil
+		if guard.floor then guard.floor:Destroy() guard.floor = nil end
 		setHide(false)
 		if cfg.On then cfg.On = false stop() end
 	end
@@ -76523,6 +76805,15 @@ local EN = {
 	["使用技能 3"] = "Use Skill 3",
 	["使用技能 4"] = "Use Skill 4",
 	["隱形"] = "Hide Body",
+	["防丟虛空"] = "Anti Void Throw",
+	["掉進虛空自動拉回"] = "Pull Back From Void",
+	["閃開惡狼的抓人招"] = "Dodge Hunter Grabs",
+	["虛空地板 (只有自己踩得到)"] = "Void Floor (Only You)",
+	["把人丟虛空"] = "Throw Into Void",
+	["丟虛空鍵"] = "Void Throw Key",
+	["自動一直丟"] = "Auto Void Throw",
+	["其他角色的抓人招也閃"] = "Dodge Other Characters' Grabs",
+	["也用還沒丟成功過的招"] = "Also Use Unproven Moves",
 	["大招和 Q"] = "Ultimate and Q",
 	["能量滿自動開大"] = "Auto Ultimate When Full",
 	["自動用 Q 衝刺"] = "Auto Q Dash",
