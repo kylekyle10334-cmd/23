@@ -56043,6 +56043,7 @@ return {
 	[3808081382] = { name = "The Strongest Battlegrounds", hide = { aim = true }, add = { tsb = true } }, -- 近身格鬥，槍械自瞄用不到
 	[66654135] = { name = "Murder Mystery 2", hide = { aim = true }, add = { mm2 = true } }, -- 警長只能打兇手，通用自瞄會瞄到平民
 	[5750914919] = { name = "Fisch", hide = { aim = true }, add = { fisch = true } }, -- 釣魚遊戲，沒有瞄準
+	[601130232] = { name = "Bee Swarm Simulator", hide = { aim = true }, add = { bss = true } }, -- 採蜜遊戲，沒有瞄準
 }
 end)()[game.GameId]
 if PW_GAME then print("[PW] 偵測到遊戲：" .. PW_GAME.name) end
@@ -71735,6 +71736,8 @@ return function(window, S)
 		local list = table.pack(...)
 		said[moment][action] = list
 		if moment == "One Last Eruption" and action == "Destroyed" then said[moment].sealed = said[moment].sealed or {} said[moment].sealed[first] = true end
+		if moment == "Frozen Defense" and action == "RockDestroyed" then said[moment].broken = said[moment].broken or {} said[moment].broken[first] = true end
+		if moment == "Frozen Defense" and action == "RocksRestored" then said[moment].broken = nil end
 		if action == "ShowTarget" or action == "RopeCut" or action == "PodiumLit" or action == "PrisonerSpawned" or action == "PipeHit" or action == "WireHit" then -- 這幾個會來好幾次，要全部記住
 			local key = "all" .. action
 			said[moment][key] = said[moment][key] or {}
@@ -71978,6 +71981,24 @@ return function(window, S)
 		return me ~= nil and (boss() or fightMine(me.Position))
 	end
 	local function blade() return arm("Sword") and "Sword" or "Melee" end -- 有劍就用劍
+	-- 詛咒石頭：沒開武裝色霸氣打上去一律被拒收（RockRefused），開了普攻幾下就碎
+	local busoAt = 0
+	local function crack(rocks, broken)
+		local character, me = S.body()
+		if not me then return end
+		table.sort(rocks, function(a, b) -- 伺服器的編號：照 X、再照 Z（遊戲客戶端也這樣排）
+			if math.abs(a.Position.X - b.Position.X) > 0.001 then return a.Position.X < b.Position.X end
+			return a.Position.Z < b.Position.Z
+		end)
+		local rock, best
+		for index, item in ipairs(rocks) do
+			local far = not broken[index] and (item.Position - me.Position).Magnitude
+			if far and (not best or far < best) then rock, best = item, far end
+		end
+		if not rock then return end
+		if not character:FindFirstChild("HasBuso") and os.clock() - busoAt > 2 then busoAt = os.clock() S.call("Buso") end
+		strike(rock)
+	end
 
 	local function nearest(position, range) -- 某個位置旁邊能打的東西，看不見的也算
 		local best, distance
@@ -72370,10 +72391,15 @@ return function(window, S)
 		end },
 		{ key = "Frozen Defense", timed = true, open = function(words) return words.RockHit or words.RockDestroyed or words.TorchesLit or words.BossAwakening end, raid = "Frozen", name = "冰封村：打碎詛咒石頭", at = Vector3.new(1450, 60, -1406), run = function(words)
 			if not words.Setup and every(5) then send("Frozen Defense", "Init") end
+			-- 打到一半事件結束了。三顆都碎掉時也會送「結束」，接著才叫王，那個不能走
+			if words.SetActive and words.SetActive[1] == false and (words.RockHit or words.RockDestroyed) and not (words.TorchesLit or words.BossAwakening) then return "later" end
 			if around() then return "wait" end
-			local folder = spots("Ice")
-			local rock = folder and hittable(folder)
-			if rock then strike(rock) else strikeNew("Frozen Defense", 1500) end
+			local folder, rocks = spots("Ice"), {}
+			for _, item in ipairs(folder and folder:GetChildren() or {}) do
+				if item.Name == "iceRock" and item:IsA("BasePart") then rocks[#rocks + 1] = item end
+			end
+			if #rocks == 0 then strikeNew("Frozen Defense", 1500) return "wait" end
+			crack(rocks, words.broken or {})
 			return "wait"
 		end },
 		{ key = "Chef's Kiss", timed = true, open = function(words) return words.kitchen or words.cooked end, raid = "Pirate", name = "海賊村：煮一鍋料理", at = Vector3.new(-1240, 30, 3900), run = function(words)
@@ -76843,6 +76869,820 @@ end
 end)()
 local unload_fisch = (PW_GAME and PW_GAME.add and PW_GAME.add.fisch) and port_fisch(window) or function() end
 
+-- bss 分頁
+local port_bss = (function()
+-- Bee Swarm 分頁：自動採花、轉蜜、代幣、任務、免費機器、打怪、領獎勵、商店／開蛋／道具
+-- 能直接呼叫遠端的一律直接呼叫（ReplicatedStorage.Events 底下）；遊戲模組只在工作執行緒讀
+-- 會花蜂蜜／票券／道具的功能預設關閉，沒有實測
+return function(window)
+	local Players = game:GetService("Players")
+	local RunService = game:GetService("RunService")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local LP = Players.LocalPlayer
+
+	local cfg = {
+		Farm = false, Field = 1, AutoField = false, Swing = true, Tokens = true, Sprinkler = false,
+		Convert = true, Move = 1, FlySpeed = 70, AntiAfk = true,
+		Accept = false, TurnIn = false,
+		Toys = false, Monsters = false, MaxLevel = 3, Badges = false, Stickers = false, Hidden = false,
+		AutoBuy = false, AutoHatch = false, AutoUse = false, UseEvery = 30,
+		ShopItem = 1, Egg = 1, Amount = 1, Item = 1, PaidToy = 1, Code = "",
+	}
+	local alive = true
+	local connections = {}
+	local state = { status = "還沒開", counts = { tokens = 0, converts = 0, quests = 0, toys = 0, kills = 0 } }
+	local messages, jobs = {}, {}
+	local shopList, eggList, itemList, paidList = {}, {}, {}, {}
+	local fieldNames = {}
+
+	local function say(text) messages[#messages + 1] = text end
+	local function queue(job) jobs[#jobs + 1] = job end
+
+	local zones = workspace:FindFirstChild("FlowerZones")
+	for _, zone in ipairs(zones and zones:GetChildren() or {}) do
+		if not (zone.Name:find("Brick") or zone.Name == "Hub Field" or zone.Name == "Ant Field") then
+			fieldNames[#fieldNames + 1] = zone.Name
+		end
+	end
+	table.sort(fieldNames)
+	cfg.Field = table.find(fieldNames, "Sunflower Field") or 1
+
+	---- 遠端 ----
+	local events = ReplicatedStorage:FindFirstChild("Events")
+	local function fire(name, ...)
+		local remote = events and events:FindFirstChild(name)
+		if not remote then return false end
+		if remote:IsA("RemoteFunction") then return remote:InvokeServer(...) end
+		remote:FireServer(...)
+		return true
+	end
+
+	---- 角色和移動 ----
+	local function body()
+		local character = LP.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		if root and humanoid and humanoid.Health > 0 then return root, humanoid, character end
+	end
+
+	local function flatDistance(a, b) return ((a - b) * Vector3.new(1, 0, 1)).Magnitude end
+
+	local bounced = 0
+	local function fly(target)
+		local root = body()
+		if not root then return false end
+		local from = root.Position
+		local length = (target - from).Magnitude
+		local time, passed = length / cfg.FlySpeed, 0
+		while passed < time and alive do
+			passed += RunService.Heartbeat:Wait()
+			root = body()
+			if not root then return false end
+			root.CFrame = CFrame.new(from:Lerp(target, math.min(passed / time, 1))) * root.CFrame.Rotation
+			root.AssemblyLinearVelocity = Vector3.zero
+		end
+		return alive
+	end
+
+	local function walk(target, limit)
+		local root, humanoid = body()
+		if not root then return false end
+		humanoid:MoveTo(target)
+		local started = os.clock()
+		while alive and os.clock() - started < (limit or 8) do
+			task.wait(0.1)
+			root = body()
+			if not root then return false end
+			local flat = (root.Position - target) * Vector3.new(1, 0, 1)
+			if flat.Magnitude < 4 then return true end
+		end
+		return false
+	end
+
+	-- 傳送被拉回三次就改用平滑飛
+	local function go(target)
+		local root = body()
+		if not root then return false end
+		if cfg.Move == 3 then return walk(target, 30) end
+		if cfg.Move == 2 then return fly(target) end
+		root.CFrame = CFrame.new(target) * root.CFrame.Rotation
+		root.AssemblyLinearVelocity = Vector3.zero
+		task.wait(0.35)
+		root = body()
+		if not root then return false end
+		local off = (root.Position - target) * Vector3.new(1, 0, 1)
+		if off.Magnitude > 25 then
+			print(("[PW] bss 傳送被拉回：目標 %d,%d,%d 實際 %d,%d,%d"):format(target.X, target.Y, target.Z, root.Position.X, root.Position.Y, root.Position.Z))
+			-- 飛得到才是傳送的問題；飛也進不去多半是蜂數不夠的門
+			fly(target)
+			task.wait(0.35)
+			root = body()
+			if not root or flatDistance(root.Position, target) > 25 then return false end
+			bounced += 1
+			if bounced >= 3 then
+				cfg.Move = 2
+				state.fallback = true
+				say("傳送一直被拉回，改用平滑飛")
+			end
+			return true
+		end
+		bounced = 0
+		return true
+	end
+
+	---- 遊戲資料（只在工作執行緒呼叫） ----
+	local modules = {}
+	local function module(name)
+		if modules[name] == nil then
+			local item = ReplicatedStorage:FindFirstChild(name)
+			local ok, result = pcall(require, item)
+			modules[name] = ok and result or false
+			if not ok then warn("[PW] bss 讀不到 " .. name .. ": " .. tostring(result)) end
+		end
+		return modules[name] or nil
+	end
+	local function stats(refresh)
+		local cache = module("ClientStatCache")
+		if not cache then return nil end
+		if refresh then pcall(function() cache:Update() end) end
+		local ok, result = pcall(function() return cache:Get() end)
+		return ok and result or nil
+	end
+	local function now()
+		local clock = module("OsTime")
+		local ok, result = pcall(clock)
+		return ok and result or os.time()
+	end
+	local function core(name)
+		local folder = LP:FindFirstChild("CoreStats")
+		local value = folder and folder:FindFirstChild(name)
+		return value and value.Value or 0
+	end
+
+	---- 蜂窩 ----
+	local function myPlatform()
+		local folder = workspace:FindFirstChild("HivePlatforms")
+		for _, platform in ipairs(folder and folder:GetChildren() or {}) do
+			local owner = platform:FindFirstChild("PlayerRef")
+			if owner and owner.Value == LP then return platform end
+		end
+	end
+	local function platformPosition(model)
+		local part = model and model:FindFirstChild("Platform")
+		if part then return part.Position + Vector3.new(0, 4, 0) end
+	end
+	local function claimHive()
+		if myPlatform() then return true end
+		local folder = workspace:FindFirstChild("HivePlatforms")
+		for _, platform in ipairs(folder and folder:GetChildren() or {}) do
+			local owner, hive = platform:FindFirstChild("PlayerRef"), platform:FindFirstChild("Hive")
+			if owner and not owner.Value and hive and hive.Value then
+				go(platformPosition(platform))
+				fire("ClaimHive", hive.Value.HiveID.Value)
+				task.wait(1.5)
+				if myPlatform() then return true end
+			end
+		end
+		return false
+	end
+	local function convert()
+		if not claimHive() then say("沒有空的蜂窩") return end
+		local position = platformPosition(myPlatform())
+		if not position then return end
+		state.status = "回蜂窩轉蜂蜜"
+		go(position)
+		task.wait(0.5)
+		local started, pressed = os.clock(), 0
+		local emptySince
+		while alive and os.clock() - started < 240 and (cfg.Convert or state.forced) do
+			local root = body()
+			if root and flatDistance(root.Position, position) > 8 then go(position) end
+			local hive = LP:FindFirstChild("Honeycomb") and LP.Honeycomb.Value
+			local phase = hive and hive:FindFirstChild("Phase")
+			local idle = not phase or phase.Value == "Idle"
+			-- 花粉顯示 0 時蜜蜂手上可能還有一批，太早走會退回背包：等遊戲自己停止產蜜
+			if core("Pollen") <= 0 then
+				emptySince = emptySince or os.clock()
+				if idle or os.clock() - emptySince > 12 then break end
+			elseif idle and os.clock() - pressed > 4 then
+				emptySince = nil
+				pressed = os.clock()
+				fire("PlayerHiveCommand", "ToggleHoneyMaking")
+			end
+			task.wait(0.3)
+		end
+		if core("Pollen") <= 0 then state.counts.converts += 1 end
+	end
+
+	---- 花田和代幣 ----
+	local function zone(name) return zones and zones:FindFirstChild(name) end
+	local function inside(part, position, margin)
+		local point = part.CFrame:PointToObjectSpace(position)
+		return math.abs(point.X) <= part.Size.X / 2 + margin and math.abs(point.Z) <= part.Size.Z / 2 + margin
+			and math.abs(position.Y - part.Position.Y) < 30
+	end
+	local function spot(part, spread)
+		local point = part.CFrame:PointToWorldSpace(Vector3.new(
+			(math.random() - 0.5) * part.Size.X * spread, 0, (math.random() - 0.5) * part.Size.Z * spread))
+		return Vector3.new(point.X, part.Position.Y + 4, point.Z)
+	end
+
+	-- 依進行中的任務挑花田
+	local colorFields = { Red = "Mushroom Field", Blue = "Blue Flower Field", White = "Dandelion Field" }
+	local questField, questCheck = nil, 0
+	local function pickQuestField()
+		local data, quests = stats(), module("Quests")
+		if not (data and quests and data.Quests) then return nil end
+		for _, active in ipairs(data.Quests.Active or {}) do
+			local ok, found = pcall(function()
+				local definition = quests:Get(active.Name)
+				if not definition then return nil end
+				local tasks = quests.ResolveTasks(definition, data)
+				local progress = quests:Progress(active.Name, data)
+				for index, item in ipairs(tasks) do
+					if progress and progress[index] and progress[index][1] < 1 then
+						if item.Zone and zone(item.Zone) then return item.Zone end
+						if item.Type == "Collect Pollen" and item.Color then return colorFields[item.Color] end
+					end
+				end
+			end)
+			if ok and found then return found end
+		end
+	end
+	local function currentField()
+		if cfg.AutoField then
+			if os.clock() > questCheck then
+				questCheck = os.clock() + 10
+				questField = pickQuestField()
+			end
+			if questField then return zone(questField) end
+		end
+		return zone(fieldNames[cfg.Field] or "")
+	end
+
+	local visited = setmetatable({}, { __mode = "k" })
+	local function nearestToken(field, from)
+		local folder = workspace:FindFirstChild("Collectibles")
+		local best, distance = nil, math.huge
+		for _, item in ipairs(folder and folder:GetChildren() or {}) do
+			if item:IsA("BasePart") and item.Name == "C" and item.Transparency < 0.7 and not visited[item]
+				and inside(field, item.Position, 6) then
+				local length = flatDistance(item.Position, from)
+				if length < distance then best, distance = item, length end
+			end
+		end
+		return best
+	end
+
+	local sprinklerAt, sprinklerField = 0, nil
+	local function farm()
+		local field = currentField()
+		local root = body()
+		if not (field and root) then state.status = "等角色或花田" return end
+		if not inside(field, root.Position, 4) then
+			state.status = "前往 " .. field.Name
+			go(spot(field, 0.4))
+			return
+		end
+		state.status = "採花：" .. field.Name
+		if cfg.Sprinkler and (sprinklerField ~= field or os.clock() - sprinklerAt > 90) then
+			local data = stats()
+			if data and data.EquippedSprinkler and data.EquippedSprinkler ~= "None" then
+				fire("PlayerActivesCommand", { Name = "Sprinkler Builder" })
+				sprinklerAt, sprinklerField = os.clock(), field
+			end
+		end
+		local token = cfg.Tokens and nearestToken(field, root.Position)
+		if token then
+			visited[token] = true
+			local target = Vector3.new(token.Position.X, root.Position.Y, token.Position.Z)
+			if cfg.Move == 3 then walk(target, 4) else go(target) end
+			state.counts.tokens += 1
+			task.wait(0.1)
+		else
+			-- 沒代幣就在田裡走動（用走的，伺服器一定收）
+			walk(spot(field, 0.6), 2.5)
+		end
+	end
+
+	---- 任務 ----
+	local function talk(name, npcs, tree)
+		local walker = module("NPCWalk")
+		local seen, did = {}, false
+		for _ = 1, 6 do
+			if not alive then break end
+			local data, npc = stats(), npcs.Get(name)
+			if not (data and npc) then break end
+			local phase, step = npcs.ResolveEventPhase(name)
+			local pick = tree.Pick(npc, data, phase, step, seen)
+			if not pick then break end
+			local done = pick.OnComplete
+			local turnIn = done and (done.CompleteQuest or done.CompleteQuestFromPool)
+			local give = done and (done.GiveQuest or done.GiveQuestFromPool)
+			if (turnIn and not cfg.TurnIn and not state.forced) or (give and not cfg.Accept and not state.forced) then break end
+			if walker then
+				pcall(function()
+					if walker.IsOn(data) ~= true then return end
+					local event = pick.OverrideEvent or npc.Events[phase]
+					local id = event and walker.IdOf(npc, event)
+					if not id then return end
+					local mark = not pick.OverrideEvent and step or ""
+					walker.Finish(npc, data, id, mark)
+					fire("NPCTalkFinished", name, id, mark)
+				end)
+			end
+			if pick.ActionTag and not pick.Options then fire("SelectNPCOption", pick.ActionTag) end
+			if done then
+				for _, key in ipairs({ "GiveQuest", "GiveQuestFromPool", "CompleteQuestFromPool", "CompleteQuest" }) do
+					if done[key] then
+						fire(key, done[key])
+						state.counts.quests += 1
+						did = true
+						break
+					end
+				end
+			end
+			if pick.OverrideEvent then seen[pick.OverrideEvent] = true end
+			task.wait(1.2)
+			stats(true)
+		end
+		return did
+	end
+
+	local npcWait = {}
+	local function runQuests()
+		local npcs, tree = module("NPCs"), module("NPCTree")
+		local folder = workspace:FindFirstChild("NPCs")
+		if not (npcs and tree and folder) then return end
+		stats(true)
+		for _, model in ipairs(folder:GetChildren()) do
+			if not alive or not (cfg.Accept or cfg.TurnIn or state.forced) then break end
+			local value = model:FindFirstChild("NPC")
+			local name = value and value.Value
+			local position = platformPosition(model)
+			local data = stats()
+			if name and position and data and os.clock() > (npcWait[name] or 0) then
+				local ok, alert = pcall(function()
+					local npc = npcs.Get(name)
+					if not npc then return nil end
+					local available = model:FindFirstChild("Available")
+					if available and not available.Value then return nil end
+					if npc.TalkReqs and not module("ClientStatTools").CheckReqs(npc.TalkReqs) then return nil end
+					return npcs.GetAlertType(name, data)
+				end)
+				if ok and alert then
+					state.status = "找 " .. name
+					if not go(position) then
+						npcWait[name] = os.clock() + 600
+					else
+						local talked, result = pcall(talk, name, npcs, tree)
+						if not talked then warn("[PW] bss 任務 " .. name .. ": " .. tostring(result)) end
+						-- 講了沒結果的過五分鐘再來
+						if not (talked and result) then npcWait[name] = os.clock() + 300 end
+					end
+				end
+			end
+		end
+	end
+
+	---- 機器 ----
+	local skipToys = { "Cannon", "Portal", "Leader", "Gate", "Shop", "HQ", "Room", "Challenge", "Converter", "Sticker",
+		"Blender", "Nectar", "Memory", "Beequip", "Slingshot", "Amulet", "Claimer", "Decorations", "Switch", "Shrine" }
+	local function toyReady(toy, data)
+		local requirements = toy:FindFirstChild("Requirements")
+		if requirements and not module("StatReqs").Check(data, require(requirements)) then return false end
+		local cooldown = toy:FindFirstChild("Cooldown")
+		if cooldown and now() - ((data.ToyTimes or {})[toy.Name] or 0) < cooldown.Value then return false end
+		local playtime = toy:FindFirstChild("PlaytimeCooldown")
+		if playtime then
+			local total = module("StatTools").GetTotalPlaytime(data, true) or 0
+			if total - ((data.ToyPlaytimes or {})[toy.Name] or 0) < playtime.Value then return false end
+		end
+		return true
+	end
+	local function freeToy(toy)
+		if toy:FindFirstChild("CostType") or toy:FindFirstChild("CostAmount") or toy:FindFirstChild("PlaceType") and toy.PlaceType.Value ~= "Main" then return false end
+		local cooldown, playtime = toy:FindFirstChild("Cooldown"), toy:FindFirstChild("PlaytimeCooldown")
+		if not (playtime or cooldown and cooldown.Value >= 60) then return false end
+		for _, word in ipairs(skipToys) do
+			if toy.Name:find(word) then return false end
+		end
+		return true
+	end
+	local function useToy(toy)
+		local position = platformPosition(toy)
+		if not (position and go(position)) then return false end
+		task.wait(0.5)
+		fire("ToyEvent", toy.Name)
+		task.wait(1)
+		return true
+	end
+	local toyWait = {}
+	local function runToys()
+		local folder = workspace:FindFirstChild("Toys")
+		stats(true)
+		for _, toy in ipairs(folder and folder:GetChildren() or {}) do
+			if not alive or not (cfg.Toys or state.forced) then break end
+			local data = stats()
+			if data and freeToy(toy) and os.clock() > (toyWait[toy.Name] or 0) then
+				local ok, ready = pcall(toyReady, toy, data)
+				if ok and ready then
+					state.status = "使用 " .. toy.Name
+					toyWait[toy.Name] = os.clock() + 600
+					if useToy(toy) then state.counts.toys += 1 end
+				end
+			end
+		end
+	end
+
+	---- 怪物 ----
+	local monsterWait = {}
+	local function readySpawner()
+		local folder = workspace:FindFirstChild("MonsterSpawners")
+		local data = stats()
+		if not (folder and data) then return nil end
+		for _, spawner in ipairs(folder:GetChildren()) do
+			local level, cooldown = spawner:FindFirstChild("MonsterLevel", true), spawner:FindFirstChild("Cooldown", true)
+			local territory = spawner:FindFirstChild("Territory", true)
+			if level and level:IsA("ValueBase") and cooldown and cooldown:IsA("ValueBase") and territory and territory:IsA("ValueBase") and level.Value <= cfg.MaxLevel and os.clock() > (monsterWait[spawner.Name] or 0) then
+				local killed = (data.MonsterTimes or {})[spawner.Name] or 0
+				local value = territory.Value
+				-- 地盤多半是花田名稱，也有另外畫的範圍（MushroomZone 之類）
+				local field = zone(typeof(value) == "Instance" and value.Name or tostring(value))
+				if not field and typeof(value) == "Instance" and value:IsA("BasePart") then field = value end
+				if now() - killed >= cooldown.Value then return spawner, field end
+			end
+		end
+	end
+	local function hunt(spawner, field)
+		local data = stats()
+		local before = (data.MonsterTimes or {})[spawner.Name]
+		local at = spawner:IsA("BasePart") and spawner.Position or spawner:GetPivot().Position
+		local stand = at
+		if field then
+			local edge = at:Lerp(field.Position, 0.3)
+			stand = Vector3.new(edge.X, field.Position.Y + 4, edge.Z)
+		end
+		state.status = "打怪：" .. spawner.Name
+		go(stand)
+		local started = os.clock()
+		local fled
+		while alive and cfg.Monsters and os.clock() - started < 40 do
+			local root, humanoid = body()
+			if not root then fled = true break end
+			-- 血掉到一半以下就撤回蜂窩
+			if humanoid.Health < humanoid.MaxHealth * 0.55 then
+				fled = true
+				say("打不過 " .. spawner.Name .. "，先撤退")
+				local home = platformPosition(myPlatform())
+				if home then go(home) end
+				break
+			end
+			if flatDistance(root.Position, stand) > 30 then go(stand) end
+			humanoid.Jump = true
+			local angle = os.clock() * 2.5
+			humanoid:MoveTo(stand + Vector3.new(math.cos(angle) * 12, 0, math.sin(angle) * 12))
+			task.wait(0.1)
+			local fresh = stats()
+			if fresh and (fresh.MonsterTimes or {})[spawner.Name] ~= before then
+				state.counts.kills += 1
+				task.wait(1)
+				break
+			end
+		end
+		monsterWait[spawner.Name] = os.clock() + (fled and 900 or 120)
+	end
+
+	---- 獎勵 ----
+	local function runBadges()
+		local badges = module("Badges")
+		local data = stats(true)
+		if not (badges and data) then return end
+		for _, item in pairs(badges.GetOrderedSets()) do
+			local name = type(item) == "string" and item or type(item) == "table" and item.Name
+			if name then
+				local ok, ready = pcall(badges.CheckIfSetIsReadyToCollect, name, data)
+				if ok and ready then
+					fire("BadgeEvent", "Collect", name)
+					say("領了徽章：" .. name)
+					task.wait(0.5)
+				end
+			end
+		end
+	end
+	local function runHidden()
+		local folder = workspace:FindFirstChild("HiddenStickers")
+		local root = body()
+		if not (folder and root and fireclickdetector) then return end
+		local home = root.Position
+		local moved = false
+		for _, part in ipairs(folder:GetChildren()) do
+			if not alive then break end
+			local click = part:IsA("BasePart") and part:FindFirstChildOfClass("ClickDetector")
+			if click and click.MaxActivationDistance > 0 then
+				state.status = "撿隱藏貼紙"
+				if go(part.Position) then
+					moved = true
+					task.wait(0.3)
+					fireclickdetector(click)
+					task.wait(0.5)
+				end
+			end
+		end
+		if moved then go(home) end
+	end
+
+	---- 商店、蛋、道具（會花東西） ----
+	local function refreshLists()
+		local shops = workspace:FindFirstChild("Shops")
+		local seen, found = {}, {}
+		for _, root in ipairs({ shops, ReplicatedStorage:FindFirstChild("Shops") }) do
+			for _, item in ipairs(root and root:GetDescendants() or {}) do
+				if item.Name == "ItemType" and item:IsA("StringValue") then
+					local parent = item.Parent
+					local category = parent:FindFirstChild("ItemCategory")
+					local amount = parent:FindFirstChild("ItemAmount")
+					if category then
+						local label = item.Value .. "（" .. category.Value .. (amount and " x" .. amount.Value or "") .. "）"
+						if not seen[label] then
+							seen[label] = true
+							found[#found + 1] = { label = label, pack = { Category = category.Value, Type = item.Value, Amount = amount and amount.Value or nil } }
+						end
+					end
+				end
+			end
+		end
+		table.sort(found, function(a, b) return a.label < b.label end)
+		shopList = found
+
+		local data, types = stats(), module("EggTypes")
+		local eggs, items = {}, {}
+		for key, count in pairs(data and data.Eggs or {}) do
+			local ok, definition = pcall(function() return types.Get(key) end)
+			definition = ok and definition or nil
+			eggs[#eggs + 1] = { label = key .. "（" .. tostring(count) .. "）", key = key }
+			if definition and definition.Usable then
+				local name = definition.DisplayName or key
+				items[#items + 1] = { label = name .. "（" .. tostring(count) .. "）", key = name }
+			end
+		end
+		table.sort(eggs, function(a, b) return a.key < b.key end)
+		table.sort(items, function(a, b) return a.key < b.key end)
+		eggList, itemList = eggs, items
+
+		local paid = {}
+		local toys = workspace:FindFirstChild("Toys")
+		for _, toy in ipairs(toys and toys:GetChildren() or {}) do
+			local cost, kind = toy:FindFirstChild("CostAmount"), toy:FindFirstChild("CostType") or toy:FindFirstChild("CostCategory")
+			if cost and not toy.Name:find("Memory") then
+				paid[#paid + 1] = { label = toy.Name .. "（" .. tostring(cost.Value) .. " " .. (kind and tostring(kind.Value) or "") .. "）", toy = toy }
+			end
+		end
+		table.sort(paid, function(a, b) return a.label < b.label end)
+		paidList = paid
+		state.listVersion = (state.listVersion or 0) + 1
+	end
+
+	local function shop(action)
+		local entry = shopList[cfg.ShopItem]
+		if not entry then say("清單是空的，先按重新整理") return end
+		local result = fire("ItemPackageEvent", action, entry.pack)
+		say((action == "Purchase" and "購買 " or "裝備 ") .. entry.label .. (result and "：成功" or "：沒成功"))
+		return result
+	end
+
+	-- 蜂窩格：有 CellX / CellY 的模型；stats.Honeycomb 裡沒有蜂的就是空格
+	local function cells()
+		local hive = LP:FindFirstChild("Honeycomb") and LP.Honeycomb.Value
+		local data = stats(true)
+		local empty, weakest, level = nil, nil, math.huge
+		for _, item in ipairs(hive and hive:GetDescendants() or {}) do
+			if item.Name == "CellX" then
+				local cell = item.Parent
+				local x, y = item.Value, cell:FindFirstChild("CellY") and cell.CellY.Value
+				local locked = cell:FindFirstChild("CellLocked")
+				if y and not (locked and locked.Value) then
+					local column = data and data.Honeycomb and data.Honeycomb["x" .. x]
+					local bee = column and column["y" .. y]
+					if not bee then
+						empty = empty or { x, y }
+					elseif (bee.Lvl or 1) < level then
+						weakest, level = { x, y }, bee.Lvl or 1
+					end
+				end
+			end
+		end
+		return empty, weakest
+	end
+	local function hatch(onBee)
+		local entry = eggList[cfg.Egg]
+		if not entry then say("清單是空的，先按重新整理") return end
+		local empty, weakest = cells()
+		local cell = onBee and weakest or empty
+		if not cell then say(onBee and "找不到蜂" or "沒有空的蜂窩格") return end
+		-- 伺服器要人在自己蜂窩旁才收
+		local position = platformPosition(myPlatform())
+		if not (position and go(position)) then say("先認領蜂窩") return end
+		task.wait(1)
+		local _, done = fire("ConstructHiveCellFromEgg", cell[1], cell[2], entry.key, cfg.Amount, false)
+		say((done and "用了 " or "沒成功：") .. entry.key .. " (" .. cell[1] .. "," .. cell[2] .. ")")
+		task.wait(1)
+		refreshLists()
+	end
+	local function useItem()
+		local entry = itemList[cfg.Item]
+		if not entry then say("沒有可用的道具") return end
+		fire("PlayerActivesCommand", { Name = entry.key })
+		say("使用 " .. entry.key)
+	end
+
+	---- 工作執行緒 ----
+	local timers = {}
+	local function due(name, every)
+		if os.clock() < (timers[name] or 0) then return false end
+		timers[name] = os.clock() + every
+		return true
+	end
+	local function step()
+		local job = table.remove(jobs, 1)
+		if job then
+			state.forced = true
+			local ok, err = pcall(job)
+			state.forced = false
+			if not ok then say("失敗：" .. tostring(err)) warn("[PW] bss: " .. tostring(err)) end
+			return
+		end
+		if not body() then state.status = "等角色" task.wait(1) return end
+		if cfg.Convert and cfg.Farm and core("Capacity") > 0 and core("Pollen") >= core("Capacity") then convert() return end
+		if (cfg.Accept or cfg.TurnIn) and due("quests", 45) then runQuests() end
+		if cfg.Toys and due("toys", 60) then runToys() end
+		if cfg.Badges and due("badges", 120) then runBadges() end
+		if cfg.Stickers and due("stickers", 120) then fire("StickerClaimAllFromInbox") end
+		if cfg.Hidden and due("hidden", 120) then runHidden() end
+		local _, humanoid = body()
+		if cfg.Monsters and humanoid.Health > humanoid.MaxHealth * 0.9 and due("monster", 5) then
+			local spawner, field = readySpawner()
+			if spawner then hunt(spawner, field) return end
+		end
+		if cfg.AutoBuy and due("buy", 20) then
+			if shop("Purchase") then cfg.AutoBuy = false state.bought = true end
+		end
+		if cfg.AutoHatch and due("hatch", 5) then hatch(false) end
+		if cfg.AutoUse and due("use", cfg.UseEvery) then useItem() end
+		if cfg.Farm then farm() else state.status = "待機" task.wait(0.3) end
+	end
+
+	task.spawn(function()
+		pcall(refreshLists)
+		local told
+		while alive do
+			local ok, err = pcall(step)
+			if not ok and told ~= tostring(err) then
+				told = tostring(err)
+				warn("[PW] bss: " .. told)
+			end
+			task.wait(0.05)
+		end
+	end)
+
+	-- 揮工具另外跑，移動時也照揮
+	task.spawn(function()
+		while alive do
+			if cfg.Swing and cfg.Farm and body() then pcall(fire, "ToolCollect") end
+			task.wait(0.35)
+		end
+	end)
+
+	table.insert(connections, LP.Idled:Connect(function()
+		if not cfg.AntiAfk then return end
+		pcall(function()
+			local user = game:GetService("VirtualUser")
+			user:CaptureController()
+			user:ClickButton2(Vector2.new())
+		end)
+	end))
+
+	---- 介面 ----
+	local page = window:CreatePage({ Label = "蜂群", Icon = window.TabIcon and window.TabIcon("crown") or "" })
+	local function section(name, key, size, side)
+		return page:CreateSection({ Name = name, Key = key, Size = size, Side = side })
+	end
+	local function toggle(box, name, key)
+		return box:CreateToggle({ Name = name, State = cfg[key], Callback = function(v) cfg[key] = v end })
+	end
+	local function button(box, name, run, confirm)
+		box:CreateButton({ Name = name, Confirm = confirm, Callback = function() queue(run) end })
+	end
+
+	local main = section("自動採花", "bss farm", 330, "Left")
+	local label = main:CreateLabel({ Name = "蜂群狀態", Text = "還沒開" })
+	toggle(main, "自動採花", "Farm")
+	main:CreateDropdown({ Name = "花田", State = cfg.Field, Options = fieldNames, Callback = function(v) cfg.Field = v end })
+	toggle(main, "依任務自動換田", "AutoField")
+	toggle(main, "自動揮工具", "Swing")
+	toggle(main, "自動撿代幣", "Tokens")
+	toggle(main, "滿了回去轉蜂蜜", "Convert")
+	toggle(main, "自動放灑水器", "Sprinkler")
+	button(main, "現在回去轉蜂蜜", convert)
+	button(main, "認領蜂窩", claimHive)
+
+	local move = section("移動", "bss move", 150, "Left")
+	local mover = move:CreateDropdown({ Name = "移動方式", State = cfg.Move, Options = { "直接傳送", "平滑飛", "走路" }, Callback = function(v) cfg.Move = v end })
+	move:CreateSlider({ Name = "飛行速度", Min = 30, Max = 150, State = cfg.FlySpeed, Decimals = 1, Callback = function(v) cfg.FlySpeed = v end })
+	toggle(move, "掛機防踢", "AntiAfk")
+
+	local quest = section("任務", "bss quest", 130, "Left")
+	toggle(quest, "自動接任務", "Accept")
+	toggle(quest, "自動交任務", "TurnIn")
+	button(quest, "現在跑一輪任務", runQuests)
+
+	local extra = section("機器、怪物、獎勵", "bss extra", 300, "Right")
+	toggle(extra, "自動用免費機器", "Toys")
+	button(extra, "現在用一輪機器", runToys)
+	toggle(extra, "自動打怪", "Monsters")
+	extra:CreateSlider({ Name = "只打幾級以下的怪", Min = 1, Max = 12, State = cfg.MaxLevel, Decimals = 1, Callback = function(v) cfg.MaxLevel = v end })
+	toggle(extra, "自動領徽章", "Badges")
+	toggle(extra, "自動領貼紙信箱", "Stickers")
+	toggle(extra, "自動撿隱藏貼紙", "Hidden")
+	extra:CreateTextbox({ Name = "兌換碼", State = cfg.Code, Callback = function(v) cfg.Code = v end })
+	button(extra, "兌換", function()
+		if cfg.Code == "" then say("先填兌換碼") return end
+		fire("PromoCodeEvent", cfg.Code)
+		say("已送出兌換碼")
+	end)
+	button(extra, "領新手教學獎勵", function() fire("GuidedTutorialReward") end)
+
+	local spend = section("會花東西（沒實測）", "bss spend", 520, "Right")
+	local function chooser(name, key)
+		return spend:CreateDropdown({ Name = name, State = 1, Options = { "（讀取中）" }, NoSave = true, Callback = function(v) cfg[key] = v end })
+	end
+	local shopBox = chooser("商店物品", "ShopItem")
+	spend:CreateButton({ Name = "購買", Confirm = true, Callback = function() queue(function() shop("Purchase") end) end })
+	button(spend, "裝備（已買過的）", function() shop("Equip") end)
+	-- 花錢的開關不寫進設定檔，每次都要自己開
+	local buyToggle = spend:CreateToggle({ Name = "錢夠就自動買", State = false, NoSave = true, Callback = function(v) cfg.AutoBuy = v end })
+	local eggBox = chooser("蛋／果凍／點心", "Egg")
+	spend:CreateSlider({ Name = "一次用幾個", Min = 1, Max = 100, State = cfg.Amount, Decimals = 1, Callback = function(v) cfg.Amount = v end })
+	spend:CreateButton({ Name = "開蛋放進空格", Confirm = true, Callback = function() queue(function() hatch(false) end) end })
+	spend:CreateButton({ Name = "用在最低級的蜂", Confirm = true, Callback = function() queue(function() hatch(true) end) end })
+	spend:CreateToggle({ Name = "有空格就自動開蛋", State = false, NoSave = true, Callback = function(v) cfg.AutoHatch = v end })
+	local itemBox = chooser("道具", "Item")
+	spend:CreateButton({ Name = "使用道具", Confirm = true, Callback = function() queue(useItem) end })
+	spend:CreateToggle({ Name = "定時使用道具", State = false, NoSave = true, Callback = function(v) cfg.AutoUse = v end })
+	spend:CreateSlider({ Name = "每幾秒用一次", Min = 5, Max = 600, State = cfg.UseEvery, Decimals = 1, Callback = function(v) cfg.UseEvery = v end })
+	local paidBox = chooser("要付費的機器", "PaidToy")
+	spend:CreateButton({ Name = "使用這台機器", Confirm = true, Callback = function()
+		queue(function()
+			local entry = paidList[cfg.PaidToy]
+			if entry then useToy(entry.toy) end
+		end)
+	end })
+	button(spend, "重新整理清單", refreshLists)
+
+	local function fill(box, key, list)
+		local labels = {}
+		for i, entry in ipairs(list) do labels[i] = entry.label end
+		if #labels == 0 then labels[1] = "（沒有）" end
+		box.Options = labels
+		box:Set(math.clamp(cfg[key], 1, #labels))
+	end
+	task.spawn(function()
+		local shown = 0
+		while alive do
+			local ok, err = pcall(function()
+				while #messages > 0 do
+					local text = table.remove(messages, 1)
+					if window.Notify then window.Notify(text) end
+				end
+				if (state.listVersion or 0) > shown then
+					shown = state.listVersion
+					fill(shopBox, "ShopItem", shopList)
+					fill(eggBox, "Egg", eggList)
+					fill(itemBox, "Item", itemList)
+					fill(paidBox, "PaidToy", paidList)
+				end
+				if state.fallback then state.fallback = false mover:Set(2) end
+				if state.bought then state.bought = false buyToggle:Set(false) end
+				local c = state.counts
+				label:Set(("%s\n花粉 %d / %d　蜂蜜 %d\n代幣 %d　轉蜜 %d　任務 %d　機器 %d　怪 %d"):format(
+					state.status, core("Pollen"), core("Capacity"), core("Honey"), c.tokens, c.converts, c.quests, c.toys, c.kills))
+			end)
+			if not ok then warn("[PW] bss 介面: " .. tostring(err)) break end
+			task.wait(0.25)
+		end
+	end)
+
+	return function()
+		alive = false
+		cfg.Farm, cfg.Accept, cfg.TurnIn, cfg.Toys, cfg.Monsters = false, false, false, false, false
+		cfg.AutoBuy, cfg.AutoHatch, cfg.AutoUse = false, false, false
+		table.clear(jobs)
+		for _, c in ipairs(connections) do c:Disconnect() end
+	end
+end
+end)()
+local unload_bss = (PW_GAME and PW_GAME.add and PW_GAME.add.bss) and port_bss(window) or function() end
+
 -- 設定分頁（放在最後一格，要在其他控制項都建好之後）
 local settings = (function()
 -- 設定分頁：選單按鍵、主題、通知、設定檔
@@ -79923,6 +80763,48 @@ local EN = {
 	["血漿 %d／250（第二海詛咒船）"] = "Ectoplasm %d/250 (Second Sea Cursed Ship)",
 	["黑暗碎片 %d／1（第二海黑鬍子）"] = "Dark Fragment %d/1 (Darkbeard, Second Sea)",
 	["碎片 %d／5000（打副本）"] = "Fragments %d/5000 (raids)",
+	["蜂群"] = "Bees",
+	["蜂群狀態"] = "Bee status",
+	["自動採花"] = "Auto farm",
+	["花田"] = "Field",
+	["依任務自動換田"] = "Follow quest field",
+	["自動揮工具"] = "Auto swing",
+	["自動撿代幣"] = "Collect tokens",
+	["滿了回去轉蜂蜜"] = "Convert when full",
+	["自動放灑水器"] = "Auto sprinkler",
+	["現在回去轉蜂蜜"] = "Convert now",
+	["認領蜂窩"] = "Claim hive",
+	["直接傳送"] = "Teleport",
+	["平滑飛"] = "Smooth fly",
+	["走路"] = "Walk",
+	["自動接任務"] = "Auto accept quests",
+	["自動交任務"] = "Auto turn in quests",
+	["現在跑一輪任務"] = "Run quests now",
+	["機器、怪物、獎勵"] = "Toys, monsters, rewards",
+	["自動用免費機器"] = "Use free toys",
+	["現在用一輪機器"] = "Use toys now",
+	["自動打怪"] = "Auto hunt",
+	["只打幾級以下的怪"] = "Max monster level",
+	["自動領徽章"] = "Claim badges",
+	["自動領貼紙信箱"] = "Claim sticker inbox",
+	["自動撿隱藏貼紙"] = "Hidden stickers",
+	["領新手教學獎勵"] = "Tutorial reward",
+	["會花東西（沒實測）"] = "Spending (use with care)",
+	["商店物品"] = "Shop item",
+	["購買"] = "Buy",
+	["裝備（已買過的）"] = "Equip (owned)",
+	["蛋／果凍／點心"] = "Egg / jelly / treat",
+	["一次用幾個"] = "Amount per use",
+	["開蛋放進空格"] = "Hatch into empty cell",
+	["用在最低級的蜂"] = "Use on lowest bee",
+	["有空格就自動開蛋"] = "Auto hatch",
+	["道具"] = "Item",
+	["使用道具"] = "Use item",
+	["定時使用道具"] = "Use item on timer",
+	["每幾秒用一次"] = "Every N seconds",
+	["要付費的機器"] = "Paid toy",
+	["使用這台機器"] = "Use this toy",
+	["（讀取中）"] = "(loading)",
 	["競技場 Colosseum"] = "Colosseum",
 	["沙漠 Desert"] = "Desert",
 	["噴泉城 Fountain City"] = "Fountain City",
@@ -80374,6 +81256,7 @@ local function PW_UNLOAD_SELF()
 	guard("unload_tsb", function() unload_tsb() end)
 	guard("unload_mm2", function() unload_mm2() end)
 	guard("unload_fisch", function() unload_fisch() end)
+	guard("unload_bss", function() unload_bss() end)
 	guard("do", function() do
 		local env = getgenv and getgenv() or _G
 		if env.PW_TP_CONN then env.PW_TP_CONN:Disconnect() env.PW_TP_CONN = nil end
