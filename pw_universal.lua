@@ -76442,14 +76442,13 @@ local port_fisch = (function()
 -- 收線用遊戲自己的 ReelController：精準＝魚條貼著魚，快速＝直接完成
 -- 賣魚：傳到商人旁、開遊戲自己的對話、呼叫對話裡的「賣整個背包」、傳回原位
 -- （背包的「全部出售」按鈕要通行證，這裡不走它）
--- 買竿：傳到展示的竿子旁開遊戲的購買框、核對價格、送出付款、換上
 return function(window)
 	local Players = game:GetService("Players")
 	local RunService = game:GetService("RunService")
 	local ReplicatedStorage = game:GetService("ReplicatedStorage")
 	local LP = Players.LocalPlayer
 
-	local cfg = { Auto = false, Fast = false, Precise = false, Equip = true, Gap = 1, Hold = 0, Sell = false, SellAt = 20, Buy = false, Target = 1, Follow = true, Rotate = 0, Island = 1, AntiIdle = true, Return = true }
+	local cfg = { Auto = false, Fast = false, Precise = false, Sell = false, SellAt = 20 }
 	local alive, status, count = true, "還沒開", 0
 	local connections = {}
 	local reel = { item = nil, link = nil, ready = 0 }
@@ -76457,39 +76456,8 @@ return function(window)
 	local sale = { pending = 0, now = false, wait = 0, note = "" }
 	-- 附近沒有商人（在別座島）時先傳到 Moosewood 的 Marc Merchant
 	local HOME_MERCHANT = Vector3.new(466, 151, 229)
-
-	-- 每座島站哪裡、面向哪邊拋竿會落水（都實際拋過）
-	local function spot(name, x, y, z, dx, dz) return { name = name, pos = Vector3.new(x, y, z), dir = Vector3.new(dx, 0, dz) } end
-	local ISLANDS = {
-		spot("Moosewood", 359.4, 133.6, 230.0, -1, 0),
-		spot("Roslit", -1509.2, 133.0, 613.2, 0.707, -0.707),
-		spot("Terrapin", -256.4, 140.3, 1918.6, -0.924, -0.383),
-		spot("Snowcap", 2647.2, 142.0, 2345.0, -0.383, -0.924),
-		spot("Sunstone", -938.4, 131.1, -1110.6, -0.383, -0.924),
-		spot("Mushgrove", 2514.6, 131.4, -740.0, 1, 0),
-		spot("Forsaken Shores", -2511.7, 132.9, 1511.3, 0.383, -0.924),
-		spot("Ancient Isle", 6066.0, 143.0, 129.4, 0, -1),
-	}
-	-- 展示架上的竿：名字、價格、位置、在 ISLANDS 的第幾座
-	local function rodAt(name, price, x, y, z, island) return { name = name, price = price, pos = Vector3.new(x, y, z), island = island } end
-	local RODS = {
-		rodAt("Training Rod", 300, 457, 148, 230, 1),
-		rodAt("Plastic Rod", 750, 454, 148, 229, 1),
-		rodAt("Carbon Rod", 2000, 454, 150, 225, 1),
-		rodAt("Long Rod", 3000, 485, 171, 145, 1),
-		rodAt("Fast Rod", 4000, 447, 148, 220, 1),
-		rodAt("Lucky Rod", 4500, 446, 148, 222, 1),
-		rodAt("Steady Rod", 7000, -1499, 139, 758, 2),
-		rodAt("Fortune Rod", 11000, -1513, 141, 752, 2),
-		rodAt("Rapid Rod", 12000, -1499, 139, 756, 2),
-		rodAt("Frog Rod", 12000, 2542, 127, -761, 6),
-		rodAt("Magnet Rod", 15000, -242, 139, 1958, 3),
-		rodAt("Scurvy Rod", 40000, -2828, 213, 1512, 7),
-	}
-	-- 照路線買：一座島一支，照價格往下走，買到就搬去那座島
-	-- Moosewood → Roslit → Mushgrove → Terrapin → Forsaken Shores
-	local ROUTE = { "Lucky Rod", "Rapid Rod", "Frog Rod", "Magnet Rod", "Scurvy Rod" }
-	local shop = { job = nil, dest = nil, wait = 0, blocked = {}, lastMove = os.clock(), data = nil, equip = nil }
+	-- 收完竿到下次拋竿隔幾秒（太快拋伺服器不收）
+	local GAP = 1
 
 	local env = getgenv and getgenv() or _G
 
@@ -76513,7 +76481,6 @@ return function(window)
 
 	-- Roblox 閒置 20 分鐘會斷線；收到閒置通知時送一個右鍵
 	table.insert(connections, LP.Idled:Connect(function()
-		if not cfg.AntiIdle then return end
 		pcall(function()
 			local user = game:GetService("VirtualUser")
 			user:CaptureController()
@@ -76665,208 +76632,6 @@ return function(window)
 		return true, before and after and ("上次賣魚：+%d C$"):format(after - before) or "上次賣魚：已賣出"
 	end
 
-	local function body()
-		local character = LP.Character
-		local root = character and character:FindFirstChild("HumanoidRootPart")
-		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-		if root and humanoid then return root, humanoid end
-	end
-
-	local function nearestIsland(from)
-		local best, bestDistance = 1, math.huge
-		for i, island in ipairs(ISLANDS) do
-			local distance = (island.pos - from).Magnitude
-			if distance < bestDistance then best, bestDistance = i, distance end
-		end
-		return best
-	end
-
-	-- 最後一次釣得到的位置和方向，寫進檔案，重進遊戲後也找得回來
-	local SPOT_FILE = ("pw_fisch_spot_%d.txt"):format(LP.UserId)
-	local back = { pos = nil, dir = nil, misses = 0, tries = 0, wait = 0 }
-	pcall(function()
-		if not (isfile and isfile(SPOT_FILE)) then return end
-		local n = {}
-		for value in readfile(SPOT_FILE):gmatch("[^,]+") do table.insert(n, tonumber(value)) end
-		if #n == 5 then back.pos, back.dir = Vector3.new(n[1], n[2], n[3]), Vector3.new(n[4], 0, n[5]) end
-	end)
-
-	local function keepSpot(pos, dir)
-		if back.pos and (back.pos - pos).Magnitude < 5 and back.dir:Dot(dir) > 0.95 then return end
-		back.pos, back.dir = pos, dir
-		pcall(function()
-			writefile(SPOT_FILE, ("%.1f,%.1f,%.1f,%.3f,%.3f"):format(pos.X, pos.Y, pos.Z, dir.X, dir.Z))
-		end)
-	end
-
-	-- 浮標進水了：記住站的地方
-	local function remember()
-		local root = body()
-		if not root then return end
-		back.misses, back.tries = 0, 0
-		local look = root.CFrame.LookVector
-		local flat = Vector3.new(look.X, 0, look.Z)
-		if flat.Magnitude > 0.1 then keepSpot(root.Position, flat.Unit) end
-	end
-
-	local function travel(i)
-		local root, humanoid = body()
-		if not root then return false, "角色還沒好" end
-		if humanoid.SeatPart then return false, "坐在船上不能傳送，先下船" end
-		local island = ISLANDS[i]
-		local at = island.pos + Vector3.new(0, 0.5, 0)
-		warp(CFrame.lookAt(at, at + island.dir))
-		shop.lastMove = os.clock()
-		-- 換島是故意的，之後要回的就是新的地方
-		back.misses, back.tries = 0, 0
-		keepSpot(island.pos, island.dir)
-		return true, ("到了 %s"):format(island.name)
-	end
-
-	local function owned(name)
-		return shop.data ~= nil and shop.data:TryIndex({ "Rods", name }) ~= nil
-	end
-
-	-- 拋不到水：先回上次的釣點，還是不行就去最近的島，都不行就先停 5 分鐘
-	local function goBack()
-		back.misses = 0
-		if os.clock() < back.wait then return end
-		local root, humanoid = body()
-		if not root or humanoid.SeatPart then return end
-		back.tries += 1
-		if back.tries == 1 and back.pos then
-			local at = back.pos + Vector3.new(0, 0.5, 0)
-			warp(CFrame.lookAt(at, at + back.dir))
-			sale.note = "回到上次的釣點"
-		elseif back.tries <= 2 then
-			local i = nearestIsland(back.pos or root.Position)
-			local island = ISLANDS[i]
-			local at = island.pos + Vector3.new(0, 0.5, 0)
-			warp(CFrame.lookAt(at, at + island.dir))
-			sale.note = ("到了 %s"):format(island.name)
-		else
-			back.tries, back.wait = 0, os.clock() + 300
-			sale.note = "釣點還是拋不到水，5 分鐘後再試"
-		end
-	end
-
-	-- 下拉選單第 1 項是照路線買，其他是指定某一支
-	local function targetRod()
-		if cfg.Target > 1 then
-			local rod = RODS[cfg.Target - 1]
-			return rod and not owned(rod.name) and rod or nil
-		end
-		for _, name in ipairs(ROUTE) do
-			-- 買不到的（例如要圖鑑的 Frog Rod）跳過，路線才走得下去
-			if not owned(name) and not shop.blocked[name] then
-				for _, rod in ipairs(RODS) do
-					if rod.name == name then return rod end
-				end
-			end
-		end
-	end
-
-	-- 用購買框自己的取消鈕關掉（它會順便把畫面的模糊、介面還原）
-	local function closeBuyBox()
-		for _ = 1, 20 do
-			local gui = LP:FindFirstChildOfClass("PlayerGui")
-			local over = gui and gui:FindFirstChild("over")
-			local box = over and over:FindFirstChild("prompt")
-			local deny = box and box:FindFirstChild("deny")
-			if deny and firesignal then
-				task.wait(0.3)
-				firesignal(deny.Activated)
-				return
-			end
-			task.wait(0.1)
-		end
-	end
-
-	local function buyRod(rod)
-		local events = ReplicatedStorage:FindFirstChild("events")
-		if not (events and events:FindFirstChild("prompt") and events:FindFirstChild("purchase") and shop.data and shop.equip) then
-			return false, "找不到遊戲的購買功能，可能改版了"
-		end
-		local have = money()
-		if not have or have < rod.price then return false, ("錢不夠買 %s（要 %d C$）"):format(rod.name, rod.price) end
-		local root, humanoid = body()
-		if not root then return false, "角色還沒好" end
-		if humanoid.SeatPart then return false, "坐在船上不能買竿，先下船" end
-
-		local home = root.CFrame
-		local ran, success, message, skip = pcall(function()
-			warp(CFrame.new(rod.pos + Vector3.new(0, 1.5, 3)))
-			local item, prompt
-			for _ = 1, 30 do
-				local world = workspace:FindFirstChild("world")
-				local folder = world and world:FindFirstChild("interactables")
-				item = folder and folder:FindFirstChild(rod.name)
-				prompt = item and item:FindFirstChildWhichIsA("ProximityPrompt", true)
-				if prompt or not alive then break end
-				task.wait(0.2)
-			end
-			if not prompt then return false, "找不到賣這支竿的地方" end
-			local at = item:GetPivot().Position
-			warp(CFrame.lookAt(at + Vector3.new(0, 1.5, 3), at))
-			task.wait(1)
-
-			local got
-			local link = events.prompt.OnClientEvent:Connect(function(name, price, kind, extra)
-				if name == rod.name then got = { price = price, kind = kind, extra = extra } end
-			end)
-			for _ = 1, 3 do
-				if fireproximityprompt then
-					fireproximityprompt(prompt)
-				else
-					prompt:InputHoldBegin()
-					task.wait(prompt.HoldDuration + 0.1)
-					prompt:InputHoldEnd()
-				end
-				for _ = 1, 20 do
-					if got or not alive then break end
-					task.wait(0.1)
-				end
-				if got or not alive then break end
-			end
-			link:Disconnect()
-			if not got then
-				shop.blocked[rod.name] = true
-				return false, ("%s 買不到（可能條件不夠），先跳過"):format(rod.name), true
-			end
-			closeBuyBox()
-			if not alive then return false, "" end
-
-			-- 花錢前再核對一次：種類要是竿，價格不能比預期高
-			if tostring(got.kind):lower() ~= "rod" or type(got.price) ~= "number" or got.price > rod.price then
-				shop.blocked[rod.name] = true
-				return false, "價格跟預期不一樣，沒有買"
-			end
-			if (money() or 0) < got.price then return false, ("錢不夠買 %s（要 %d C$）"):format(rod.name, got.price) end
-			events.purchase:FireServer(rod.name, got.kind, got.extra, 1)
-			for _ = 1, 25 do
-				task.wait(0.2)
-				if owned(rod.name) then break end
-			end
-			if not owned(rod.name) then
-				shop.blocked[rod.name] = true
-				return false, "送出付款後沒拿到竿，這支先不自動買"
-			end
-			pcall(shop.equip.InvokeServer, shop.equip, rod.name)
-			return true
-		end)
-		if ran and success and cfg.Follow and nearestIsland(home.Position) ~= rod.island then
-			travel(rod.island)
-		else
-			warp(home)
-		end
-		if not ran then
-			warn("[PW] fisch buy: " .. tostring(success))
-			return false, "買竿出錯了"
-		end
-		if not success then return false, message, skip end
-		return true, ("買到 %s"):format(rod.name)
-	end
-
 	-- 呼叫遊戲模組的事全在這條執行緒做，選單文字由另一條更新
 	task.spawn(function()
 		local controller, castRemote, resetRemote
@@ -76885,10 +76650,6 @@ return function(window)
 			return
 		end
 		hook.remote = castRemote
-		pcall(function()
-			shop.data = require(ReplicatedStorage.client.legacyControllers.DataController).PlayerDataReplicator
-			shop.equip = require(ReplicatedStorage.packages.Net):RemoteFunction("Rod/Equip", -1)
-		end)
 
 		local nextCast, bobberSince, shaken = 0, nil, 0
 
@@ -76909,10 +76670,8 @@ return function(window)
 			if not item.ready or reel.finished then return end
 			if reel.ready == 0 then reel.ready = os.clock() end
 			if cfg.Fast then
-				if os.clock() - reel.ready >= cfg.Hold then
-					reel.finished = true
-					task.spawn(item.EndMinigame, item, true)
-				end
+				reel.finished = true
+				task.spawn(item.EndMinigame, item, true)
 			elseif (cfg.Precise or cfg.Auto) then
 				if not reel.link then
 					item.core.rod.Disabled = true
@@ -76931,7 +76690,7 @@ return function(window)
 				status = cfg.Fast and "收線：直接完成" or (cfg.Precise or cfg.Auto) and "收線：貼著魚" or "收線中"
 				bobberSince = nil
 				drive(item)
-				nextCast = os.clock() + cfg.Gap + 1
+				nextCast = os.clock() + GAP + 1
 				return
 			end
 			if reel.link then endLink() end
@@ -76957,68 +76716,21 @@ return function(window)
 			local held = heldRod()
 			local casting = held and (held:FindFirstChild("bobber") or held.values.state.Value > 3)
 			-- 沒開自動釣魚時浮標不會自己收，手動按按鈕就先幫忙收竿
-			if casting and (sale.now or shop.job) and not cfg.Auto then
+			if casting and sale.now and not cfg.Auto then
 				if now >= nextCast then
 					resetRemote:FireServer()
 					nextCast = now + 1.5
 				end
 				return
 			end
-			-- 傳送類的事只在竿子閒著時做，一次一件：賣魚、買竿、換島
+			-- 傳去賣魚只在竿子閒著時做
 			if not (shake or casting) and now >= nextCast then
-				local job = shop.job
-				local autoRod
-				if cfg.Buy and now >= shop.wait then
-					local rod = targetRod()
-					if rod and not shop.blocked[rod.name] and (money() or 0) >= rod.price then autoRod = rod end
-				end
-				local moved = false
 				if sale.now or (cfg.Sell and sale.pending >= cfg.SellAt and now >= sale.wait) then
 					sale.now = false
 					status = "傳去賣魚"
 					local sold, message = sellTrip()
 					sale.note = message
 					if sold then sale.pending = 0 else sale.wait = os.clock() + 60 end
-					moved = true
-				elseif job == "buy" or autoRod then
-					shop.job = nil
-					local rod = autoRod
-					if job == "buy" then
-						rod = targetRod()
-						-- 路線上能試的都跳過了，再按一次才從頭重試
-						if not rod then
-							shop.blocked = {}
-							rod = targetRod()
-						elseif cfg.Target > 1 then
-							shop.blocked[rod.name] = nil
-						end
-					end
-					if rod then
-						status = "傳去買竿"
-						local bought, message, skip = buyRod(rod)
-						sale.note = message
-						if skip and cfg.Target == 1 then
-							-- 馬上接著買下一支，手動按的那次也一樣
-							if job == "buy" and targetRod() then shop.job = "buy" end
-						elseif not bought then
-							shop.wait = os.clock() + 120
-						end
-					else
-						sale.note = "要買的竿已經有了"
-					end
-					moved = true
-				elseif job == "travel" or (cfg.Auto and cfg.Rotate > 0 and now - shop.lastMove >= cfg.Rotate * 60) then
-					local root = body()
-					local i = job == "travel" and shop.dest or (root and nearestIsland(root.Position) % #ISLANDS + 1)
-					shop.job, shop.dest = nil, nil
-					if i then
-						status = "傳去別的島"
-						local _, message = travel(i)
-						sale.note = message
-						moved = true
-					end
-				end
-				if moved then
 					nextCast = os.clock() + 1.5
 					bobberSince = nil
 					return
@@ -77031,7 +76743,7 @@ return function(window)
 			end
 			local rod = heldRod()
 			if not rod then
-				local spare = cfg.Equip and bagRod()
+				local spare = bagRod()
 				local humanoid = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
 				if spare and humanoid then
 					humanoid:EquipTool(spare)
@@ -77042,25 +76754,16 @@ return function(window)
 				return
 			end
 			if rod:FindFirstChild("bobber") or rod.values.state.Value > 3 then
-				if rod.values.state.Value >= 6 then remember() end
 				if not shake then status = rod.values.state.Value == 5 and "等浮標落水" or "等魚上鉤" end
 				bobberSince = bobberSince or os.clock()
-				nextCast = math.max(nextCast, os.clock() + cfg.Gap + 1) -- 間隔從收完竿開始算，太快拋伺服器不收
+				nextCast = math.max(nextCast, os.clock() + GAP + 1) -- 間隔從收完竿開始算，太快拋伺服器不收
 				-- 卡住就收回來重拋。狀態 5（Searching）正常不到一秒，停著不動代表浮標落在釣不到的地方
 				local limit = rod.values.state.Value == 5 and 15 or 60
 				if os.clock() - bobberSince > limit then
 					bobberSince = nil
 					resetRemote:FireServer()
 					nextCast = os.clock() + 3
-					if limit == 15 then
-						status = "浮標沒落在水裡，站到水邊面向水面"
-						-- 馬上回去，不等下一竿
-						if cfg.Return then
-							task.wait(1.5)
-							goBack()
-							nextCast = os.clock() + 1.5
-						end
-					end
+					if limit == 15 then status = "浮標沒落在水裡，站到水邊面向水面" end
 				end
 				return
 			end
@@ -77074,13 +76777,10 @@ return function(window)
 			if not cfg.Precise then power, perfect = math.random(80, 95), false end
 			local ok, accepted = pcall(castRemote.InvokeServer, castRemote, power, perfect)
 			if ok and accepted then
-				nextCast = os.clock() + cfg.Gap + 1
+				nextCast = os.clock() + GAP + 1
 			else
 				status = "拋不出去，走到水邊再面向水面"
 				nextCast = os.clock() + 3
-				back.misses += 1
-				-- 連續 3 次伺服器不收（例如站在陸地深處）也回去
-				if cfg.Return and back.misses >= 3 then goBack() end
 			end
 		end
 
@@ -77105,7 +76805,7 @@ return function(window)
 			if after then after(v) end
 		end })
 	end
-	toggle("自動釣魚", "Auto", function() shop.lastMove = os.clock() end)
+	toggle("自動釣魚", "Auto")
 	toggle("快速釣魚", "Fast")
 	toggle("100% 精準釣魚", "Precise", function(on)
 		hook.on = on
@@ -77120,53 +76820,11 @@ return function(window)
 	selling:CreateSlider({ Name = "釣到幾條就賣", Min = 1, Max = 100, State = cfg.SellAt, Decimals = 1, Callback = function(v) cfg.SellAt = v end })
 	selling:CreateButton({ Name = "現在去賣魚", Callback = function() sale.now = true end })
 
-	local buying = page:CreateSection({ Name = "自動買釣竿", Key = "fisch buy", Size = 170, Side = "Left" })
-	local rodNames = { "照路線（一島一支）" }
-	for _, rod in ipairs(RODS) do table.insert(rodNames, ("%s %d C$"):format(rod.name, rod.price)) end
-	buying:CreateDropdown({ Name = "要買哪支竿", Width = 178, State = cfg.Target, Options = rodNames, NoSave = true, Callback = function(i)
-		cfg.Target = i
-		shop.wait = 0
-	end })
-	buying:CreateToggle({ Name = "錢夠就自動買", State = cfg.Buy, NoSave = true, Callback = function(v)
-		cfg.Buy = v
-		shop.wait, shop.blocked = 0, {}
-	end })
-	buying:CreateToggle({ Name = "買到後搬去那座島釣", State = cfg.Follow, Callback = function(v) cfg.Follow = v end })
-	buying:CreateButton({ Name = "現在去買", Callback = function() shop.job = "buy" end })
-
-	local travelSection = page:CreateSection({ Name = "換島", Key = "fisch travel", Size = 170, Side = "Right" })
-	local islandNames = {}
-	for _, island in ipairs(ISLANDS) do table.insert(islandNames, island.name) end
-	travelSection:CreateDropdown({ Name = "選島嶼", Width = 178, State = cfg.Island, Options = islandNames, Callback = function(i) cfg.Island = i end })
-	travelSection:CreateButton({ Name = "傳去選的島", Callback = function() shop.job, shop.dest = "travel", cfg.Island end })
-	travelSection:CreateButton({ Name = "去下一座島", Callback = function()
-		local root = body()
-		if root then shop.job, shop.dest = "travel", nearestIsland(root.Position) % #ISLANDS + 1 end
-	end })
-	travelSection:CreateSlider({ Name = "每幾分鐘換下座島 (0＝不換)", Min = 0, Max = 60, State = cfg.Rotate, Decimals = 1, Callback = function(v)
-		cfg.Rotate = v
-		shop.lastMove = os.clock()
-	end })
-
-	local extra = page:CreateSection({ Name = "釣魚設定", Key = "fisch extra", Size = 220, Side = "Right" })
-	extra:CreateToggle({ Name = "拋不到水就回釣點", State = cfg.Return, Callback = function(v)
-		cfg.Return = v
-		back.misses, back.tries, back.wait = 0, 0, 0
-	end })
-	extra:CreateToggle({ Name = "掛機防踢", State = cfg.AntiIdle, Callback = function(v) cfg.AntiIdle = v end })
-	extra:CreateToggle({ Name = "沒拿釣竿就自動拿", State = cfg.Equip, Callback = function(v) cfg.Equip = v end })
-	extra:CreateSlider({ Name = "兩次拋竿間隔 (秒)", Min = 0, Max = 10, State = cfg.Gap, Decimals = 0.5, Callback = function(v) cfg.Gap = v end })
-	extra:CreateSlider({ Name = "快速釣魚完成前等幾秒", Min = 0, Max = 10, State = cfg.Hold, Decimals = 0.5, Callback = function(v) cfg.Hold = v end })
-
 	task.spawn(function()
 		while alive do
 			pcall(function()
 				local text = ("%s\n本次釣到：%d"):format(status, count)
 				if sale.note ~= "" then text = text .. "\n" .. sale.note end
-				if cfg.Buy then
-					local rod = targetRod()
-					text = text .. "\n" .. (rod and ("下一支：%s（%d C$）"):format(rod.name, rod.price) or next(shop.blocked) and "剩下的竿暫時買不到" or "要買的竿都有了")
-				end
 				label:Set(text)
 			end)
 			task.wait(0.25)
@@ -77176,8 +76834,8 @@ return function(window)
 	return function()
 		alive = false
 		hook.on = false
-		cfg.Auto, cfg.Fast, cfg.Precise, cfg.Sell, cfg.Buy, cfg.Rotate = false, false, false, false, false, 0
-		sale.now, shop.job = false, nil
+		cfg.Auto, cfg.Fast, cfg.Precise, cfg.Sell = false, false, false, false
+		sale.now = false
 		for _, c in ipairs(connections) do c:Disconnect() end
 		endLink()
 	end
