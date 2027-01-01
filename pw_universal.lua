@@ -60892,7 +60892,7 @@ local unload_skins = (PW_GAME and PW_GAME.hide.skins) and function() end or port
 -- bladeball 分頁
 local port_bladeball = (function()
 -- 格擋分頁：只在 games.lua 指定的遊戲出現 (Blade Ball)
--- 自動格擋只幫忙按遊戲自己的格擋鍵，封包和回報都由遊戲自己送，這裡不碰
+-- 自動格擋按 F，封包由遊戲自己送
 -- 格擋冷卻由伺服器算，客戶端清掉也沒用 (實測過)，所以只做衝刺無冷卻
 return function(window)
 	local Players = game:GetService("Players")
@@ -60904,7 +60904,9 @@ return function(window)
 
 	-- 選單只留 提前時間 和 貼身距離；其他選項改成內建，值用使用者實戰覺得穩的那組 (2026-12-20)
 	-- Ping/Spike/Predict/Anticipate 內建關閉 (程式還在，只是不開)
-	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 390, Range = 18, Ping = true, Spike = false, Retry = 100, Clash = true, StopTyping = true, Predict = false, Anticipate = false, Rearm = true, RearmRange = 150, RearmSpeed = 700, Keep = false, KeepRange = 25, Approach = false, ApproachRange = 12, Curve = false, CurveAngle = 45, CurveHeight = 0, EmptyHop = false, EmptySeconds = 20 }
+	local cfg = { On = false, DashNoCooldown = false, Key = Enum.KeyCode.F, Lead = 390, Range = 18, Ping = true, Spike = false, Retry = 100, Clash = true, StopTyping = true, Predict = false, Anticipate = false, Rearm = true, RearmRange = 150, RearmSpeed = 700, Keep = false, KeepRange = 25, Approach = false, ApproachRange = 12, Curve = false, CurveAngle = 45, CurveHeight = 0, EmptyHop = false, EmptySeconds = 20,
+		Lock = false, LockMode = 1, LockKey = Enum.KeyCode.N, Roam = false, RoamRadius = 45, Hop = false, BallAway = false, BallRange = 25, ServerBall = true, ServerEarly = 0.05 }
+
 	local aliveName = "Alive"
 	local pre = setmetatable({}, { __mode = "k" }) -- [球] = 這一趟已經預先按過的時間
 	local connections = {}
@@ -61031,6 +61033,93 @@ return function(window)
 		return CFrame.new(cf.Position) * CFrame.fromEulerAnglesYXZ(pitch, heading, 0)
 	end
 	-- curve-end
+	---- 鎖定目標 ----
+	-- 遊戲格擋時送出：鏡頭、每個人在螢幕上的位置 (WorldToScreenPoint)、滑鼠位置。離滑鼠最近的人就是目標。
+	-- 所以按鍵前把鏡頭轉到「那個人剛好在滑鼠底下」，其他都交給遊戲自己送。
+	-- ray 是滑鼠現在指的方向，算出鏡頭要轉成怎樣，這條線才會通過 target
+	-- lock-begin
+	local function lockAim(cf, ray, target)
+		local want = target - cf.Position
+		if want.Magnitude < 0.5 then return nil end
+		want = want.Unit
+		local d = cf:VectorToObjectSpace(ray).Unit
+		local reach = math.sqrt(d.Y * d.Y + d.Z * d.Z)
+		if reach < 0.05 then return nil end
+		local pitch = math.atan2(-d.Z, d.Y) - math.acos(math.clamp(want.Y / reach, -1, 1))
+		pitch = math.clamp(pitch, -math.rad(89), math.rad(89))
+		local z = d.Y * math.sin(pitch) + d.Z * math.cos(pitch)
+		local yaw = math.atan2(-want.X, -want.Z) - math.atan2(-d.X, -z)
+		return CFrame.new(cf.Position) * CFrame.fromEulerAnglesYXZ(pitch, yaw, 0)
+	end
+	-- lock-end
+	local picked = nil -- 你用按鍵選的人 (角色名字，重生後還是同一個)
+	local lastPick = nil -- 最後一次鎖定按鍵打誰 (給對戰紀錄比對球實際往誰飛)
+	local function livingRoot(model)
+		local humanoid = model:FindFirstChildOfClass("Humanoid")
+		local body = model:FindFirstChild("HumanoidRootPart")
+		return body and not (humanoid and humanoid.Health <= 0) and body or nil
+	end
+	-- 方式：1 只打選中的人、2 離我最近、3 離我最遠。選中的人還活著時一律先打他
+	local function lockTarget()
+		local alive = workspace:FindFirstChild(aliveName)
+		local character = LP.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if not (cfg.Lock and alive and root) or character.Parent ~= alive then return nil end
+		-- 足球類模式瞄的是球門，不是人
+		local mode = workspace:GetAttribute("CurrentlySelectedMode")
+		if mode == "Hovergoal" or mode == "Soccer" then return nil end
+		local best, bestDistance
+		for _, other in ipairs(alive:GetChildren()) do
+			local body = other ~= character and livingRoot(other)
+			if body then
+				if other.Name == picked then return other, body end
+				local distance = (body.Position - root.Position).Magnitude
+				if cfg.LockMode == 2 and (not best or distance < bestDistance)
+					or cfg.LockMode == 3 and (not best or distance > bestDistance) then
+					best, bestDistance = other, distance
+				end
+			end
+		end
+		return best, best and livingRoot(best)
+	end
+	-- 選滑鼠旁邊的人；再按一次同一個人就取消
+	local function pickAimed()
+		local camera, alive = workspace.CurrentCamera, workspace:FindFirstChild(aliveName)
+		if not (camera and alive) then return end
+		local mouse = UIS:GetMouseLocation()
+		local best, bestGap
+		for _, other in ipairs(alive:GetChildren()) do
+			local body = other ~= LP.Character and livingRoot(other)
+			if body then
+				local at, shown = camera:WorldToViewportPoint(body.Position)
+				local gap = (Vector2.new(at.X, at.Y) - mouse).Magnitude
+				if shown and (not best or gap < bestGap) then best, bestGap = other.Name, gap end
+			end
+		end
+		if best then picked = best ~= picked and best or nil end
+	end
+	connections[#connections + 1] = UIS.InputBegan:Connect(function(input, processed)
+		if not processed and cfg.Lock and cfg.LockKey and (input.KeyCode == cfg.LockKey or input.UserInputType == cfg.LockKey) then pickAimed() end
+	end)
+	-- 外框標出現在會打誰
+	local lockBox, lockBoxAt = nil, 0
+	local function clearLockBox()
+		if lockBox then lockBox:Destroy() lockBox = nil end
+	end
+	connections[#connections + 1] = RunService.Heartbeat:Connect(function()
+		if os.clock() - lockBoxAt < 0.15 then return end
+		lockBoxAt = os.clock()
+		local who = lockTarget()
+		if not who then clearLockBox() return end
+		if not lockBox or not lockBox.Parent then
+			lockBox = Instance.new("Highlight")
+			lockBox.FillTransparency = 0.75
+			lockBox.FillColor, lockBox.OutlineColor = Color3.fromRGB(255, 120, 60), Color3.fromRGB(255, 120, 60)
+			lockBox.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+			lockBox.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+		end
+		if lockBox.Adornee ~= who then lockBox.Adornee = who end
+	end)
 	local function sendKey(key)
 		-- 鍵本來就按著（你自己按住，或放開沒送到）時再按一次遊戲收不到，先放開
 		if UIS:IsKeyDown(key) then VIM:SendKeyEvent(false, key, false, game) end
@@ -61052,7 +61141,19 @@ return function(window)
 		if not key then return end
 		curveNow = false
 		local camera = workspace.CurrentCamera
-		if camera and cfg.Curve and not curveSaved then
+		-- 鎖定目標優先：有人可打就對準他，這一球不做曲線 (曲線會把鏡頭轉開，就不會打向他)
+		local who, body = lockTarget()
+		local aim = nil
+		if camera and who and not curveSaved then
+			local mouse = UIS:GetMouseLocation()
+			aim = lockAim(camera.CFrame, camera:ScreenPointToRay(mouse.X, mouse.Y, 0).Direction, body.Position)
+		end
+		lastPick = aim and { t = os.clock(), name = who.Name } or nil
+		if aim then
+			curveSaved = camera.CFrame.Rotation
+			lastCurve = nil
+			camera.CFrame = aim
+		elseif camera and cfg.Curve and not curveSaved then
 			curveSaved = camera.CFrame.Rotation
 			lastCurve = { t = os.clock(), yaw = cfg.CurveAngle * curveSign, up = cfg.CurveHeight, heading = headingOf(camera.CFrame.LookVector) }
 			camera.CFrame = curveAim(camera.CFrame, math.rad(cfg.CurveAngle) * curveSign, math.rad(cfg.CurveHeight))
@@ -61062,7 +61163,7 @@ return function(window)
 
 	local function press()
 		local key = cfg.Key
-		if cfg.Curve then
+		if cfg.Curve or cfg.Lock then
 			curveNow = key
 			curveSign = math.random(2) == 1 and 1 or -1
 		else
@@ -61148,6 +61249,82 @@ return function(window)
 		end
 		if (center - body).Magnitude <= 80 then return nil end
 		return center
+	end
+
+	---- 伺服器的球 ----
+	-- 伺服器約每 0.066 秒另外送一次球的真正位置，比畫面上的球早約 0.14 秒 (2027-01-01 實錄 365 筆)。
+	-- 方向用前後兩次位置算，速度用遊戲給的：用實錄比過，0.1 秒後的位置中位數只差 1 格，比用位置算速度準。
+	-- 事件名字每個伺服器不同，所以用內容認 (球 + 座標)，認到後就放開其他的。只聽，不送
+	local sv = { tracks = setmetatable({}, { __mode = "k" }), lags = {}, lag = nil, conns = {}, started = false, found = nil }
+	local function ballVelocity(ball)
+		local mover = ball:FindFirstChild("zoomies")
+		return mover and mover:IsA("LinearVelocity") and mover.VectorVelocity or ball.AssemblyLinearVelocity
+	end
+	-- 最近三次位置要大致同方向才算數；剛反彈、急轉彎時回傳 nil，照舊用畫面上的球
+	local function svHeading(track, now)
+		local n = track and #track or 0
+		if n < 3 or now - track[n][2] > 0.35 then return nil end
+		local before, last = track[n - 1][1] - track[n - 2][1], track[n][1] - track[n - 1][1]
+		if before.Magnitude < 0.01 or last.Magnitude < 0.01 or before.Unit:Dot(last.Unit) < 0.8 then return nil end
+		-- 遊戲給的速度和位置的變化差太多 = 那個速度是上一段的，不能用
+		local span = track[n][2] - track[n - 2][2]
+		return last.Unit, span > 0 and (track[n][1] - track[n - 2][1]).Magnitude / span or 0
+	end
+	local function svRead(ball, velocity, now)
+		if not (cfg.ServerBall and sv.lag) then return nil end
+		local track, speed = sv.tracks[ball], velocity.Magnitude
+		local heading, moved = svHeading(track, now)
+		if not heading or speed < 1 or moved > speed * 1.6 or moved < speed * 0.6 then return nil end
+		local last = track[#track]
+		return last[1] + heading * (speed * (now - last[2])), heading * speed, sv.lag
+	end
+	local function svEvent(remote, ball, position)
+		if typeof(position) ~= "Vector3" or typeof(ball) ~= "Instance" or not ball:IsA("BasePart") then return end
+		local home = ball.Parent
+		if not home or (home ~= workspace:FindFirstChild("Balls") and home ~= workspace:FindFirstChild("TrainingBalls")) then return end
+		if not sv.found then
+			sv.found = remote
+			for other, connection in pairs(sv.conns) do
+				if other ~= remote then connection:Disconnect() sv.conns[other] = nil end
+			end
+		end
+		if sv.found ~= remote then return end
+		local now = os.clock()
+		local track = sv.tracks[ball] or {}
+		sv.tracks[ball] = track
+		track[#track + 1] = { position, now }
+		if #track > 4 then table.remove(track, 1) end
+		-- 量「比畫面早幾秒」：直直飛的時候才量，取最近 30 次的中位數
+		local heading, velocity = svHeading(track, now), ballVelocity(ball)
+		local speed = velocity.Magnitude
+		if heading and speed >= 30 and velocity.Unit:Dot(heading) > 0.95 then
+			sv.lags[#sv.lags + 1] = math.clamp((position - ball.Position):Dot(heading) / speed, 0, 0.4)
+			if #sv.lags > 30 then table.remove(sv.lags, 1) end
+			if #sv.lags >= 8 then
+				local sorted = table.clone(sv.lags)
+				table.sort(sorted)
+				sv.lag = sorted[math.ceil(#sorted / 2)]
+			end
+		end
+	end
+	local function svStart()
+		if sv.started or not cfg.ServerBall then return end
+		sv.started = true
+		local packages = ReplicatedStorage:FindFirstChild("Packages")
+		local index = packages and packages:FindFirstChild("_Index")
+		for _, package in ipairs(index and index:GetChildren() or {}) do
+			if package.Name:lower():find("sleitnick_net", 1, true) then
+				for _, remote in ipairs(package:GetDescendants()) do
+					if remote:IsA("RemoteEvent") or remote:IsA("UnreliableRemoteEvent") then
+						sv.conns[remote] = remote.OnClientEvent:Connect(function(...) svEvent(remote, ...) end)
+					end
+				end
+			end
+		end
+	end
+	local function svStop()
+		for _, connection in pairs(sv.conns) do connection:Disconnect() end
+		table.clear(sv.conns)
 	end
 
 	-- 球現在追的人 (玩家或人機) 的身體
@@ -61289,6 +61466,21 @@ return function(window)
 						aligned[ball] = nil
 					end
 					local steady = aligned[ball] ~= nil and now - aligned[ball] >= 0.08
+					-- 伺服器的球說「快到了」也算數 (原本看畫面的判斷不動，兩個誰先說就按)。
+					-- 它比畫面早 lag 秒，所以時間扣掉 lag，再多提早 ServerEarly 秒。遠處的球要正對我才算，免得曲線球空揮
+					local svAt, svVelocity, svLag = svRead(ball, velocity, now)
+					local function svWithin(seconds)
+						if not svAt or not settled then return false end
+						local way = root.Position - svAt
+						local far = way.Magnitude
+						if far < 0.1 then return false end
+						local approach = (svVelocity - root.AssemblyLinearVelocity):Dot(way.Unit)
+						if approach <= 1 then return false end
+						local arrive = far / approach
+						local facing = svVelocity.Unit:Dot(way.Unit)
+						return facing >= ((far <= 60 or arrive <= 0.15) and 0.5 or 0.9)
+							and arrive <= math.max(seconds - svLag + cfg.ServerEarly, 0.05)
+					end
 					-- within-begin
 					-- 2026-12-21 晚：球速 27 的球在畫面上 23 格就打中，扣 16 格太晚，改扣 20 格。
 					-- 「直直朝你來」要看球自己的方向：用相對速度的話，你橫著走 (自動拉開) 就不算慢球，也會太晚
@@ -61296,7 +61488,7 @@ return function(window)
 						and velocity:Dot(offset.Unit) >= velocity.Magnitude * 0.8
 					local slow = settled and closing > 1 and closing < 100 and aimed
 					local function within(seconds)
-						if rushing then return true end
+						if rushing or svWithin(seconds) then return true end
 						if slow then return math.max(reach - 20, 0) / closing <= math.min(seconds, 0.3 + extra) end
 						if reach <= cfg.Range then
 							if not settled then return true end
@@ -61360,6 +61552,7 @@ return function(window)
 		local character = LP.Character
 		local root = character and character:FindFirstChild("HumanoidRootPart")
 		if not root then return end
+		svStart()
 		local now = os.clock()
 		-- 格擋窗口收掉了、最近 0.15 秒又沒收到成功通知：球可能剛好在窗口最後一刻被彈開，通知還在路上。
 		-- 這時馬上再按，按下去的窗口會在球已經彈開之後才開 = 空按，被鎖 1.3 秒 (實測 2026-12-20 10.35 秒那次死亡)。
@@ -61502,16 +61695,26 @@ return function(window)
 		end
 	end
 	local lastDir
+	local roamSide, roamFlipAt, hopAt = 1, 0, 0
+	-- 你自己在按方向鍵時，繞場走位讓給你
+	local function steering()
+		if UIS:GetFocusedTextBox() then return false end
+		for _, key in ipairs({ "W", "A", "S", "D", "Up", "Down", "Left", "Right" }) do
+			if UIS:IsKeyDown(Enum.KeyCode[key]) then return true end
+		end
+		return false
+	end
 	local function keepAway()
-		if not (cfg.Keep or cfg.Approach) then lastDir = nil return end
+		if not (cfg.Keep or cfg.Approach or cfg.Roam or cfg.BallAway) then lastDir = nil return end
 		-- 被球鎖定時：「拉開距離」照走 (使用者 2026-12-21 要求)；「走向最近的人」還是停下來。
 		-- 格擋的時間是用扣掉自己速度的相對速度算的，邊走邊打有沒有比較容易漏，看對戰紀錄
-		local targeted = false
+		local targeted, balls = false, {}
 		for _, folderName in ipairs({ "Balls", "TrainingBalls" }) do
 			local ballFolder = workspace:FindFirstChild(folderName)
 			if ballFolder then
 				for _, ball in ipairs(ballFolder:GetChildren()) do
 					if ball:GetAttribute("target") == LP.Name then targeted = true end
+					if ball:IsA("BasePart") and ball:GetAttribute("realBall") then balls[#balls + 1] = ball.Position end
 				end
 			end
 		end
@@ -61537,11 +61740,44 @@ return function(window)
 				end
 			end
 		end
-		local approaching = false
+		-- 球靠太近就往反方向走 (只是走路，不改位置)
+		local ballGap, ballDir = cfg.BallRange, nil
+		if cfg.BallAway then
+			for _, at in ipairs(balls) do
+				local flat = Vector3.new(root.Position.X - at.X, 0, root.Position.Z - at.Z)
+				if flat.Magnitude < ballGap then
+					ballGap, ballDir = flat.Magnitude, flat.Magnitude > 0.05 and flat.Unit or Vector3.new(1, 0, 0)
+				end
+			end
+		end
+		local approaching, roaming = false, false
 		local want
-		if cfg.Keep and close then
+		if ballDir then
+			want = ballDir
+		elseif cfg.Keep and close then
 			want = Vector3.new(pushX, 0, pushZ)
 			want = want.Magnitude > 0.01 and want.Unit or Vector3.new(1, 0, 0)
+		elseif cfg.Roam and not cfg.Approach then
+			-- 繞著其他人的中心轉圈：離中心太遠就往內、太近就往外，每 3 到 7 秒換一次方向
+			if steering() then lastDir = nil return end
+			local sum, count = Vector3.zero, 0
+			for _, other in ipairs(alive:GetChildren()) do
+				local otherRoot = other ~= character and other:FindFirstChild("HumanoidRootPart")
+				if otherRoot then sum += otherRoot.Position count += 1 end
+			end
+			if count == 0 then lastDir = nil return end
+			local now = os.clock()
+			if now >= roamFlipAt then
+				if roamFlipAt > 0 then roamSide = -roamSide end
+				roamFlipAt = now + 3 + math.random() * 4
+			end
+			local center = sum / count
+			local out = Vector3.new(root.Position.X - center.X, 0, root.Position.Z - center.Z)
+			local gap = out.Magnitude
+			out = gap > 0.05 and out / gap or Vector3.new(1, 0, 0)
+			local pull = math.clamp((cfg.RoamRadius - gap) / cfg.RoamRadius * 2, -1.5, 1.5)
+			want = (Vector3.new(-out.Z, 0, out.X) * roamSide + out * pull).Unit
+			roaming = true
 		elseif cfg.Approach and not targeted then
 			-- 走向最近的人，到 ApproachRange 格內就停。拉開距離開著而且有人太近時，拉開優先
 			local nearestPos, nearestDist
@@ -61567,9 +61803,9 @@ return function(window)
 		local best, bestScore
 		for _, item in ipairs(openness) do
 			-- 空間不到 20 格 (前面快撞牆或沒地) 的方向淘汰；空間滿 66 格得 1 分
-			if item.free >= (approaching and 14 or 20) then
+			if item.free >= ((approaching or roaming) and 14 or 20) then
 				-- 走向人時方向最重要 (空間只用來避開牆和懸崖)，躲人時空間比方向重要
-				local score = approaching and (item.dir:Dot(want) * 2 + item.free / (SAMPLE * STEPS) * 0.6)
+				local score = (approaching or roaming) and (item.dir:Dot(want) * 2 + item.free / (SAMPLE * STEPS) * 0.6)
 					or (item.dir:Dot(want) * 0.8 + item.free / (SAMPLE * STEPS) * 1.6)
 				-- 沿用上一個方向，免得兩個方向分數接近時左右抖
 				if lastDir and item.dir:Dot(lastDir) > 0.9 then score += 0.25 end
@@ -61577,8 +61813,16 @@ return function(window)
 			end
 		end
 		if best then
+			-- 繞到沒路要掉頭時，下一圈就往另一邊繞
+			if roaming and best:Dot(want) < -0.2 then roamFlipAt = 0.001 end
 			lastDir = best
 			humanoid:Move(best, false)
+			-- 跳躍：球在追你時不跳，落地後隔 1.5 到 4 秒跳一次
+			local now = os.clock()
+			if roaming and cfg.Hop and not targeted and now >= hopAt and humanoid.FloorMaterial ~= Enum.Material.Air then
+				if hopAt > 0 then humanoid.Jump = true end
+				hopAt = now + 1.5 + math.random() * 2.5
+			end
 		else
 			lastDir = nil
 		end
@@ -61648,6 +61892,135 @@ return function(window)
 		end
 	end)
 
+	---- 畫面顯示 (只看，不影響格擋) ----
+	-- 球速面板：速度、最高、距離、幾秒到、打誰。範圍圈：球照現在的速度直直飛來時，進到圈內就會按。
+	-- 都放在介面層，不在場景裡放零件
+	local show = { Panel = false, Ring = false, Server = false }
+	local panel, panelText, ring = nil, nil, nil
+	local peak, peakBall, panelAt = 0, nil, 0
+	local function uiHome() return (gethui and gethui()) or game:GetService("CoreGui") end
+	local function clearPanel() if panel then panel:Destroy() panel, panelText = nil, nil end end
+	local marker = nil -- 伺服器的球在哪 (綠色球)
+	local function clearMarker() if marker then marker:Destroy() marker = nil end end
+	local function clearRing() if ring then ring:Destroy() ring = nil end end
+	-- 先看打我的球，再看離我最近的
+	local function shownBall(root)
+		local best, bestScore
+		for _, folderName in ipairs({ "Balls", "TrainingBalls" }) do
+			local folder = workspace:FindFirstChild(folderName)
+			for _, ball in ipairs(folder and folder:GetChildren() or {}) do
+				if ball:IsA("BasePart") and ball:GetAttribute("realBall") then
+					local score = (ball.Position - root.Position).Magnitude + (ball:GetAttribute("target") == LP.Name and 0 or 1e6)
+					if not bestScore or score < bestScore then best, bestScore = ball, score end
+				end
+			end
+		end
+		return best
+	end
+	-- 和 check() 裡按鍵的距離同一套算法 (那邊改了這裡也要改)
+	local function pressRange(speed)
+		local extra = (cfg.Ping and math.max(LP:GetNetworkPing() - 0.1, 0) or 0) + (cfg.Spike and spike or 0)
+		local lead = math.min(cfg.Lead / 1000 + extra, MAX_LEAD)
+		if speed > 1 and speed < 100 then return 20 + speed * math.min(lead, 0.3 + extra) end
+		return math.max(cfg.Range, speed * lead)
+	end
+	local function makePanel()
+		panel = Instance.new("ScreenGui")
+		panel.ResetOnSpawn = false
+		local frame = Instance.new("Frame")
+		frame.Position = UDim2.new(1, -202, 0.1, 0)
+		frame.Size = UDim2.fromOffset(190, 130)
+		frame.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+		frame.BackgroundTransparency = 0.35
+		frame.BorderSizePixel = 0
+		frame.Parent = panel
+		panelText = Instance.new("TextLabel")
+		panelText.Position = UDim2.fromOffset(10, 6)
+		panelText.Size = UDim2.new(1, -20, 1, -12)
+		panelText.BackgroundTransparency = 1
+		panelText.Font = Enum.Font.GothamMedium
+		panelText.TextSize = 15
+		panelText.TextXAlignment = Enum.TextXAlignment.Left
+		panelText.TextYAlignment = Enum.TextYAlignment.Top
+		panelText.ClipsDescendants = true
+		panelText.Parent = frame
+		panel.Parent = uiHome()
+	end
+	connections[#connections + 1] = RunService.Heartbeat:Connect(function()
+		if not show.Panel then clearPanel() end
+		if not show.Ring then clearRing() end
+		if not show.Server then clearMarker() end
+		if not (show.Panel or show.Ring or show.Server) then return end
+		svStart()
+		local character = LP.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		local ball = root and shownBall(root)
+		local speed, distance, closing, onMe = 0, 0, 0, false
+		if ball then
+			local mover = ball:FindFirstChild("zoomies")
+			local velocity = (mover and mover:IsA("LinearVelocity") and mover.VectorVelocity or ball.AssemblyLinearVelocity)
+			local offset = root.Position - ball.Position
+			speed, distance, onMe = velocity.Magnitude, offset.Magnitude, ball:GetAttribute("target") == LP.Name
+			closing = distance > 0.1 and velocity:Dot(offset.Unit) or 0
+			-- 換一顆新球就重新算最高
+			if ball ~= peakBall then peakBall, peak = ball, 0 end
+			peak = math.max(peak, speed)
+		end
+		if show.Ring then
+			if not ball then
+				clearRing()
+			else
+				if not ring then
+					ring = Instance.new("CylinderHandleAdornment")
+					ring.Height = 0.15
+					ring.Transparency = 0.45
+					ring.AlwaysOnTop = true
+					ring.ZIndex = 1
+					ring.CFrame = CFrame.new(Vector3.new(0, -2.8, 0)) * CFrame.fromEulerAnglesYXZ(math.rad(90), 0, 0)
+					ring.Parent = uiHome()
+				end
+				local radius = pressRange(speed)
+				if ring.Adornee ~= root then ring.Adornee = root end
+				ring.Radius, ring.InnerRadius = radius, math.max(radius - 0.6, 0)
+				ring.Color3 = onMe and Color3.fromRGB(255, 70, 70) or Color3.fromRGB(125, 85, 255)
+			end
+		end
+		if show.Server then
+			local at = ball and svRead(ball, ballVelocity(ball), os.clock())
+			if not at then
+				clearMarker()
+			else
+				if not marker then
+					marker = Instance.new("SphereHandleAdornment")
+					marker.Radius = 2.5
+					marker.Transparency = 0.35
+					marker.AlwaysOnTop = true
+					marker.ZIndex = 2
+					marker.Color3 = Color3.fromRGB(80, 255, 120)
+					marker.Adornee = workspace.Terrain
+					marker.Parent = uiHome()
+				end
+				marker.CFrame = CFrame.new(at)
+			end
+		end
+		-- 文字一秒改 15 次就夠看
+		if show.Panel and os.clock() - panelAt >= 1 / 15 then
+			panelAt = os.clock()
+			if not panel then makePanel() end
+			if ball then
+				local target = tostring(ball:GetAttribute("target") or "")
+				if target:sub(1, 4) == "BOT " then target = "人機" end
+				panelText.Text = string.format("球速 %d\n最高 %d\n距離 %d 格\n%s\n目標 %s\n%s", speed, peak, distance,
+					closing > 1 and string.format("%.2f 秒到", distance / closing) or "沒有朝你來",
+					onMe and "你" or target ~= "" and target or "沒有",
+					sv.lag and string.format("伺服器的球早 %.2f 秒", sv.lag) or "伺服器的球：還沒量到")
+			else
+				panelText.Text = "現在沒有球"
+			end
+			panelText.TextColor3 = onMe and Color3.fromRGB(255, 110, 110) or Color3.fromRGB(255, 255, 255)
+		end
+	end)
+
 	---- 介面 ----
 	local ICON = "rbxassetid://8547310764"
 	local page = window:CreatePage({Icon = ICON, Label = "格擋"})
@@ -61689,7 +62062,7 @@ return function(window)
 	-- 換伺服器、被踢、閃退之後前面的段都還在。拿來查「為什麼沒打」，平常不用開
 	local recorder = { M = nil }
 	-- build.py 換成這個檔案內容的雜湊，紀錄裡才知道是哪一版打的
-	local VERSION = "63befa52"
+	local VERSION = "4ad7e70e"
 	-- 兩種延遲 (毫秒)：GetNetworkPing 很平滑，Data Ping 看得出突然飆高
 	local function pings()
 		local ok, data = pcall(function()
@@ -61747,14 +62120,17 @@ return function(window)
 			if not camera then return end
 			local curve = lastCurve and os.clock() - lastCurve.t < 1 and lastCurve or nil
 			local heading = curve and curve.heading or headingOf(camera.CFrame.LookVector)
-			local L = { t = T(), curve = curve and { yaw = curve.yaw, up = curve.up } or false, samples = {} }
+			local L = { t = T(), curve = curve and { yaw = curve.yaw, up = curve.up } or false, samples = {},
+				want = lastPick and os.clock() - lastPick.t < 1 and lastPick.name or nil }
 			local from, start, left = ball.Position, os.clock(), false
 			task.spawn(function()
 				for _, at in ipairs({ 0.05, 0.1, 0.2, 0.35, 0.6 }) do
 					task.wait(math.max(at - (os.clock() - start), 0))
 					if not M.alive or not ball.Parent then break end
 					local target = tostring(ball:GetAttribute("target"))
-					if target ~= LP.Name then left = true
+					if target ~= LP.Name then
+						left = true
+						if L.want and not L.got and target ~= "" and target ~= "nil" then L.got = target end
 					elseif left then L.back = math.floor((os.clock() - start) * 1000) / 1000 break end
 					local mover = ball:FindFirstChild("zoomies")
 					local v = mover and mover:IsA("LinearVelocity") and mover.VectorVelocity or ball.AssemblyLinearVelocity
@@ -61874,7 +62250,7 @@ return function(window)
 			M.chunk += 1
 			local ok = pcall(writefile, string.format("bb_seg_%s_%04d.json", M.sid, M.chunk), HttpService:JSONEncode({
 				sid = M.sid, ver = VERSION, chunk = M.chunk, place = game.PlaceId, job = game.JobId, wall0 = M.wall0, t0 = M.t0,
-				players = #Players:GetPlayers(), clock = os.clock(), events = ev, trips = trs, launches = ls }))
+				svLag = sv.lag, players = #Players:GetPlayers(), clock = os.clock(), events = ev, trips = trs, launches = ls }))
 			if ok then
 				M.savedEvents, M.savedTrips = #M.events, #M.trips
 				-- 存過的舊資料從記憶體丟掉，開很久也不會越長越大
@@ -61913,7 +62289,17 @@ return function(window)
 	rec:CreateToggle({Name = "記錄對戰", State = false, Callback = function(v) if v then recorder.start() else recorder.stop() end end})
 	local skill = page:CreateSection({Name = "技能", Size = 200, Side = "Right"})
 	skill:CreateToggle({Name = "衝刺無冷卻", State = cfg.DashNoCooldown, Callback = function(v) cfg.DashNoCooldown = v end})
-	local move = page:CreateSection({Name = "走位", Size = 190, Side = "Right"})
+	local lock = page:CreateSection({Name = "鎖定目標", Size = 110, Side = "Left"})
+	lock:CreateToggle({Name = "把球打向鎖定的人", State = cfg.Lock, Callback = function(v) cfg.Lock = v end})
+	lock:CreateDropdown({Name = "鎖定誰", State = cfg.LockMode, Options = { "只打我選的人", "離我最近的人", "離我最遠的人" }, Callback = function(v) cfg.LockMode = v end})
+	lock:CreateKeybind({Name = "選滑鼠旁的人（再按取消）", State = { "KeyCode", "N" }, Mode = "Toggle", Callback = function(value)
+		cfg.LockKey = value and value[1] and Enum[value[1]][value[2]] or nil
+	end})
+	local view = page:CreateSection({Name = "畫面顯示", Size = 150, Side = "Left"})
+	view:CreateToggle({Name = "球速面板", State = show.Panel, Callback = function(v) show.Panel = v end})
+	view:CreateToggle({Name = "格擋範圍圈", State = show.Ring, Callback = function(v) show.Ring = v end})
+	view:CreateToggle({Name = "標出伺服器的球", State = show.Server, Callback = function(v) show.Server = v end})
+	local move = page:CreateSection({Name = "走位", Size = 280, Side = "Right"})
 	move:CreateToggle({Name = "自動拉開距離", State = cfg.Keep, Callback = function(v) cfg.Keep = v end})
 	move:CreateSlider({Name = "拉開距離 (格)", Min = 8, Max = 300, State = cfg.KeepRange, Decimals = 1, Callback = function(v) cfg.KeepRange = v end})
 	skill:CreateToggle({Name = "曲線球", State = cfg.Curve, Callback = function(v) cfg.Curve = v end})
@@ -61921,9 +62307,21 @@ return function(window)
 	skill:CreateSlider({Name = "曲線高度 (度)", Min = 0, Max = 85, State = cfg.CurveHeight, Decimals = 1, Callback = function(v) cfg.CurveHeight = v end})
 	move:CreateToggle({Name = "自動走向最近的人", State = cfg.Approach, Callback = function(v) cfg.Approach = v end})
 	move:CreateSlider({Name = "走近到 (格)", Min = 4, Max = 300, State = cfg.ApproachRange, Decimals = 1, Callback = function(v) cfg.ApproachRange = v end})
+	move:CreateToggle({Name = "自動繞場走", State = cfg.Roam, Callback = function(v) cfg.Roam = v end})
+	move:CreateSlider({Name = "繞場半徑 (格)", Min = 15, Max = 150, State = cfg.RoamRadius, Decimals = 1, Callback = function(v) cfg.RoamRadius = v end})
+	move:CreateToggle({Name = "繞場時跳躍", State = cfg.Hop, Callback = function(v) cfg.Hop = v end})
+	move:CreateToggle({Name = "球太近就走開", State = cfg.BallAway, Callback = function(v) cfg.BallAway = v end})
+	move:CreateSlider({Name = "離球多近就走開 (格)", Min = 8, Max = 80, State = cfg.BallRange, Decimals = 1, Callback = function(v) cfg.BallRange = v end})
 
 	return function()
 		cfg.On, cfg.DashNoCooldown, cfg.Keep, cfg.Approach, cfg.Curve, cfg.EmptyHop = false, false, false, false, false, false
+		cfg.Lock, cfg.Roam, cfg.BallAway = false, false, false
+		show.Panel, show.Ring, show.Server = false, false, false
+		svStop()
+		clearMarker()
+		clearPanel()
+		clearRing()
+		clearLockBox()
 		recorder.stop()
 		pcall(function() RunService:UnbindFromRenderStep(curveStep) end)
 		pcall(function() RunService_:UnbindFromRenderStep(keepStep) end)
@@ -78031,6 +78429,22 @@ local EN = {
 	["裝備宅宅 Nerd"] = "Nerd",
 	["經理 Manager"] = "Manager",
 	["客人 Customer"] = "Customer",
+	["鎖定目標"] = "Target lock",
+	["把球打向鎖定的人"] = "Send ball to locked player",
+	["鎖定誰"] = "Lock onto",
+	["球速面板"] = "Ball speed panel",
+	["格擋範圍圈"] = "Parry range ring",
+	["標出伺服器的球"] = "Show server ball",
+	["畫面顯示"] = "On-screen display",
+	["只打我選的人"] = "Only the one I pick",
+	["離我最近的人"] = "Nearest to me",
+	["離我最遠的人"] = "Farthest from me",
+	["選滑鼠旁的人（再按取消）"] = "Pick player at mouse (again to clear)",
+	["自動繞場走"] = "Auto circle the arena",
+	["繞場半徑 (格)"] = "Circle radius (studs)",
+	["繞場時跳躍"] = "Jump while circling",
+	["球太近就走開"] = "Walk away from close ball",
+	["離球多近就走開 (格)"] = "Walk away within (studs)",
 }
 -- 原本就是英文的字，中文模式要翻回來
 local ZH = { ["Menu key"] = "選單按鍵", ["Color"] = "顏色", ["Input"] = "色碼", ["Animation"] = "動畫", ["None"] = "無", ["Rainbow"] = "彩虹", ["Speed"] = "速度", ["Mode"] = "模式", ["Toggle"] = "切換", ["Key: None"] = "按鍵：無", ["Key: ..."] = "按鍵：…", ["Search"] = "搜尋", ["Clear Search"] = "清除搜尋", ["Loading catalog"] = "讀取中", ["No items available"] = "沒有項目", ["This catalog does not have any items yet."] = "這個分類目前沒有東西。", ["No matches"] = "找不到", ["Try a different search."] = "換個關鍵字試試。" }
