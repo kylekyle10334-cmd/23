@@ -70837,15 +70837,15 @@ return function(window, S)
 		end)
 	end
 	local struckAt = 0
-	local function electro()
+	local function electro(forced) -- forced＝已經會這個拳法，還是要把任務解掉
 		local state, ok = ask("ElectroQuestState")
 		if not ok then return "wait" end
-		-- 0 還沒接、1 找閃電中、3 拿到閃電了；其他都是不用再解
-		if state == 0 or state == 3 then
+		-- 0 還沒接、1 找閃電中、3 拿到閃電了；4 和 5 一樣，只是已經會電擊了；其他都是不用再解
+		if state == 0 or state == 3 or forced and (state == 4 or state == 5) then
 			local arrived = S.visit("Mad Scientist")
 			if arrived == nil then return "fail", "找不到瘋狂科學家" end
 			if arrived then
-				call(state == 0 and "AcceptElectroQuest" or "DeliverLightningBolt")
+				call((state == 0 or state == 5) and "AcceptElectroQuest" or "DeliverLightningBolt")
 				cache.ElectroQuestState = nil
 				task.wait(0.8)
 			end
@@ -70877,10 +70877,10 @@ return function(window, S)
 			if folder:IsA("Folder") and folder:IsDescendantOf(workspace) then return folder end
 		end
 	end
-	local function fishman()
+	local function fishman(forced)
 		local open, ok = ask("CheckFishmanKarate")
 		if not ok then return "wait" end
-		if open then return "done" end
+		if open and not forced then return "done" end
 		local folder = puzzle()
 		if not folder or not folder:FindFirstChild("Pillar4") then
 			if S.travel(CFrame.new(PALACE), 10) then
@@ -70934,6 +70934,10 @@ return function(window, S)
 		local quest = QUESTS[command]
 		cache = {}
 		return quest ~= nil and quest.locked()
+	end
+	function S.styleQuest(command) -- 隱藏任務用：拳法已經學會的人，任務一樣沒算解完
+		local result, why = QUESTS[command].run(true)
+		return result == "done" and "wait" or result, why
 	end
 	local current -- { quest, 解完要做的事, 開始時間 }
 	function S.unlock(command, after)
@@ -70993,7 +70997,8 @@ return function(window, S)
 		said[moment] = said[moment] or {}
 		local list = table.pack(...)
 		said[moment][action] = list
-		if action == "RopeCut" or action == "PodiumLit" or action == "PrisonerSpawned" or action == "PipeHit" or action == "WireHit" then -- 這幾個會來好幾次，要全部記住
+		if moment == "One Last Eruption" and action == "Destroyed" then said[moment].sealed = said[moment].sealed or {} said[moment].sealed[first] = true end
+		if action == "ShowTarget" or action == "RopeCut" or action == "PodiumLit" or action == "PrisonerSpawned" or action == "PipeHit" or action == "WireHit" then -- 這幾個會來好幾次，要全部記住
 			local key = "all" .. action
 			said[moment][key] = said[moment][key] or {}
 			said[moment][key][first] = list[2] or true
@@ -71013,6 +71018,73 @@ return function(window, S)
 		end
 		return data
 	end
+
+	---- 下水道：走進一個房間，伺服器會說這間出了哪幾隻怪 ----
+	local wave = { room = 0, list = {} }
+	local netFolder = ReplicatedStorage:FindFirstChild("Modules") and ReplicatedStorage.Modules:FindFirstChild("Net")
+	local sewerEvent = netFolder and netFolder:FindFirstChild("RE/SewerEntranceSequence")
+	if sewerEvent then
+		S.connect(sewerEvent.OnClientEvent, function(action, room, models)
+			if action == "DungeonPreviewReady" then wave.room, wave.list = 0, {} end -- 重新進來
+			if action ~= "RevealEnemies" or type(room) ~= "number" or type(models) ~= "table" then return end
+			wave.room = room
+			for _, model in pairs(models) do if typeof(model) == "Instance" then wave.list[model] = true end end
+		end)
+	end
+
+	local lockedAt = -100 -- 岩漿村電梯上次說「鎖著」是什麼時候
+	local lockEvent = netFolder and netFolder:FindFirstChild("RE/MagmaCaveElevatorLocked")
+	if lockEvent then S.connect(lockEvent.OnClientEvent, function() lockedAt = os.clock() end) end
+
+	---- 哪些任務現在開放：限時任務開放和結束時，遊戲會在聊天室廣播一句話 ----
+	-- 每一行：任務, 開放時的句子, 結束時的句子
+	local NEWS = {
+		{ "Crowd Favorite", { "roar of excitement echoes from the colosseum" }, {} },
+		{ "Fountain Wire Repair", { "junkyard has been magnetized" }, { "lightning over the junkyard has died down", "repaired the junkyard wires" } },
+		{ "Sewer Gangs", { "moving down in the sewers" }, { "sewer gangs slipped away", "cleared out the sewer gangs" } },
+		{ "Frozen Defense", { "a dark energy awakens" }, { "the cursed energy fades" } },
+		{ "Snowman", { "snow heavily over frozen village" }, { "snowy skies have cleared" } },
+		{ "Banana Tree", { "overflowing with bananas" }, { "the harvest ends", "awakened gorilla king" } },
+		{ "Magma Ore Extraction", { "drilling shakes magma village" }, { "shut the magma drill down" } },
+		{ "One Last Eruption", { "a rumbling echoes out to the sea" }, { "the volcano goes quiet" } },
+		{ "Battle Plans", { "pirate sails on the horizon", "pirate fleet", "bearing down on the marine fortress" }, { "the waters go quiet", "the marine fortress stands" } },
+		{ "Fortress Under Fire", { "alarm has been sounded at the marine fortress" }, { "the alarms fall silent" } },
+		{ "Chef's Kiss", { "brewing from the chef's kitchen" }, { "the kitchen goes cold", "kitchen cooled", "kitchen fell quiet" } },
+		{ "Tavern Brawl", { "trouble has broken out at the tavern" }, { "commotion at the tavern has died down", "threw the punks out" } },
+		{ "Lever Jailbreak", { "a cell creaks open" }, { "order returns to the prison" } },
+		{ "The Clown's Jewels", { "a secret cloud has appeared" }, { "secret cloud drifted off", "shook the skylands treasure" } },
+		{ "Unexpected Guest", { "invaded the skylands castle" }, { "commotion inside the castle has ended", "drove the invaders out" } },
+		{ "Echoes Through the Clouds", { "ringing echoes through upper skylands" }, { "the island goes quiet", "struck down the awakened thunder god" } },
+		{ "The Tyrant Awakens", { "a storm brews in upper skylands" }, { "the storm fades", "toppled the awakened wysper" } },
+		{ "Pearl of the Deep", { "the water is stirring" }, { "the water has gone still" } },
+	}
+	local opened, later = {}, {} -- 幾點開放的；還沒開放的幾點再來看
+	local switch = false -- 剛有任務開放：手上的如果只是在等，就馬上換過去
+	local function setOpen(key, open)
+		if open and not opened[key] and not done[key] then later[key], switch = nil, true end
+		opened[key] = open and os.clock() or nil
+	end
+	local heard = false -- 這次有沒有真的聽到過廣播
+	local function news(text)
+		text = text:gsub("<[^>]->", ""):lower()
+		for _, entry in ipairs(NEWS) do
+			for _, line in ipairs(entry[3]) do if text:find(line, 1, true) then heard = true setOpen(entry[1], false) return end end
+			for _, line in ipairs(entry[2]) do if text:find(line, 1, true) then heard = true setOpen(entry[1], true) return end end
+		end
+	end
+	local common = S.remotes:FindFirstChild("CommE")
+	if common then
+		S.connect(common.OnClientEvent, function(kind, text)
+			if (kind == "ChatNotification" or kind == "Notify") and type(text) == "string" then news(text) end
+		end)
+	end
+	pcall(function() -- 聊天室的系統訊息也聽；有人打字的不算
+		S.connect(game:GetService("TextChatService").MessageReceived, function(message)
+			if not message.TextSource then news(message.Text) end
+		end)
+	end)
+	local announced = {}
+	for _, entry in ipairs(NEWS) do announced[entry[1]] = true end
 
 	---- 動作 ----
 	local actAt = 0
@@ -71139,13 +71211,24 @@ return function(window, S)
 		end
 		return false
 	end
+	local burstAt = 0
+	local function burst(model) -- 任務的王血厚又很痛，只用普攻打不贏：靠近之後加放技能
+		local _, me = S.body()
+		local root = model and model:FindFirstChild("HumanoidRootPart")
+		if not (me and root) or (root.Position - me.Position).Magnitude > 60 or os.clock() - burstAt < 2 then return end
+		burstAt = os.clock()
+		S.skills(function() return root.Parent and root.Position end, true)
+	end
 	local function boss() -- 被任務叫醒的王，頭上有特別標記；大家都能打
 		local _, me = S.body()
-		return me ~= nil and S.clear(me.Position, 1500, function(model)
+		local king
+		local busy = me ~= nil and S.clear(me.Position, 1500, function(model)
 			if not model:GetAttribute("BossIndicatorAwakened") then return false end
-			worked, fought = os.clock(), os.clock()
+			worked, fought, king = os.clock(), os.clock(), model
 			return true
 		end)
+		if busy then burst(king) end
+		return busy
 	end
 	local function around() -- 有醒來的王或自己的任務怪就先打
 		local _, me = S.body()
@@ -71153,7 +71236,39 @@ return function(window, S)
 	end
 	local function blade() return arm("Sword") and "Sword" or "Melee" end -- 有劍就用劍
 
+	local function nearest(position, range) -- 某個位置旁邊能打的東西，看不見的也算
+		local best, distance
+		for _, part in ipairs(CollectionService:GetTagged("M1HitRegistry")) do
+			local far = part:IsA("BasePart") and part:IsDescendantOf(workspace) and not under(part, "Christmas") and (part.Position - position).Magnitude
+			if far and far < range and (not distance or far < distance) then best, distance = part, far end
+		end
+		return best
+	end
+	local born, struck = {}, {} -- 什麼時候才變成可以打的；每個部位打過幾下
+	S.connect(CollectionService:GetInstanceAddedSignal("M1HitRegistry"), function(part) born[part] = os.clock() end)
+	local function strikeNew(key, range) -- 開放了但不知道要打哪個：打開放之後才出現的東西，同一個最多打 15 下
+		local _, me = S.body()
+		if not me or not opened[key] then return false end
+		local part = hittable(workspace, function(item)
+			return (born[item] or -1e9) > opened[key] - 30 and (struck[item] or 0) < 15 and (item.Position - me.Position).Magnitude < range and not under(item, "Christmas")
+		end)
+		if not part then return false end
+		local before = actAt
+		strike(part, blade())
+		if actAt ~= before then struck[part] = (struck[part] or 0) + 1 end
+		return true
+	end
+
+	local function inCave(me) return me.Position.X < -50000 and me.Position.Y > 5000 end -- 岩漿村的火山洞
+	local function ride(lift) -- 走到電梯上碰一下，遊戲會把人送過去
+		local touch = lift and lift:FindFirstChildWhichIsA("TouchTransmitter", true)
+		local plate = touch and touch.Parent
+		if plate and go(plate.Position + Vector3.new(0, 3, 0), 4) and every(2) then S.touch(plate) end
+		return plate ~= nil
+	end
+
 	---- 任務 ----
+	-- open(words)＝伺服器真的給了東西，代表現在有開放。SetActive 只表示「人在那座島」，不能拿來判斷有沒有開
 	-- run 回傳 "wait" 或 "fail", 原因；解完是伺服器說的（Completed），不用自己判斷
 	local QUESTS = {
 		{ key = "Archaeologist's Tablet", name = "沙漠：打開八根石柱", at = Vector3.new(1270, 60, 4646), run = function()
@@ -71369,7 +71484,7 @@ return function(window, S)
 			return "fail", "找不到寶箱"
 		end },
 		-- 下面這些是照遊戲程式寫的，還沒有實際解過
-		{ key = "Prickly Harvest", timed = true, name = "沙漠：採仙人掌", at = Vector3.new(1270, 60, 4646), run = function(words)
+		{ key = "Prickly Harvest", timed = true, open = function(words) return words.asked ~= nil end, name = "沙漠：採仙人掌", at = Vector3.new(1270, 60, 4646), run = function(words)
 			local moment = "Prickly Harvest"
 			if not done["Rescue Hasan"] and progress() and not done["Rescue Hasan"] then return "later" end -- 要先救 Hasan
 			local merchant = Vector3.new(862, 8, 4457)
@@ -71387,7 +71502,7 @@ return function(window, S)
 			if part then strike(part, blade()) end
 			return "wait"
 		end },
-		{ key = "Fountain Wire Repair", timed = true, raid = "Fountain", name = "噴泉城：修電線", at = Vector3.new(5259, 60, 4050), run = function(words)
+		{ key = "Fountain Wire Repair", timed = true, open = function(words) return words.Availability and words.Availability[1] == true end, raid = "Fountain", name = "噴泉城：修電線", at = Vector3.new(5259, 60, 4050), run = function(words)
 			if not words.Availability and every(5) then send("Fountain Wire Repair", "Initialize") end
 			if around() then return "wait" end
 			local open, fixed = words.Availability, words.allWireHit or {}
@@ -71408,7 +71523,7 @@ return function(window, S)
 			if wire then strike(wire) end
 			return "wait"
 		end },
-		{ key = "Banana Tree", timed = true, raid = "Jungle", name = "叢林：打香蕉樹", at = Vector3.new(-1237, 30, -287), run = function(words)
+		{ key = "Banana Tree", timed = true, open = function(words) return words.Availability and typeof(words.Availability[1]) == "Instance" end, raid = "Jungle", name = "叢林：打香蕉樹", at = Vector3.new(-1237, 30, -287), run = function(words)
 			local ready = words.Availability
 			if not ready and every(5) then send("Banana Tree", "Initialize") end
 			if around() then return "wait" end
@@ -71417,7 +71532,7 @@ return function(window, S)
 			if part then strike(part) end
 			return "wait"
 		end },
-		{ key = "The Thieving Monkey", timed = true, name = "叢林：找回眼鏡", at = Vector3.new(-1237, 30, -287), run = function(words)
+		{ key = "The Thieving Monkey", timed = true, open = function(words) return words.Footprints and type(words.Footprints[1]) == "table" or words.HatDropped or words.HatState and words.HatState[1] == true end, name = "叢林：找回眼鏡", at = Vector3.new(-1237, 30, -287), run = function(words)
 			local moment = "The Thieving Monkey"
 			if words.HatState and words.HatState[1] == true or S.tool("Adventurer's Glasses") then
 				if S.visit("Adventurer") and every(2) then ask(moment, "ReturnHat") end
@@ -71429,17 +71544,27 @@ return function(window, S)
 				return "wait"
 			end
 			if around() then return "wait" end
-			local jungle = inWorld("Map", "Jungle")
-			local monkey = jungle and hittable(jungle, function(item) return under(item, "Monkey") end)
-			if monkey then strike(monkey) return "wait" end
-			-- 還沒看到猴子：沿著腳印走
 			local prints = words.Footprints and words.Footprints[1]
 			if type(prints) ~= "table" then -- 沒有腳印＝猴子這次還沒來
 				if every(5) then send(moment, "Initialize") end
 				words.empty = words.empty or os.clock()
-				if os.clock() - words.empty > 14 then return "later", 300 end
+				if os.clock() - words.empty > 8 then return "later", 300 end
 				return "wait"
 			end
+			-- 猴子躲在腳印走到底的那棵樹上，打樹幹牠就會掉下來；地圖上有「小偷樹」記號的那棵是假的，不能信
+			local last, number
+			for name, spot in pairs(prints) do
+				local count = tonumber(name:match("%d+")) or 0
+				if typeof(spot) == "CFrame" and (not number or count > number) then last, number = spot.Position, count end
+			end
+			local trunk, distance
+			for _, part in ipairs(last and CollectionService:GetTagged("M1HitRegistry") or {}) do
+				if part:IsA("BasePart") and part:IsDescendantOf(workspace) and under(part, "^JungleTree$") and part.Name == "Part" then
+					local far = (part.Position - last).Magnitude
+					if far < 60 and (not distance or far < distance) then trunk, distance = part, far end
+				end
+			end
+			if trunk then strike(trunk) return "wait" end
 			local names = {}
 			for name in pairs(prints) do names[#names + 1] = name end
 			table.sort(names, function(a, b) return (tonumber(a:match("%d+")) or 0) < (tonumber(b:match("%d+")) or 0) end)
@@ -71448,15 +71573,15 @@ return function(window, S)
 			if typeof(spot) == "CFrame" and go(spot.Position + Vector3.new(0, 4, 0), 5) then words.foot = words.foot % #names + 1 end
 			return "wait"
 		end },
-		{ key = "Frozen Defense", timed = true, raid = "Frozen", name = "冰封村：打碎詛咒石頭", at = Vector3.new(1450, 60, -1406), run = function(words)
+		{ key = "Frozen Defense", timed = true, open = function(words) return words.RockHit or words.RockDestroyed or words.TorchesLit or words.BossAwakening end, raid = "Frozen", name = "冰封村：打碎詛咒石頭", at = Vector3.new(1450, 60, -1406), run = function(words)
 			if not words.Setup and every(5) then send("Frozen Defense", "Init") end
 			if around() then return "wait" end
 			local folder = spots("Ice")
 			local rock = folder and hittable(folder)
-			if rock then strike(rock) end
+			if rock then strike(rock) else strikeNew("Frozen Defense", 1500) end
 			return "wait"
 		end },
-		{ key = "Chef's Kiss", timed = true, raid = "Pirate", name = "海賊村：煮一鍋料理", at = Vector3.new(-1240, 30, 3900), run = function(words)
+		{ key = "Chef's Kiss", timed = true, open = function(words) return words.kitchen or words.cooked end, raid = "Pirate", name = "海賊村：煮一鍋料理", at = Vector3.new(-1240, 30, 3900), run = function(words)
 			local moment = "Chef's Kiss"
 			if words.cooked then
 				around()
@@ -71465,7 +71590,9 @@ return function(window, S)
 			local folder = inWorld("Map", "Pirate", "Cauldron_Moment")
 			local pot = folder and folder:FindFirstChild("Cauldron")
 			if not pot or not go(pot:GetPivot().Position + Vector3.new(0, 4, 5), 5) or not every(2) then return "wait" end
-			local state = ask(moment, "OpenCauldron") or ask(moment, "GetState")
+			local state = ask(moment, "OpenCauldron")
+			if not state and not opened[moment] then return "later" end -- 鍋子打不開＝廚房現在沒開放
+			words.kitchen = state ~= nil or words.kitchen
 			if type(state) ~= "table" or type(state.Recipe) ~= "table" then return "wait" end
 			local placed, missing = {}, {}
 			for _, name in pairs(state.Placed or {}) do placed[name] = true end
@@ -71505,7 +71632,7 @@ return function(window, S)
 			end
 			return "wait"
 		end },
-		{ key = "Lever Jailbreak", timed = true, raid = "Prison", name = "監獄：照順序拉桿子", at = Vector3.new(5277, 60, 743), run = function(words)
+		{ key = "Lever Jailbreak", timed = true, open = function(words) return words.Breach or words.order and #words.order > 0 end, raid = "Prison", name = "監獄：照順序拉桿子", at = Vector3.new(5277, 60, 743), run = function(words)
 			local moment = "Lever Jailbreak"
 			if not words.Setup and every(5) then send(moment, "Init") end
 			if words.Breach then
@@ -71535,6 +71662,7 @@ return function(window, S)
 			if go(levers[index] + Vector3.new(0, 3, 3), 6) and every(1.2) then
 				local result = ask(moment, "Pull", index)
 				local answer = type(result) == "table" and result.Result
+				if answer == "Denied" and not opened[moment] then return "later" end -- 牢房還沒開
 				if answer == "Solved" then words.Breach = {}
 				elseif answer == "Accepted" then
 					words.order[words.at] = index
@@ -71547,7 +71675,7 @@ return function(window, S)
 			end
 			return "wait"
 		end },
-		{ key = "The Clown's Jewels", timed = true, name = "空島：雲裡的寶箱", at = Vector3.new(-4840, 760, -2620), run = function(words)
+		{ key = "The Clown's Jewels", timed = true, open = function(words) return words.CloudStruck or words.Restore or words.ChestReady end, name = "空島：雲裡的寶箱", at = Vector3.new(-4840, 760, -2620), run = function(words)
 			local moment = "The Clown's Jewels"
 			local ready = words.ChestReady and words.ChestReady[1]
 			if typeof(ready) == "CFrame" then
@@ -71566,10 +71694,10 @@ return function(window, S)
 			end
 			local sky = inWorld("Map", "Sky")
 			local cloud = sky and hittable(sky, function(item) return under(item, "[Cc]loud") end)
-			if cloud then strike(cloud) end
+			if cloud then strike(cloud) else strikeNew(moment, 2500) end
 			return "wait"
 		end },
-		{ key = "Unexpected Guest", timed = true, name = "空島：打開金庫", at = Vector3.new(-4840, 760, -2620), run = function(words)
+		{ key = "Unexpected Guest", timed = true, open = function(words) return words.SecretDoor or words.VaultGuards or words.ArchOpen or words.AmbushCleared or words.VaultOpened end, name = "空島：打開金庫", at = Vector3.new(-4840, 760, -2620), run = function(words)
 			local moment = "Unexpected Guest"
 			if around() then return "wait" end
 			local castle = inWorld("Map", "Sky", "SkyCastle")
@@ -71598,13 +71726,14 @@ return function(window, S)
 			end
 			return "wait"
 		end },
-		{ key = "Pearl of the Deep", timed = true, raid = "Underwater", name = "海底城：找黑珍珠", at = Vector3.new(61379, 60, 1221), run = function(words)
+		{ key = "Pearl of the Deep", timed = true, open = function(words) return words.pearl end, raid = "Underwater", name = "海底城：找黑珍珠", at = Vector3.new(61379, 60, 1221), run = function(words)
 			local moment = "Pearl of the Deep"
 			if words.pearl then
 				if not around() and every(3) then ask(moment, "ClaimPearl") end
 				return "wait"
 			end
 			if around() then return "wait" end
+			if not opened["Pearl of the Deep"] then return "wait" end -- 王還沒準備好時撿珍珠沒有用，不要白開貝殼
 			words.opened = words.opened or {}
 			local _, me = S.body()
 			local best, distance
@@ -71624,27 +71753,65 @@ return function(window, S)
 			end
 			return "wait"
 		end },
-		{ key = "One Last Eruption", timed = true, raid = "Magma", name = "岩漿村：封住裂縫", at = Vector3.new(-5472, 60, 8330), run = function(words)
+		{ key = "One Last Eruption", timed = true, open = function(words) return words.State and words.State[1] == true end, raid = "Magma", name = "岩漿村：封住裂縫", at = Vector3.new(-5472, 60, 8330), run = function(words)
 			if not words.Setup and every(5) then send("One Last Eruption", "Init") end
 			if around() then return "wait" end
-			local crack = hittable(workspace, function(item) return under(item, "Fissure") end)
-			if crack then strike(crack) end
+			-- 裂縫的樣子是畫面自己畫的，真正打得到的東西看不見：照伺服器給的位置，找那附近能打的
+			local cracks, state = words.Setup and words.Setup[1], words.State
+			for i, spot in ipairs(type(cracks) == "table" and cracks or {}) do
+				local sealed = state and type(state[2]) == "table" and state[2][i]
+				if typeof(spot) == "CFrame" and not sealed and not (words.sealed and words.sealed[i]) then
+					local part = nearest(spot.Position, 40)
+					if part then strike(part) elseif opened["One Last Eruption"] then go(spot.Position + Vector3.new(0, 6, 0), 5) end
+					return "wait"
+				end
+			end
+			strikeNew("One Last Eruption", 2500)
 			return "wait"
 		end },
-		{ key = "Magma Ore Extraction", timed = true, name = "岩漿村：挖岩漿礦", at = Vector3.new(-5472, 60, 8330), run = function()
-			local town = inWorld("Map", "Magma")
-			local ore = town and hittable(town, function(item) return under(item, "[Oo]re") end)
-			if ore then strike(ore) end
+		{ key = "Magma Ore Extraction", timed = true, patience = 25, name = "岩漿村：打壞火山洞裡的鑽頭", at = Vector3.new(-5472, 60, 8330), run = function(words)
+			local moment = "Magma Ore Extraction"
+			local _, me = S.body()
+			if not me then return "wait" end
+			if not inCave(me) then -- 火山洞在很遠的地方，要搭島上的電梯進去
+				if os.clock() - lockedAt < 4 then setOpen(moment, false) return "later" end -- 伺服器說電梯鎖著＝礦工還沒開工
+				ride(inWorld("Map", "Magma", "BackArea", "Elevator"))
+				return "wait"
+			end
+			if around() or S.clear(me.Position, 700) then worked = os.clock() return "wait" end
+			local cave = inWorld("Map", "MagmaCave")
+			local drill = cave and hittable(cave, function(item) return under(item, "[Dd]rill") end) or cave and hittable(cave)
+			if drill then strike(drill, blade()) return "wait" end
+			-- 沒看到東西：在怪會出現的地方之間走
+			local places = {}
+			for _, item in ipairs(cave and cave:FindFirstChild("BonusMoment_Locations") and cave.BonusMoment_Locations:GetChildren() or {}) do
+				if item:IsA("PVInstance") then places[#places + 1] = item:GetPivot().Position end
+			end
+			if #places == 0 then return "wait" end
+			words.walk = words.walk or 1
+			if go(places[(words.walk - 1) % #places + 1] + Vector3.new(0, 6, 0), 8) then words.walk = words.walk + 1 end
 			return "wait"
 		end },
-		{ key = "Crowd Favorite", timed = true, name = "競技場：打靶子", at = Vector3.new(-1330, 60, -2860), run = function(words)
-			local target = words.ShowTarget and words.ShowTarget[1]
-			local part = typeof(target) == "Instance" and target:IsDescendantOf(workspace) and (target:IsA("BasePart") and target or target:FindFirstChildWhichIsA("BasePart", true))
-			part = part or hittable(workspace, function(item) return under(item, "Target") end)
-			if part then strike(part) end
+		{ key = "Crowd Favorite", timed = true, open = function(words) return words.ShowTarget or words.Started end, name = "競技場：打靶子", at = Vector3.new(-1330, 60, -2860), run = function(words)
+			local _, me = S.body()
+			local best, distance
+			words.tries = words.tries or {}
+			for target in pairs(me and words.allShowTarget or {}) do -- 先打一個靶開始，再把其他的全部打完
+				local part = typeof(target) == "Instance" and target:IsDescendantOf(workspace) and (target:IsA("BasePart") and target or target:FindFirstChildWhichIsA("BasePart", true))
+				if part and part.Transparency < 1 and (words.tries[part] or 0) < 12 then
+					local far = (part.Position - me.Position).Magnitude
+					if not distance or far < distance then best, distance = part, far end
+				end
+			end
+			local part = best or hittable(workspace, function(item) return under(item, "Target") end)
+			if part then
+				local before = actAt
+				strike(part)
+				if actAt ~= before then words.tries[part] = (words.tries[part] or 0) + 1 end
+			else strikeNew("Crowd Favorite", 1500) end
 			return "wait"
 		end },
-		{ key = "Snowman", timed = true, name = "冰封村：堆雪人", at = Vector3.new(1450, 60, -1406), run = function(words)
+		{ key = "Snowman", timed = true, open = function(words) return words.Setup and type(words.Setup[1]) == "table" and next(words.Setup[1]) ~= nil or words.number end, name = "冰封村：堆雪人", at = Vector3.new(1450, 60, -1406), run = function(words)
 			local moment = "Snowman"
 			local piles = words.Setup and words.Setup[1]
 			if type(piles) ~= "table" or next(piles) == nil then
@@ -71678,7 +71845,7 @@ return function(window, S)
 			if #words.balls >= 2 then stack:FireServer(table.clone(words.balls), home) end
 			return "wait"
 		end },
-		{ key = "Echoes Through the Clouds", timed = true, raid = "Sky", name = "上層空島：敲金鐘", at = Vector3.new(-7200, 5640, 440), run = function(words)
+		{ key = "Echoes Through the Clouds", timed = true, boss = "Thunder", open = function(words) return words.Glow and words.Glow[1] == true or words.Listen or words.Finale or words.Witness end, raid = "Sky", name = "上層空島：敲金鐘", at = Vector3.new(-7200, 5640, 440), run = function(words)
 			local moment = "Echoes Through the Clouds"
 			if around() then return "wait" end
 			if words.Finale or words.Witness then
@@ -71710,7 +71877,7 @@ return function(window, S)
 			if not tune or os.clock() - worked > 6 then strike(part) end
 			return "wait"
 		end },
-		{ key = "Sewer Gangs", name = "噴泉城：下水道的幫派", at = Vector3.new(5259, 60, 4050), limit = 400, run = function(words)
+		{ key = "Sewer Gangs", timed = true, open = function(words) return words.TreasureReady or words.lifted end, name = "噴泉城：下水道的幫派", at = Vector3.new(5259, 60, 4050), limit = 400, run = function(words)
 			local moment = "Sewer Gangs"
 			local chest = words.TreasureReady and words.TreasureReady[1]
 			if typeof(chest) == "CFrame" then
@@ -71721,11 +71888,21 @@ return function(window, S)
 			local _, me = S.body()
 			local sewer = inWorld("Map", "SewerSystem")
 			if me and sewer and me.Position.Y < -300 then -- 已經在下水道裡
+				words.lifted = true
 				worked = os.clock()
-				if S.clear(me.Position, 250) then return "wait" end
+				-- 下水道平常就有一直重生的小怪，打不完；只打這次任務叫出來的那幾隻和王
+				local king
+				if S.clear(me.Position, 700, function(model)
+					if model.Name:find("Megalo") then king = model return true end
+					return wave.list[model] == true
+				end) then
+					burst(king)
+					return "wait"
+				end
 				local wall = hittable(sewer, function(item) return under(item, "^BreakableWall") end)
 				if wall then strike(wall) return "wait" end
 				words.room = words.room or 1
+				if wave.room >= words.room and wave.room < 4 then words.room = wave.room + 1 end -- 這間的怪出來過、也打完了，去下一間
 				-- 三個房間的位置在另一個資料夾，照 1、2、3 走，最後是王的房間
 				local rooms, tracks = inWorld("_WorldOrigin", "SewerEnemyRooms"), sewer:FindFirstChild("Trackers")
 				local next_ = words.room == 4 and tracks and tracks:FindFirstChild("BossRoomEntranceCamera") or rooms and rooms:FindFirstChild(tostring(words.room))
@@ -71739,6 +71916,7 @@ return function(window, S)
 			if not crane then return "wait" end
 			-- 吊車升起來 60 秒，底下就是入口，跳下去遊戲會把人送進下水道；直接飛進下水道不會出怪
 			if crane:GetAttribute("SewerEntranceLifted") == true then
+				words.lifted = true
 				worked = os.clock()
 				if hole and hole:IsA("BasePart") then go(hole.Position, 2) end
 				return "wait"
@@ -71748,7 +71926,7 @@ return function(window, S)
 				prompt(crane)
 			elseif go(crane:GetPivot().Position + Vector3.new(0, 20, 0), 15) then -- 按鈕是伺服器開關的，別人在打的時候會關著
 				words.shut = words.shut or os.clock()
-				if os.clock() - words.shut > 60 then return "later", 600 end
+				if not opened[moment] and os.clock() - words.shut > 8 then return "later", 600 end
 			end
 			return "wait"
 		end },
@@ -71806,7 +71984,7 @@ return function(window, S)
 			end
 			return "wait"
 		end },
-		{ key = "Tavern Brawl", timed = true, name = "海賊村：酒館打架", at = Vector3.new(-1240, 30, 3900), run = function(words)
+		{ key = "Tavern Brawl", timed = true, open = function(words) local now = words.SetAvailable return now and now[1] == true or not now and words.Setup and words.Setup[5] == true or words.BreachStart or words.BrawlersDefeated end, name = "海賊村：酒館打架", at = Vector3.new(-1240, 30, 3900), run = function(words)
 			local moment, setup = "Tavern Brawl", words.Setup
 			local door = setup and setup[1]
 			if typeof(door) ~= "CFrame" then return "wait" end
@@ -71876,21 +72054,24 @@ return function(window, S)
 			end
 			return "wait"
 		end },
-		{ key = "The Tyrant Awakens", timed = true, raid = "Sky", name = "上層空島：雷神的徒弟", at = Vector3.new(-7200, 5640, 440), run = function()
+		{ key = "The Tyrant Awakens", timed = true, boss = "Wysper", open = function(words) return words.Awakened end, raid = "Sky", name = "上層空島：雷神的徒弟", at = Vector3.new(-7200, 5640, 440), run = function()
 			if around() then return "wait" end
 			local temple = inWorld("Map", "SkyArea2", "SkyTemple")
 			local part = temple and hittable(temple, function(item) return not under(item, "^Tree$") end)
-			if part then strike(part) end
+			-- 先打散出生點上面的烏雲，王才會醒
+			if not strikeNew("The Tyrant Awakens", 3000) then
+				if part then strike(part) elseif opened["The Tyrant Awakens"] then go(Vector3.new(-6272, 5530, 1887), 20) end
+			end
 			return "wait"
 		end },
 		{ key = "Fortress Under Fire", timed = true, raid = "Marine", name = "海軍堡壘：警報響了", at = Vector3.new(-4935, 60, 4318), run = function()
 			if around() then return "wait" end
 			local fort = inWorld("Map", "MarineBase")
 			local part = fort and hittable(fort)
-			if part then strike(part) end
+			if part then strike(part) else strikeNew("Fortress Under Fire", 1500) end
 			return "wait"
 		end },
-		{ key = "Battle Plans", timed = true, name = "海軍堡壘：守住堡壘", at = Vector3.new(-4935, 60, 4318), run = function(words)
+		{ key = "Battle Plans", timed = true, open = function(words) return words.RaidStart or words.Cinematic end, name = "海軍堡壘：守住堡壘", at = Vector3.new(-4935, 60, 4318), run = function(words)
 			if around() then return "wait" end
 			if words.RaidStart or words.Cinematic then
 				worked = os.clock()
@@ -71898,6 +72079,8 @@ return function(window, S)
 			end
 			return "wait"
 		end },
+		{ key = "Electric Fighting Teacher", pause = true, limit = 900, name = "空島：幫瘋狂科學家抓閃電", at = Vector3.new(-4840, 760, -2620), run = function() return S.styleQuest("BuyElectro") end },
+		{ key = "Fishman Karate", limit = 180, name = "海底城：魚人空手道的謎題", at = Vector3.new(61690, 75, 1020), run = function() return S.styleQuest("BuyFishmanKarate") end },
 	}
 
 	---- 領獎：伺服器會說哪個位置有獎勵可以領，那裡的 NPC 叫什麼內部名字用試的 ----
@@ -71929,58 +72112,109 @@ return function(window, S)
 	---- 一個一個解 ----
 	local skipped, current, asked = {}, nil, false
 	local talkAt = 0
-	local later, hint, hintAt = {}, nil, -100 -- 還沒開放的：幾點再來看；下一隻王在哪、還有幾秒
-	local function postpone(quest, seconds) later[quest.key] = os.clock() + math.clamp(seconds or 600, 20, 36000) end
+	local hint, hintAt = nil, -100 -- 下一隻王在哪、還有幾秒
+	local function postpone(quest, seconds) -- 聽得到廣播就等廣播，半小時才自己去看一次；不然十分鐘
+		later[quest.key] = os.clock() + math.clamp(seconds or heard and announced[quest.key] and 1800 or 600, 20, 36000)
+	end
+	local AWAKE = { Arming = true, Armed = true, Triggered = true }
+	local primed = {} -- 王快醒或已經醒的任務
+	local function bossReady(quest) -- 遊戲公布的王，現在是不是輪到這個任務
+		if not hint or not quest.raid or not hint.Island:find(quest.raid) then return false end
+		return not quest.boss or tostring(hint.Boss):find(quest.boss) ~= nil
+	end
+	-- 王準備好可以叫醒時，伺服器會說是哪座島（這個不會在聊天室廣播）：那座島的任務就是現在能解
+	local function stage(island, on, root)
+		if type(island) ~= "string" then return end
+		local name = typeof(root) == "Instance" and root.Parent and root.Parent.Name or ""
+		for _, quest in ipairs(QUESTS) do
+			if quest.raid and island:find(quest.raid) and not done[quest.key] and (not on or not quest.boss or name:find(quest.boss)) then
+				setOpen(quest.key, on == true)
+			end
+		end
+	end
+	local stageEvent = netFolder and netFolder:FindFirstChild("RE/MomentEventStage")
+	if stageEvent then S.connect(stageEvent.OnClientEvent, function(island, on, _, root) stage(island, on, root) end) end
+	local function stagesNow() -- 開腳本之前就準備好的
+		local result = S.net("RF/RequestMomentEventStages")
+		for island, on in pairs(type(result) == "table" and type(result.Islands) == "table" and result.Islands or {}) do
+			if on == true then stage(island, true, type(result.Roots) == "table" and result.Roots[island] or nil) end
+		end
+	end
 	local function nextRaid() -- 遊戲自己有公布下一隻王，快到了就先過去等
 		if os.clock() - hintAt > 10 then
 			hintAt = os.clock()
 			local result = S.net("RF/RequestNextRaidHint")
 			hint = type(result) == "table" and type(result.Island) == "string" and result or nil
 			if hint then hint.at = os.clock() + (tonumber(hint.Seconds) or 0) end
+			for _, quest in ipairs(QUESTS) do
+				if quest.raid and not done[quest.key] then
+					local now = bossReady(quest) and AWAKE[hint.State] == true
+					if now and not primed[quest.key] then setOpen(quest.key, true) end
+					primed[quest.key] = now or nil
+				end
+			end
 		end
 		return hint
 	end
 	local LIMIT = 240 -- 一個任務最多花四分鐘，免得卡死在同一個
-	local SHUT, LONGEST = 60, 900 -- 還沒開放的最多試多久；限時任務不管怎樣最多待多久
+	local LONGEST, IDLE = 900, 90 -- 限時任務最多待多久；開放了但這麼久沒進度就先走
+	local STALE = 1200 -- 廣播開放後沒聽到結束，過這麼久就當作結束了
 	local NEW = 13 -- 清單第 13 個以後還沒實際解過，兩分半沒過就先跳過
 	for i = NEW + 1, #QUESTS do QUESTS[i].limit = QUESTS[i].limit or 150 end
 	local function start()
-		skipped, current, asked, rewardSpot, tried, rewardAt, later = {}, nil, false, nil, {}, -100, {}
+		skipped, current, asked, rewardSpot, tried, rewardAt = {}, nil, false, nil, {}, -100
+		table.clear(later)
 	end
 	local function summary()
 		local lines, finished = {}, 0
 		for _, quest in ipairs(QUESTS) do
 			if done[quest.key] then finished = finished + 1
+			elseif opened[quest.key] then lines[#lines + 1] = quest.name .. "（現在開放）"
 			elseif (later[quest.key] or 0) > os.clock() then lines[#lines + 1] = quest.name .. "（還沒開放）"
 			elseif skipped[quest.key] then lines[#lines + 1] = quest.name .. "（" .. skipped[quest.key] .. "）"
 			else lines[#lines + 1] = quest.name end
 		end
 		return "第一海特殊任務：" .. finished .. "/" .. #QUESTS .. " 個解完" .. (#lines > 0 and "\n還沒：" .. table.concat(lines, "、") or "")
 	end
-	S.moments = { list = QUESTS, done = done, summary = summary, said = said, later = later }
+	S.moments = { list = QUESTS, done = done, summary = summary, said = said, later = later, opened = opened, news = news, stage = stage }
 	S.job(28, "Moment", function()
 		if not asked then
 			if not progress() then return false end
 			asked = true
+			stagesNow()
 		end
 		if current and done[current.quest.key] then
 			S.notify("解完了：" .. current.quest.name)
 			current, rewardAt = nil, -100
 			task.wait(1)
 		end
+		local raid = nextRaid()
+		for key, at in pairs(opened) do if os.clock() - at > STALE and not (current and current.quest.key == key) then opened[key] = nil end end
+		if switch then -- 有任務剛開放，很快就會關：手上的如果沒開放就先放下
+			switch = false
+			local quest = current and current.quest
+			if quest and not opened[quest.key] and (quest.timed or quest.pause) and not (quest.open and said[quest.key] and quest.open(said[quest.key])) then current = nil end
+		end
+		local _, here = S.body()
+		if here and inCave(here) and not (current and current.quest.key == "Magma Ore Extraction") then -- 還在火山洞裡：先搭電梯出來
+			if ride(inWorld("Map", "MagmaCave", "Elevator")) then return true end
+		end
 		if not current then
 			if reward() then return true end
 			local _, me = S.body()
 			local best, bestDistance
-			local raid, waiting, patience = nextRaid(), false, nil
+			local waiting, patience = false, nil
 			for _, quest in ipairs(me and QUESTS or {}) do
 				if not done[quest.key] and not skipped[quest.key] then
 					local distance = (quest.at - me.Position).Magnitude
-					local soon = raid and quest.raid and raid.Island:find(quest.raid) and raid.at - os.clock() < 60
-					if soon then distance = 0 -- 王快出現了，先去那邊
-					elseif quest.timed then distance = distance + 20000 end -- 不用等開放的先做完
-					if not soon and (later[quest.key] or 0) > os.clock() then waiting = true
-					elseif not best or distance < bestDistance then best, bestDistance, patience = quest, distance, soon and raid.at - os.clock() + 40 or nil end
+					local soon = raid and bossReady(quest) and raid.at - os.clock() < 60
+					local mark = soon and tostring(raid.Boss) .. math.floor(raid.at / 120)
+					if soon and quest.waited ~= mark and raid.at > os.clock() then later[quest.key] = nil end
+					if opened[quest.key] then distance = distance - 200000 -- 現在開放的最先去
+					elseif soon then distance = distance - 100000 -- 王快出現了，先去那邊
+					elseif quest.timed then distance = distance + 200000 end -- 不用等開放的先做完
+					if (later[quest.key] or 0) > os.clock() then waiting = true
+					elseif not best or distance < bestDistance then best, bestDistance, patience = quest, distance, soon and raid.at - os.clock() + 40 or nil if soon then quest.waited = mark end end
 				end
 			end
 			if not me then return true end
@@ -71997,16 +72231,19 @@ return function(window, S)
 				start()
 				return false
 			end
-			current = { quest = best, patience = patience or 12 }
+			current = { quest = best, patience = patience or best.patience or 12 }
 			S.notify("去解：" .. best.name)
 		end
 		-- 別的玩家或王把血打低了：先飛高等回血，死了要重跑
 		local _, body, human = S.body()
 		if human and body and human.Health > 0 then
 			local rate = human.Health / math.max(human.MaxHealth, 1)
-			if rate < 0.35 and not current.hide then current.hide = CFrame.new(body.Position + Vector3.new(0, 600, 0)) end
+			-- 在下水道裡往上飛會飛到外面，任務就整個重來；改成退回第一間已經清空的房間
+			local below = body.Position.Y < -300 and current.quest.key == "Sewer Gangs" and inWorld("_WorldOrigin", "SewerEnemyRooms", "1")
+			if rate < 0.3 and not current.hide then current.hide = below and below.CFrame + Vector3.new(0, 12, 0) or CFrame.new(body.Position + Vector3.new(0, 600, 0)) end
 			if current.hide then
-				if rate > 0.8 then current.hide = nil else S.travel(current.hide, 10) return true end
+				-- 離開王太久牠會把血補滿，所以限時任務回到六成就回去打
+				if rate > (current.quest.timed and 0.6 or 0.8) then current.hide = nil else S.travel(current.hide, 10) return true end
 			end
 		end
 		local quest, words = current.quest, said[current.quest.key]
@@ -72033,21 +72270,25 @@ return function(window, S)
 			if reward() then return true end
 			if os.clock() - current.talked > 30 then result, why = "fail", "找不到領獎的人" end
 		end
-		-- 有些任務隔一陣子才開放一次；到了發現沒開就先走，晚點再來
-		local open = words.SetActive and words.SetActive[1] == true
-		if quest.timed and result ~= "fail" and not open and os.clock() - math.max(current.at, worked) > current.patience then result = "later" end
-		-- 伺服器說沒開放、又沒有怪可打，就只試一分鐘（以前一直敲金鐘也算有進度，會卡在那裡不走）
-		if open then current.opened = true end
-		local spent = os.clock() - current.at
-		local shut = words.SetActive and not current.opened and spent > SHUT and os.clock() - fought > 15
-		if quest.timed and result ~= "fail" and (shut or spent > LONGEST) then result = "later" end
+		-- 限時任務：真的開放就好好打，沒開放就馬上走，等廣播再回來（以前分不出來，會在每座島白白站很久）
+		if quest.timed and result ~= "fail" and result ~= "later" then
+			local open = opened[quest.key] or quest.open and quest.open(words) or os.clock() - fought < 15
+			if open then current.opened = current.opened or os.clock() end
+			local busy = math.max(current.at, current.opened or 0, worked, fought)
+			-- 伺服器直接說「現在做不了」的，看一眼就走
+			local patience = words.SetActive and words.SetActive[1] == false and math.min(current.patience, 5) or current.patience
+			if current.patience > 12 then patience = current.patience end -- 王快出現了才過來等的，要等滿
+			if not open and os.clock() - math.max(current.at, fought) > patience then result = "later"
+			elseif open and (os.clock() - busy > IDLE or os.clock() - current.at > LONGEST) then
+				result, why = "later", 300 -- 開放了卻沒進度：先讓別的任務做，五分鐘後再試
+			end
+		end
 		if result == "later" then
 			postpone(quest, why)
 			current = nil
 			return true
 		end
-		if result ~= "fail" and os.clock() - math.max(current.at, quest.timed and worked or 0) > (quest.limit or LIMIT) then
-			if quest.timed then postpone(quest) current = nil return true end
+		if result ~= "fail" and not quest.timed and os.clock() - current.at > (quest.limit or LIMIT) then
 			result, why = "fail", "太久沒解完"
 		end
 		if result == "fail" then
@@ -72066,8 +72307,6 @@ return function(window, S)
 	local board = S.pages.quest:CreateSection({ Name = "40 個隱藏任務", Key = "BF moment list", Size = 720, Side = "Right" })
 	local names = {}
 	for _, quest in ipairs(QUESTS) do names[#names + 1] = { quest.name, quest.key } end
-	names[#names + 1] = { "天空競技場：電拳老師的任務", "Electric Fighting Teacher" }
-	names[#names + 1] = { "海底城：魚人空手道的任務", "Fishman Karate" }
 	names[#names + 1] = { "全部解完：最後的大結局", "The Finale" }
 	local counted = board:CreateLabel({ Name = "解了幾個", Text = "讀取中…" })
 	local left, solved = board:CreateLabel({ Name = "還沒解的", Text = "…" }), board:CreateLabel({ Name = "解完的", Text = "…" })
@@ -72080,9 +72319,10 @@ return function(window, S)
 		local yes, no = {}, {}
 		for _, entry in ipairs(names) do
 			if done[entry[2]] then yes[#yes + 1] = "✅ " .. entry[1]
+			elseif opened[entry[2]] then table.insert(no, 1, "🔥 " .. entry[1])
 			else no[#no + 1] = ((later[entry[2]] or 0) > os.clock() and "⏳ " or "❌ ") .. entry[1] end
 		end
-		counted:Set(("解完：%d / %d\n✅ 解完　❌ 還沒　⏳ 還沒開放，要等"):format(#yes, #names))
+		counted:Set(("解完：%d / %d\n✅ 解完　❌ 還沒　⏳ 還沒開放，要等　🔥 現在開放"):format(#yes, #names))
 		left:Set(#no > 0 and table.concat(no, "\n") or "全部解完了！")
 		solved:Set(#yes > 0 and table.concat(yes, "\n") or "還沒解過")
 	end)
@@ -74841,7 +75081,7 @@ local EN = {
 	["✅ 你現在就是用這個"] = "✅ You are using this now",
 	["✅ 可以買"] = "✅ You can buy it",
 	["✅ 材料夠了，去找鐵匠"] = "✅ Enough materials, go to the Blacksmith",
-	["✅ 解完　❌ 還沒　⏳ 還沒開放，要等"] = "✅ done　❌ not yet　⏳ not open yet",
+	["✅ 解完　❌ 還沒　⏳ 還沒開放，要等　🔥 現在開放"] = "✅ done　❌ not yet　⏳ not open yet　🔥 open now",
 	["✅ 錢夠，可以買"] = "✅ You can afford it",
 	["❌ 材料還不夠"] = "❌ Not enough materials yet",
 	["❌ 還不能買：條件還沒到"] = "❌ Not yet: requirements not met",
@@ -75156,7 +75396,7 @@ local EN = {
 	["天空暴君"] = "Tyrant of the Skies",
 	["天空暴君只在第三海的提基前哨"] = "Tyrant of the Skies is at Tiki Outpost (Sea 3)",
 	["天空暴君只在第三海的提基前哨站"] = "Tyrant of the Skies is at Tiki Outpost (Sea 3)",
-	["天空競技場：電拳老師的任務"] = "Electric Fighting Teacher",
+	["空島：幫瘋狂科學家抓閃電"] = "Sky: catch a lightning bolt for the Mad Scientist",
 	["失敗"] = "failed",
 	["奇蹟號"] = "Miracle",
 	["套用到"] = "Apply To",
@@ -75189,7 +75429,7 @@ local EN = {
 	["岩漿"] = "Magma",
 	["岩漿 Magma $96萬"] = "Magma $960,000",
 	["岩漿村：封住裂縫"] = "One Last Eruption",
-	["岩漿村：挖岩漿礦"] = "Magma Ore Extraction",
+	["岩漿村：打壞火山洞裡的鑽頭"] = "Magma Village: break the drill in the Volcano Cave",
 	["岩漿村：間歇泉的史萊姆"] = "Evil Slimes",
 	["岩漿礦"] = "Magma Ore",
 	["島"] = "Island",
@@ -75551,7 +75791,7 @@ local EN = {
 	["海市蜃樓："] = "Mirage Island: ",
 	["海底城：找黑珍珠"] = "Pearl of the Deep",
 	["海底城：詛咒寶箱"] = "Beyond the Bubble",
-	["海底城：魚人空手道的任務"] = "Fishman Karate",
+	["海底城：魚人空手道的謎題"] = "Underwater City: Fishman Karate puzzle",
 	["海賊來打城堡時幫忙守"] = "Defend the castle from pirates",
 	["海賊單桅船"] = "Pirate Sloop",
 	["海賊大雙桅船"] = "Pirate Grand Brigade",
