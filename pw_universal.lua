@@ -67575,7 +67575,7 @@ return function(window)
 		-- 低處會被圍毆，所以只在放技能時下去，放完就回到高處；血不夠多就不下去
 		local _, _, mine = body()
 		local healthy = mine and mine.Health / math.max(mine.MaxHealth, 1) * 100 > (cfg.Retreat and cfg.RetreatHp + 20 or 0)
-		local grouped = cfg.UseSkill and cfg.GroupSkill -- 「打怪時放技能」沒開就一個技能都不放
+		local grouped = cfg.UseSkill and cfg.GroupSkill and os.clock() - (S.stayHigh or -10) > 2 -- 打任務的王時不下去，下去一下就掉半條血 -- 「打怪時放技能」沒開就一個技能都不放
 		local burst = grouped and together >= 2 and (diving and casting or not casting and healthy and os.clock() - burstAt > 5)
 		if not casting then diving = false end
 		local height = burst and math.min(cfg.Height, cfg.SkillHeight) or cfg.Height
@@ -67771,21 +67771,22 @@ return function(window)
 		end)
 		return known
 	end
-	local function npcPosition(name, far) -- 同名的有好幾個，挑最近的
+	local function npcPosition(name, far, from) -- 同名的有好幾個，挑最近的（有給 from 就挑離那裡最近的）
 		local _, root = body()
+		local center = from or root and root.Position
 		local best, bestDistance = nil, math.huge
 		for _, folder in ipairs({ workspace:FindFirstChild("NPCs") or false, ReplicatedStorage:FindFirstChild("NPCs") or false }) do
 			for _, npc in ipairs(folder and folder:GetChildren() or {}) do
 				if npc.Name == name then
 					local position = npc:GetPivot().Position
-					local distance = root and (position - root.Position).Magnitude or 0
+					local distance = center and (position - center).Magnitude or 0
 					if position.Y > -900 and distance < bestDistance then best, bestDistance = position, distance end
 				end
 			end
 		end
 		if best or not far then return best end
 		for _, position in ipairs(farPositions(name)) do
-			local distance = root and (position - root.Position).Magnitude or 0
+			local distance = center and (position - center).Magnitude or 0
 			if distance < bestDistance then best, bestDistance = position, distance end
 		end
 		return best
@@ -68141,10 +68142,16 @@ return function(window)
 		end
 		if cfg.Travel then
 			local position = islandPosition()
-			if not position then travelToggle:Set(false) return end
-			if travel(CFrame.new(position + Vector3.new(0, 60, 0)), 10) then
+			if not position and not S.goSpot then travelToggle:Set(false) return end
+			if travel(S.goSpot or CFrame.new(position + Vector3.new(0, 60, 0)), 10) then
+				local boat = S.bringBoat
 				travelToggle:Set(false)
-				notify("到了")
+				if boat then -- 船本身開不快（伺服器算的）；飛過來再叫一艘免費的，舊的會自己收掉
+					local result = S.call("BuyBoat", "Dinghy")
+					notify(result == 1 and "到了，小艇也叫過來了" or "到了，但小艇叫不出來，等一下再按一次")
+				else
+					notify("到了")
+				end
 			end
 			return
 		end
@@ -68316,7 +68323,7 @@ return {
 	["Remote Island"] = "偏遠小島", ["Cave Island"] = "洞穴島", ["Indra Island"] = "因德拉島", ["Port Town"] = "港口城鎮", ["Hydra Island"] = "九頭蛇島",
 	["Great Tree"] = "巨樹", ["Floating Turtle"] = "漂浮龜島", ["Castle on the Sea"] = "海上城堡", ["Haunted Castle"] = "鬧鬼城堡", ["Sea of Treats"] = "糖果海域",
 	["Peanut Land"] = "花生島", ["Peanut Island"] = "花生島", ["Ice Cream Land"] = "冰淇淋島", ["Ice Cream Island"] = "冰淇淋島", ["Cake Land"] = "蛋糕島",
-	["Loaf Island"] = "蛋糕島", ["Chocolate Land"] = "巧克力島", ["Chocolate Island"] = "巧克力島", ["Candy Cane Land"] = "拐杖糖島", ["Tiki Outpost"] = "提基前哨站",
+	["Loaf Island"] = "蛋糕島", ["North Pole"] = "聖誕島", ["Chocolate Land"] = "巧克力島", ["Chocolate Island"] = "巧克力島", ["Candy Cane Land"] = "拐杖糖島", ["Tiki Outpost"] = "提基前哨站",
 	["Submerged Island"] = "淹沒島", ["Temple of Time"] = "時間神殿", ["Dragon Dojo"] = "龍道場", ["Mirage Island"] = "幻影島", ["Kitsune Island"] = "狐狸島",
 	["Prehistoric Island"] = "史前島", ["Frozen Dimension"] = "冰凍次元", ["Bandit"] = "強盜", ["Brute"] = "蠻漢", ["Chef"] = "廚師",
 	["Chief Petty Officer"] = "海軍士官長", ["Cyborg"] = "機器人", ["Dangerous Prisoner"] = "危險囚犯", ["Dark Master"] = "黑暗大師", ["Desert Bandit"] = "沙漠強盜",
@@ -68506,13 +68513,27 @@ return {
 		toggle(mastery, "把我有的劍全部練到 600", "SwordAll", nil, "輪流練所有的劍到 600")
 	end
 	do ---- 地圖 ----
-		local go = S.world:CreateSection({ Name = "想去哪座島", Key = "BF travel", Size = 130, Side = "Left" })
+		local go = S.world:CreateSection({ Name = "想去哪座島", Key = "BF travel", Size = 165, Side = "Left" })
 		S.lists:CreateButton({ Name = "更新島的清單", Callback = picker(go, "島", "Island", "Locations", false) })
 		travelToggle = go:CreateToggle({ Name = "飛過去（到了會自己關）", State = false, NoSave = true, Callback = function(v)
 			cfg.Travel = v
-			if not v then release() end
+			if not v then S.goSpot, S.bringBoat = nil, nil release() end
+		end })
+		go:CreateButton({ Name = "飛過去，把小艇也叫過去（免費）", Callback = function()
+			local target = islandPosition()
+			local best, distance
+			for _, folder in ipairs({ workspace:FindFirstChild("NPCs"), ReplicatedStorage:FindFirstChild("NPCs") }) do
+				for _, npc in ipairs(target and folder:GetChildren() or {}) do
+					local far = npc.Name == "Boat Dealer" and npc:IsA("Model") and (npc:GetPivot().Position - target).Magnitude
+					if far and (not distance or far < distance) then best, distance = npc:GetPivot().Position, far end
+				end
+			end
+			if not best or distance > 3000 then notify(target and "那座島附近沒有賣船的，叫不了船" or "先選一座島") return end
+			S.goSpot, S.bringBoat = CFrame.new(best + Vector3.new(0, 4, 5)), true
+			travelToggle:Set(true)
 		end })
 		slider(go, "飛行速度", "Speed", 100, 350, 5, nil, "移動速度")
+		S.hint(go, "超過 225 會一直被拉回來，反而更慢。")
 		local seas = S.world:CreateSection({ Name = "換到別的海", Key = "BF seas", Size = 100, Side = "Left" })
 		S.hint(seas, "要先去過一次才能按。")
 		for i, info in ipairs({ { "去第一海", "TravelMain" }, { "去第二海", "TravelDressrosa" }, { "去第三海", "TravelZou" } }) do
@@ -69079,6 +69100,100 @@ return {
 			end)
 		end
 	end
+	do local pad = workspace:FindFirstChild("PresentPad")
+	if pad and pad:IsA("BasePart") then -- 聖誕島（活動時才有）：大樹旁的倒數歸零就掉禮物，每份開出一顆隨機果實
+		local Xmas = S.world:CreateSection({ Name = "聖誕島", Key = "BF xmas", Size = 170, Side = "Left" })
+		local function head(spot) -- 借用「飛過去」：到了會自己關
+			S.goSpot = nil
+			if not spot then notify("找不到，活動可能結束了") return end
+			S.goSpot = CFrame.new(spot)
+			travelToggle:Set(true)
+		end
+		Xmas:CreateButton({ Name = "去聖誕島（大樹旁）", Callback = function() head(pad.Position + Vector3.new(0, 6, 30)) end })
+		for _, info in ipairs({ { "去找聖誕老人（拿送禮任務）", "Santa Claus" }, { "去找聖誕樹精靈（召喚坎卜斯）", "Tree Elf" }, { "去糖果商店", "Greedy Elf" } }) do
+			Xmas:CreateButton({ Name = info[1], Callback = function()
+				local spot = npcPosition(info[2], true)
+				head(spot and spot + Vector3.new(0, 3, 3))
+			end })
+		end
+		runner(Xmas, "自動領聖誕禮物（開出隨機果實）", "Xmas", nil, "自動領聖誕禮物")
+		S.hint(Xmas, "時間快到會自己飛過去撿，撿完繼續做原本的事。")
+		local info = Xmas:CreateLabel({ Name = "聖誕禮物狀況", Text = "下一次禮物：讀取中…" })
+		local STAY = 90 -- 掉下來後最多撿多久
+		local old = setmetatable({}, { __mode = "k" }) -- 掉禮物前就在附近的互動鍵，不是禮物
+		local tries = setmetatable({}, { __mode = "k" })
+		local finished, scanAt, got, pick, openAt = nil, -100, 0, nil, -100
+		local function clock() return workspace:GetServerTimeNow() end
+		local function dropAt() return tonumber(workspace:GetAttribute("ChristmasPresentsAt")) end
+		local function prompts()
+			local list = {}
+			for _, item in ipairs(workspace:GetDescendants()) do
+				if item:IsA("ProximityPrompt") and item.Enabled then
+					local part = item.Parent
+					local spot = part and (part:IsA("BasePart") and part.Position or part:IsA("Attachment") and part.WorldPosition)
+					if spot and (spot - pad.Position).Magnitude < 250 then list[item] = spot end
+				end
+			end
+			return list
+		end
+		local function gift() -- 身上還沒打開的禮物
+			for _, holder in ipairs({ LP.Character or false, LP.Backpack }) do
+				for _, tool in ipairs(holder and holder:GetChildren() or {}) do
+					if tool:IsA("Tool") and (tool.Name:find("Gift") or tool.Name:find("Present")) then return tool end
+				end
+			end
+		end
+		job(22, "Xmas", function()
+			local _, root, human = body()
+			if not root then return false end
+			local at, dropped, now = dropAt(), tonumber(workspace:GetAttribute("ChristmasPresentsDropped")), clock()
+			local lead = (root.Position - pad.Position).Magnitude / math.max(cfg.Speed or 200, 100) + 40
+			if at and at > now and at - now < lead then
+				for item in pairs(os.clock() - scanAt > 5 and prompts() or {}) do old[item] = true scanAt = os.clock() end
+				travel(CFrame.new(pad.Position + Vector3.new(0, 6, 30)), 5)
+				return true
+			end
+			local fresh = dropped and dropped ~= finished and now - dropped < STAY and (root.Position - pad.Position).Magnitude < 1500
+			if fresh then
+				if not (pick and pick.Parent and pick.Enabled and (tries[pick] or 0) < 4) and os.clock() - scanAt > 1 then
+					scanAt, pick = os.clock(), nil
+					local best = math.huge
+					for item, spot in pairs(prompts()) do
+						local distance = (spot - root.Position).Magnitude
+						if not old[item] and (tries[item] or 0) < 4 and distance < best then pick, best = item, distance end
+					end
+				end
+				if pick and pick.Parent then
+					local part = pick.Parent
+					local spot = part:IsA("Attachment") and part.WorldPosition or part.Position
+					if travel(CFrame.new(spot + Vector3.new(0, 3, 0)), 5) and fireproximityprompt then
+						tries[pick] = (tries[pick] or 0) + 1
+						fireproximityprompt(pick)
+						task.wait(0.6)
+						if gift() then got += 1 finished = dropped end
+					end
+				else
+					travel(CFrame.new(pad.Position + Vector3.new(0, 6, 30)), 5)
+				end
+				return true
+			end
+			local tool = gift()
+			if tool and os.clock() - openAt > 3 then
+				openAt = os.clock()
+				human:EquipTool(tool)
+				task.wait(0.4)
+				tool:Activate()
+				return true
+			end
+			return false
+		end)
+		loop(1, function()
+			local left = (dropAt() or 0) - clock()
+			local when = left > 0 and ("%d 小時 %d 分後"):format(left // 3600, left % 3600 // 60) or "還不知道"
+			info:Set("下一次禮物：" .. when .. (got > 0 and ("\n這次開腳本已經撿到 %d 份"):format(got) or ""))
+		end)
+	end
+	end
 	do -- 兌換碼
 		local code = ""
 		local gift = S.store:CreateSection({ Name = "兌換碼", Key = "BF shop", Size = 130, Side = "Right" })
@@ -69150,7 +69265,7 @@ return {
 	end
 	local server = S.world:CreateSection({ Name = "換伺服器", Key = "BF server", Size = 150, Side = "Right" })
 	local hopping = false
-	local function hop(fewest)
+	local function hop(fewest, wanted, avoid) -- wanted：想去的伺服器代號，照順序；avoid：不要去的
 		local browser = ReplicatedStorage:FindFirstChild("__ServerBrowser")
 		if hopping or not browser then return end
 		hopping = true
@@ -69159,7 +69274,7 @@ return {
 		local ok, list = pcall(browser.InvokeServer, browser, "list") -- 遊戲改過：以前一頁一頁要，現在一次全給
 		for id, info in pairs(ok and type(list) == "table" and list or {}) do
 			local count = type(info) == "table" and tonumber(info.Count)
-			if id ~= game.JobId and count and count <= Players.MaxPlayers - 2 then
+			if id ~= game.JobId and not (avoid and avoid[id]) and count and count <= Players.MaxPlayers - 2 then
 				found[#found + 1] = { id = id, count = count, order = math.random() }
 			end
 		end
@@ -69168,12 +69283,41 @@ return {
 			return a.order < b.order
 		end)
 		if found[1] and alive then
-			pcall(browser.InvokeServer, browser, "teleport", found[1].id)
+			pcall(function() -- 記住現在的隊伍，換過去要重選
+				if not isfolder("MyUI") then makefolder("MyUI") end
+				writefile("MyUI/bf_team.txt", ("%d %d %s"):format(LP.UserId, os.time(), LP.Team and LP.Team.Name or ""))
+			end)
+			local targets = {} -- 清單每次只給一部分伺服器，知道代號的直接去
+			for i = 1, math.min(#(wanted or {}), 5) do targets[#targets + 1] = wanted[i] end
+			for i = 1, math.min(#found, 5) do targets[#targets + 1] = found[i].id end
+			local failed = false
+			local watch = game:GetService("TeleportService").TeleportInitFailed:Connect(function(who) if who == LP then failed = true end end)
+			for _, id in ipairs(targets) do -- 滿了或關了：關掉錯誤視窗，馬上換下一台
+				failed = false
+				pcall(browser.InvokeServer, browser, "teleport", id)
+				local started = os.clock()
+				while alive and not failed and os.clock() - started < 15 do task.wait(0.2) end
+				if not alive then break end
+				task.wait(0.3)
+				pcall(function() game:GetService("GuiService"):ClearError() end)
+			end
+			watch:Disconnect()
 		else
 			notify("找不到可以換的伺服器")
 		end
 		hopping = false
 	end
+	S.hop = hop
+	task.spawn(function() -- 剛換過來會停在選隊伍的畫面，沒選就沒有角色：選回原本那隊
+		local ok, text = pcall(function() return isfile("MyUI/bf_team.txt") and readfile("MyUI/bf_team.txt") or "" end)
+		local id, at, team = (ok and text or ""):match("^(%d+) (%d+) (%a+)$")
+		if id ~= tostring(LP.UserId) or os.time() - tonumber(at) > 240 or team ~= "Pirates" and team ~= "Marines" then return end
+		for _ = 1, 20 do
+			if LP.Team or not alive then return end
+			call("SetTeam", team)
+			task.wait(2)
+		end
+	end)
 	server:CreateButton({ Name = "換到別的伺服器", Callback = function() task.spawn(hop, false) end })
 	server:CreateButton({ Name = "換到人少的伺服器", Callback = function() task.spawn(hop, true) end })
 	local exact = S.pages.more:CreateSection({ Name = "跟朋友一起玩", Key = "BF server", Size = 130, Side = "Right" })
@@ -69858,7 +70002,9 @@ return function(window, S)
 			local old = input.sampleAxes
 			input.sampleAxes = function()
 				if drive then return drive[1], drive[2] end
-				return old()
+				local throttle, turn = old()
+				if cfg.Cruise and throttle == 0 and turn == 0 then return 1, 0 end -- 沒按鍵：踩滿油門直直開
+				return throttle, turn
 			end
 			restoreInput = function() input.sampleAxes = old end
 		end)
@@ -69907,19 +70053,41 @@ return function(window, S)
 			end
 			helmState.angle = best
 		end
-		return 1, math.clamp(helmState.angle * 1.5, -1, 1)
+		-- 船由伺服器算，速度改不了；但踩滿油門、方向不超過三成連續 12 秒會快 20%（實測 42.5 → 51），小偏差就慢慢修
+		local turn = helmState.angle * 1.5
+		if math.abs(helmState.angle) < math.rad(25) then turn = math.clamp(turn, -0.28, 0.28) end
+		return 1, math.clamp(turn, -1, 1)
+	end
+	-- 船開不快（伺服器算的），人飛比較快：小艇免費，所以先飛到離目的地最近的船商，在那裡叫一艘再出海
+	local recall, recallAt = false, -100
+	local FLAT = Vector3.new(1, 0, 1)
+	local function worthRecall(boat, root, target)
+		if cfg.BoatName ~= "Dinghy" or os.clock() - recallAt < 10 then return false end -- 別種船每次叫都要花錢
+		recallAt = os.clock()
+		local dealer = S.npcPosition("Boat Dealer", true, target)
+		if not dealer then return false end
+		local stay = ((boat:GetPivot().Position - target) * FLAT).Magnitude / 48
+		local move = (dealer - root.Position).Magnitude / 200 + 8 + ((dealer - target) * FLAT).Magnitude / 48
+		return stay - move > 40
 	end
 	-- 往 target 開；沒船先買，沒坐上先坐上
 	local function sail(target)
 		local _, root, humanoid = S.body()
 		if not root then return end
 		local boat = myBoat()
-		if not boat then
-			local arrived = S.visit("Boat Dealer")
+		if boat and not recall and worthRecall(boat, root, target) then
+			recall = boat
+			S.notify("船太遠了，先飛到離目的地最近的船商再叫一艘")
+		end
+		if recall and recall ~= boat then recall = false end -- 新的船來了
+		if not boat or recall then
+			local dealer = S.npcPosition("Boat Dealer", true, target)
+			local arrived = dealer and S.travel(CFrame.new(dealer + Vector3.new(0, 3, 3)), 6)
+			if not dealer then S.once("nodealer", "這個海找不到船商") end
 			if arrived and os.clock() - boughtAt > 4 then
 				boughtAt = os.clock()
 				local result = call("BuyBoat", cfg.BoatName)
-				if result ~= 1 then S.once("boat" .. tostring(result), "買船沒成功（" .. tostring(result) .. "），可能錢或等級不夠，換一種船試試") end
+				if result ~= 1 then recall = false S.once("boat" .. tostring(result), "買船沒成功（" .. tostring(result) .. "），可能錢或等級不夠，換一種船試試") end
 				task.wait(1.5)
 			end
 			return
@@ -69968,7 +70136,64 @@ return function(window, S)
 		end
 		return best
 	end
+	-- 遊戲自己的危險地圖：伺服器只看「船」在哪、離島多遠，來決定海獸和隱藏島出不出來（和伺服器給的數字對過，一樣）
+	local danger
+	task.spawn(function()
+		pcall(S.isolated, function()
+			local module = ReplicatedStorage:WaitForChild("DangerDistance", 30)
+			danger = module and require(module)
+		end)
+	end)
+	local function dangerAt(point)
+		local waves = ReplicatedStorage.Modules.World:FindFirstChild("SeaWaves")
+		local ok, distance = pcall(danger, point * FLAT)
+		return ok and distance and distance * 600 / (waves and waves:GetAttribute("DangerScale") or 15000) or 0
+	end
+	local STEPS = { 80, 160, 240, 300, 400, 500 } -- 危險 1～6 級各要多少
+	local spot
+	local function findSpot(need, zone) -- 從每個船商往外找，最快到得了、又夠危險的海面
+		local _, root = S.body()
+		local boat = myBoat()
+		local best
+		local function try(from, cost)
+			for radius = 300, 15000, 300 do
+				if best and cost + radius / 48 >= best.cost then return end
+				for i = 0, 23 do
+					local way = Vector3.new(math.cos(i * math.pi / 12), 0, math.sin(i * math.pi / 12))
+					local center = from * FLAT + way * radius
+					if dangerAt(center) >= need then
+						for turn = 0, 5 do -- 來回開的兩頭也要夠危險
+							local step = Vector3.new(math.cos(turn * math.pi / 6), 0, math.sin(turn * math.pi / 6)) * 500
+							if dangerAt(center + step) >= need and dangerAt(center - step) >= need then
+								best = { center = center, step = step, cost = cost + radius / 48, zone = zone }
+								return
+							end
+						end
+					end
+				end
+			end
+		end
+		if boat then try(boat:GetPivot().Position, 0) end
+		for _, folder in ipairs({ workspace:FindFirstChild("NPCs") or false, ReplicatedStorage:FindFirstChild("NPCs") or false }) do
+			for _, npc in ipairs(root and folder and folder:GetChildren() or {}) do
+				if npc.Name == "Boat Dealer" then
+					local at = npc:GetPivot().Position
+					try(at, (at - root.Position).Magnitude / 200 + 8)
+				end
+			end
+		end
+		return best
+	end
 	local function patrol() -- 在海域裡來回開
+		local zone = SEA == 3 and cfg.Zone or 0
+		if danger and (not spot or spot.zone ~= zone) then
+			spot = findSpot(SEA == 3 and STEPS[zone] or 155, zone) or { zone = zone }
+		end
+		if danger and spot.center then
+			local distance = sail(spot.center + spot.step * side)
+			if distance and distance < 150 then side = -side end
+			return
+		end
 		local center = SEA == 3 and ZONES[cfg.Zone]
 		if not center then
 			local boat = not home and myBoat()
@@ -69981,13 +70206,14 @@ return function(window, S)
 
 	---- 海上事件 ----
 	local FISH = { "Shark", "Piranha", "Terrorshark", "Fish Crew Member" }
-	local function seaTarget(beastOnly)
+	local BEAST_RANGE = 8000 -- 海獸很遠就看得到，直接飛過去打，不用開船
+	local function seaTarget(beastOnly, shipRange)
 		local _, root = S.body()
 		if not root then return end
 		local best, bestDistance, kind = nil, 1500, nil
 		local function offer(part, what)
 			local distance = part and (part.Position - root.Position).Magnitude
-			if distance and distance < bestDistance then best, bestDistance, kind = part, distance, what end
+			if distance and distance < (what == "beast" and best == nil and BEAST_RANGE or bestDistance) then best, bestDistance, kind = part, distance, what end
 		end
 		local folder = workspace:FindFirstChild("Enemies")
 		for _, model in ipairs(folder and folder:GetChildren() or {}) do
@@ -69998,6 +70224,14 @@ return function(window, S)
 				offer(engine, "ship")
 			elseif cfg.SeaFish and table.find(FISH, S.plain(model.Name)) then
 				offer((S.livingRoot(model)), "fish")
+			end
+		end
+		local boats = (shipRange or not beastOnly and cfg.SeaShip) and workspace:FindFirstChild("Boats")
+		for _, ship in ipairs(boats and boats:GetChildren() or {}) do -- 海賊船現在放在 Boats 裡，血量是叫 Humanoid 的數字
+			local engine, health = ship:FindFirstChild("Engine"), ship:FindFirstChild("Humanoid")
+			if ship:GetAttribute("NpcShip") and engine and health and health:IsA("ValueBase") and health.Value > 0
+				and (not shipRange or (engine.Position - root.Position).Magnitude < shipRange) then
+				offer(engine, "ship")
 			end
 		end
 		local beasts = (beastOnly or cfg.SeaBeast) and workspace:FindFirstChild("SeaBeasts")
@@ -70011,17 +70245,62 @@ return function(window, S)
 	end
 	S.patrol = patrol
 	function S.huntBeast() -- 只找海獸打（種族 V3 用）
-		local beast = seaTarget(true)
+		local beast = seaTarget(true, 800) -- 海賊船圍過來也要打掉，不然小艇會一直被打沉
 		if not beast then patrol() return true end
 		drive = nil
 		return S.bombard(beast, cfg.SeaHeight)
 	end
+	-- 利維坦：身體在水裡，要停在海面上空 200 格，技能對著牠露出來的那一節放
+	local function leviathan() -- 回傳（模型, 中心, 要瞄準的東西）
+		local folder = workspace:FindFirstChild("SeaBeasts")
+		for _, beast in ipairs(folder and folder:GetChildren() or {}) do
+			local root, segment = beast:FindFirstChild("HumanoidRootPart"), beast:FindFirstChild("Leviathan Segment")
+			local health, humanoid = beast:FindFirstChild("Health"), beast:FindFirstChildOfClass("Humanoid")
+			local alive = not (health and health:IsA("ValueBase") and health.Value <= 0) and (health or not humanoid or humanoid.Health > 0)
+			if root and alive and (segment or beast.Name:find("Leviathan", 1, true)) then return beast, root, segment end
+		end
+	end
+	local KINDS, turnAt, turn = { "Blox Fruit", "Melee", "Sword", "Gun" }, 0, 0
+	local function fightLeviathan(beast, root, segment)
+		drive = nil
+		local water = S.mapPart("WaterBase-Plane")
+		local height = (water and water.Position.Y or root.Position.Y) + 200
+		if os.clock() - turnAt > 6 then -- 血很多，四種武器的技能輪流放
+			turnAt, turn = os.clock(), turn % #KINDS + 1
+		end
+		S.equip(KINDS[turn])
+		if S.travel(CFrame.new(root.Position.X + 2, height, root.Position.Z + 2), 40) then
+			S.skills(function()
+				if not root.Parent or not beast.Parent then return end
+				if segment and segment.Parent then return segment:IsA("Attachment") and segment.WorldPosition or segment:IsA("BasePart") and segment.Position or root.Position end
+				return root.Position
+			end, true)
+		end
+		return true
+	end
+	S.job(195, "Leviathan", function()
+		if SEA ~= 3 then return false end
+		local beast, root, segment = leviathan()
+		if beast then
+			S.once(beast, "找到利維坦了，開始打")
+			return fightLeviathan(beast, root, segment)
+		end
+		local gate = S.mapPart("LeviathanGate")
+		local place = gate and gate:GetPivot().Position or S.islandOf("Frozen Dimension")
+		if not place then S.once("noleviathan", "這個伺服器還沒有冰凍次元。先用「一直開船找到它」找，找到再打開這個") return false end
+		if S.travel(CFrame.new(place + Vector3.new(0, 120, 0)), 30) then S.once("leviathangate", "到冰凍次元了，等利維坦出來（大門要按「打開利維坦大門」）") end
+		return true
+	end)
 	S.job(200, "SeaEvent", function()
 		if SEA == 1 then S.once("sea1", "海上事件要到第二海或第三海") return false end
 		local part, kind = seaTarget()
 		if part then
 			drive = nil
 			if kind == "fish" then return S.fight(part.Parent) end
+			if kind == "beast" then
+				local beast, root, segment = leviathan()
+				if beast and part.Parent == beast then return fightLeviathan(beast, root, segment) end
+			end
 			return S.bombard(part, cfg.SeaHeight)
 		end
 		if cfg.FindIsland then return false end -- 交給找島去開船
@@ -70177,7 +70456,7 @@ return function(window, S)
 
 	---- 介面 ----
 	local page = S.pages.sea
-	local boat = S.section(page, { 2, 3 }, { Name = "開船", Key = "BF boat", Size = 130, Side = "Left" })
+	local boat = S.section(page, { 2, 3 }, { Name = "開船", Key = "BF boat", Size = 155, Side = "Left" })
 	S.hint(boat, "這頁比較難，新手先跳過。")
 	local BOATS = { "Dinghy", "PirateSloop", "PirateBrigade", "PirateGrandBrigade", "MarineSloop", "MarineBrigade", "MarineGrandBrigade", "Miracle", "The Sentinel", "Guardian", "Lantern", "Sleigh", "Beast Hunter", "Brig" }
 	boat:CreateDropdown({ Name = "要開哪種船", SaveName = "買哪種船", State = 1, Options = { "小艇（免費）", "海賊單桅船", "海賊雙桅船", "海賊大雙桅船", "海軍單桅船", "海軍雙桅船", "海軍大雙桅船", "奇蹟號", "哨兵號", "守護者號", "燈籠號", "雪橇", "獵獸號", "橫帆船" },
@@ -70185,6 +70464,7 @@ return function(window, S)
 	S.slider(S.only(boat, 3), "開到幾級危險的海（越高越難）", "Zone", 1, 6, nil, nil, "危險海域（第三海）")
 	S.runner(boat, "幫我開船出海", "Sail", nil, "自動開船到海域")
 	S.job(230, "Sail", function() patrol() return true end)
+	S.toggle(boat, "自己開船時自動直直開（12 秒後快 20%）", "Cruise")
 	local event = S.section(page, { 2, 3 }, { Name = "打海上的怪和船", Key = "BF sea", Size = 230, Side = "Left" })
 	S.runner(event, "海上遇到敵人就打", "SeaEvent", nil, "自動打海上事件")
 	S.toggle(event, "打鯊魚、食人魚、魚人船員", "SeaFish")
@@ -70193,13 +70473,14 @@ return function(window, S)
 	local weapons = { "Blox Fruit", "Melee", "Sword", "Gun" }
 	event:CreateDropdown({ Name = "用什麼打船和海獸", SaveName = "打船和海獸用", State = 1, Options = { "果實技能", "近戰技能", "劍技能", "槍技能" }, Callback = function(i) cfg.SeaWeapon = weapons[i] or "Blox Fruit" end })
 	S.slider(event, "站在敵人上面多高", "SeaHeight", 20, 300, 5, nil, "停在目標上方")
-	local find = S.section(page, { 3 }, { Name = "找會出現又消失的島", Key = "BF find", Size = 130, Side = "Right" })
+	local find = S.section(page, { 3 }, { Name = "找會出現又消失的島", Key = "BF find", Size = 155, Side = "Right" })
 	local labels = {}
 	for i, entry in ipairs(ISLANDS) do labels[i] = entry[1] end
 	find:CreateDropdown({ Name = "要找哪座島", SaveName = "哪座島", State = 1, Options = labels, Callback = function(i) cfg.FindWhat = ISLANDS[i][2] end })
 	S.runner(find, "一直開船找到它", "FindIsland", nil, "開船找到為止")
 	S.runner(find, "它出現了就飛過去", "GoIsland", nil, "飛到那座島")
 	find:CreateButton({ Name = "打開利維坦大門", Callback = function() call("OpenLeviathanGate") end })
+	S.runner(find, "幫我打利維坦", "Leviathan")
 	local special = S.section(page, { 3 }, { Name = "到了特殊島之後", Key = "BF island", Size = 110, Side = "Right" })
 	S.runner(special, "在狐狸島收集藍火", "Kitsune", nil, "狐狸島：收藍火")
 	S.toggle(special, "藍火夠了就拿去神社換獎勵", "KitsunePray", nil, "自動把藍火獻給神社")
@@ -71125,16 +71406,20 @@ return function(window, S)
 		return false
 	end
 	-- 可以打的東西身上都有 M1HitRegistry 標記，打沒有標記的部位伺服器不會算
+	local beaten = {} -- 每個部位打過幾下
 	local function hittable(root, accept)
 		local _, me = S.body()
 		local best, bestDistance
+		local hidden, hiddenDistance -- 有些要打的是一塊看不見的方塊：看得見的都沒有才打，最多 12 下
 		for _, part in ipairs(me and CollectionService:GetTagged("M1HitRegistry") or {}) do
-			if part:IsA("BasePart") and part.Transparency < 1 and part:IsDescendantOf(root) and (not accept or accept(part)) then
+			if part:IsA("BasePart") and part:IsDescendantOf(root) and (not accept or accept(part)) then
 				local distance = (part.Position - me.Position).Magnitude
-				if not bestDistance or distance < bestDistance then best, bestDistance = part, distance end
+				if part.Transparency < 1 then
+					if not bestDistance or distance < bestDistance then best, bestDistance = part, distance end
+				elseif (beaten[part] or 0) < 12 and (not hiddenDistance or distance < hiddenDistance) then hidden, hiddenDistance = part, distance end
 			end
 		end
-		return best
+		return best or hidden
 	end
 	local worked = 0 -- 上次真的有事做是什麼時候
 	local fought = 0 -- 上次真的在打任務怪是什麼時候；敲東西不算，還沒開放的東西也敲得到
@@ -71160,6 +71445,7 @@ return function(window, S)
 			if kind == "Blox Fruit" then
 				if every(2) then S.skills(function() return part.Parent and part.Position end, true) end
 			elseif every(0.45) then
+				beaten[part] = (beaten[part] or 0) + 1
 				S.hitPart(part)
 			end
 		end
@@ -71225,6 +71511,7 @@ return function(window, S)
 		local busy = me ~= nil and S.clear(me.Position, 1500, function(model)
 			if not model:GetAttribute("BossIndicatorAwakened") then return false end
 			worked, fought, king = os.clock(), os.clock(), model
+			S.stayHigh, S.kingAt = os.clock(), os.clock()
 			return true
 		end)
 		if busy then burst(king) end
@@ -71246,11 +71533,11 @@ return function(window, S)
 	end
 	local born, struck = {}, {} -- 什麼時候才變成可以打的；每個部位打過幾下
 	S.connect(CollectionService:GetInstanceAddedSignal("M1HitRegistry"), function(part) born[part] = os.clock() end)
-	local function strikeNew(key, range) -- 開放了但不知道要打哪個：打開放之後才出現的東西，同一個最多打 15 下
+	local function strikeNew(key, range, accept) -- 開放了但不知道要打哪個：打開放之後才出現的東西，同一個最多打 15 下
 		local _, me = S.body()
 		if not me or not opened[key] then return false end
 		local part = hittable(workspace, function(item)
-			return (born[item] or -1e9) > opened[key] - 30 and (struck[item] or 0) < 15 and (item.Position - me.Position).Magnitude < range and not under(item, "Christmas")
+			return (born[item] or -1e9) > opened[key] - 30 and (struck[item] or 0) < 15 and (item.Position - me.Position).Magnitude < range and not under(item, "Christmas") and (not accept or accept(item))
 		end)
 		if not part then return false end
 		local before = actAt
@@ -71265,6 +71552,55 @@ return function(window, S)
 		local plate = touch and touch.Parent
 		if plate and go(plate.Position + Vector3.new(0, 3, 0), 4) and every(2) then S.touch(plate) end
 		return plate ~= nil
+	end
+
+	-- 海軍堡壘的大砲：坐上去，對著那個位置開砲。一次六發，冷卻時砲上會有 Cooldown
+	local firedAt = 0
+	local function cannon(position)
+		local place = spots("MarineBase")
+		local _, me, human = S.body()
+		if not (place and me and human) then return end
+		local best, distance
+		for _, gun in ipairs(place:GetChildren()) do
+			local seat = gun.Name == "MarineBusterCannon" and gun:FindFirstChild("Seat")
+			if seat and (not seat.Occupant or seat.Occupant == human) then
+				local far = (seat.Position - me.Position).Magnitude
+				if not distance or far < distance then best, distance = seat, far end
+			end
+		end
+		if not best then return end
+		if best.Occupant ~= human then -- 走到椅子上就會自己坐下，沒坐才補一下
+			if go(best.Position + Vector3.new(0, 3, 0), 4) and every(1) then
+				S.release() -- 飛行會一直叫角色站起來，不先停掉就坐不住
+				best:Sit(human)
+				task.wait(0.3)
+			end
+			return
+		end
+		worked = os.clock()
+		if os.clock() - firedAt > 1 and not best.Parent:FindFirstChild("Cooldown") then
+			firedAt = os.clock()
+			S.call("FireCannon", position)
+		end
+	end
+	local function pirateShip() -- 開過來打堡壘的海賊船
+		local dock = Vector3.new(-4440, 0, 4040)
+		local best, distance
+		for _, folder in ipairs({ workspace, inWorld("Boats"), inWorld("Enemies"), inWorld("_WorldOrigin"), inWorld("Map", "MarineBase"), spots("MarineBase") }) do
+			for _, model in ipairs(folder:GetChildren()) do
+				if model:IsA("Model") and (model.Name:find("Ship") or model.Name:find("Brig") or model.Name:find("Sloop") or model.Name:find("Galleon")) then
+					local health = model:GetAttribute("Health") or model:FindFirstChild("Health") and model.Health:IsA("ValueBase") and model.Health.Value
+					local far = (model:GetPivot().Position - dock).Magnitude
+					if far < 3000 and (type(health) ~= "number" or health > 0) and (not distance or far < distance) then best, distance = model, far end
+				end
+			end
+		end
+		return best
+	end
+
+	function S.goldCloud() -- 空島的黃雲：全伺服器都看得到，不用飛過去；要打的是雲外面那塊看不見的方塊
+		local folder = inWorld("_WorldOrigin", "PersistentParts", "ClownJewelsClouds")
+		return folder and folder:FindFirstChildWhichIsA("BasePart", true)
 	end
 
 	---- 任務 ----
@@ -71488,7 +71824,10 @@ return function(window, S)
 			local moment = "Prickly Harvest"
 			if not done["Rescue Hasan"] and progress() and not done["Rescue Hasan"] then return "later" end -- 要先救 Hasan
 			local merchant = Vector3.new(862, 8, 4457)
-			if not words.asked or ask(moment, "TurnInReady") == true then
+			if words.asked and os.clock() - (words.checked or -100) > 1 then -- 一秒問一次夠不夠了就好
+				words.checked, words.full = os.clock(), ask(moment, "TurnInReady") == true
+			end
+			if not words.asked or words.full then
 				if go(merchant, 4) and every(2) then
 					words.asked = ask(moment, "Interact")
 					if words.asked == "Unavailable" or not words.asked then words.asked = nil return "later" end
@@ -71675,7 +72014,7 @@ return function(window, S)
 			end
 			return "wait"
 		end },
-		{ key = "The Clown's Jewels", timed = true, open = function(words) return words.CloudStruck or words.Restore or words.ChestReady end, name = "空島：雲裡的寶箱", at = Vector3.new(-4840, 760, -2620), run = function(words)
+		{ key = "The Clown's Jewels", timed = true, far = S.goldCloud, open = function(words) return words.CloudStruck or words.Restore or words.ChestReady or S.goldCloud() ~= nil end, name = "空島：雲裡的寶箱", at = Vector3.new(-4840, 760, -2620), run = function(words)
 			local moment = "The Clown's Jewels"
 			local ready = words.ChestReady and words.ChestReady[1]
 			if typeof(ready) == "CFrame" then
@@ -71683,7 +72022,12 @@ return function(window, S)
 				return "wait"
 			end
 			if around() then return "wait" end
-			local chest = words.CloudStruck and words.CloudStruck[2] or words.Restore and words.Restore[1]
+			-- 雲要打滿三次，最後那次掉的鑽石寶箱才是真的
+			local hit, back = words.CloudStruck or {}, words.Restore or {}
+			local times, needed = tonumber(hit[4] or back[3]) or 0, tonumber(hit[5] or back[4]) or 3
+			local gold = S.goldCloud()
+			if gold and times < needed then setOpen(moment, true) strike(gold) return "wait" end
+			local chest = times >= needed and (hit[2] or back[1])
 			if typeof(chest) == "CFrame" then
 				if go(chest.Position + Vector3.new(0, 4, 5), 6) and every(6) then
 					send(moment, "Provoke")
@@ -71692,10 +72036,7 @@ return function(window, S)
 				end
 				return "wait"
 			end
-			local sky = inWorld("Map", "Sky")
-			local cloud = sky and hittable(sky, function(item) return under(item, "[Cc]loud") end)
-			if cloud then strike(cloud) else strikeNew(moment, 2500) end
-			return "wait"
+			return "wait" -- 沒有雲＝還沒開放，或正在等下一朵
 		end },
 		{ key = "Unexpected Guest", timed = true, open = function(words) return words.SecretDoor or words.VaultGuards or words.ArchOpen or words.AmbushCleared or words.VaultOpened end, name = "空島：打開金庫", at = Vector3.new(-4840, 760, -2620), run = function(words)
 			local moment = "Unexpected Guest"
@@ -71717,8 +72058,12 @@ return function(window, S)
 					words.opened = ask(moment, "TryCode", words.code) == true or nil
 				end
 			elseif words.VaultGuards or words.ArchOpen or words.GuardsSpeak then
+				-- 守衛講完話就會打過來（暗黑大師和四個手下），打光才拿得到密碼信
+				if words.GuardsSpeak and vault and S.clear(vault:GetPivot().Position, 130) then worked, fought = os.clock(), os.clock() end
 				if every(3) then send(moment, words.GuardsSpeak and "CutsceneDone" or "GuardsOut") end
 			elseif words.SecretDoor then
+				-- 密室裡的天空強盜要先打光，金庫才會有反應
+				if vault and S.clear(vault:GetPivot().Position, 130) then worked, fought = os.clock(), os.clock() return "wait" end
 				if vault and go(vault:GetPivot().Position + Vector3.new(0, 4, 8), 10) and every(2) then ask(moment, "InspectVault") end
 			else
 				local door = castle and castle:FindFirstChild("SecretDoor")
@@ -71778,7 +72123,14 @@ return function(window, S)
 				ride(inWorld("Map", "Magma", "BackArea", "Elevator"))
 				return "wait"
 			end
-			if around() or S.clear(me.Position, 700) then worked = os.clock() return "wait" end
+			setOpen(moment, true) -- 進得來就是有開放
+			-- 鑽頭也算怪；礦工會一直補，先打鑽頭才打得完
+			if S.clear(me.Position, 900, function(model) return model.Name == "Magma Drill" end) then
+				worked, fought = os.clock(), os.clock()
+				burst(workspace.Enemies:FindFirstChild("Magma Drill"))
+				return "wait"
+			end
+			if around() or S.clear(me.Position, 700) then worked, fought = os.clock(), os.clock() return "wait" end
 			local cave = inWorld("Map", "MagmaCave")
 			local drill = cave and hittable(cave, function(item) return under(item, "[Dd]rill") end) or cave and hittable(cave)
 			if drill then strike(drill, blade()) return "wait" end
@@ -71793,22 +72145,22 @@ return function(window, S)
 			return "wait"
 		end },
 		{ key = "Crowd Favorite", timed = true, open = function(words) return words.ShowTarget or words.Started end, name = "競技場：打靶子", at = Vector3.new(-1330, 60, -2860), run = function(words)
-			local _, me = S.body()
-			local best, distance
-			words.tries = words.tries or {}
-			for target in pairs(me and words.allShowTarget or {}) do -- 先打一個靶開始，再把其他的全部打完
-				local part = typeof(target) == "Instance" and target:IsDescendantOf(workspace) and (target:IsA("BasePart") and target or target:FindFirstChildWhichIsA("BasePart", true))
-				if part and part.Transparency < 1 and (words.tries[part] or 0) < 12 then
-					local far = (part.Position - me.Position).Magnitude
-					if not distance or far < distance then best, distance = part, far end
+			-- 靶子一次出一個，五秒沒打到就換地方；真正打得到的是一塊看不見的方塊
+			local part = nil
+			for target in pairs(words.allShowTarget or {}) do
+				if typeof(target) == "Instance" and target:IsDescendantOf(workspace) then
+					for _, item in ipairs(target:GetDescendants()) do
+						if item:IsA("BasePart") and CollectionService:HasTag(item, "M1HitRegistry") then part = item end
+					end
 				end
 			end
-			local part = best or hittable(workspace, function(item) return under(item, "Target") end)
 			if part then
-				local before = actAt
-				strike(part)
-				if actAt ~= before then words.tries[part] = (words.tries[part] or 0) + 1 end
-			else strikeNew("Crowd Favorite", 1500) end
+				worked = os.clock()
+				if go(part.Position + Vector3.new(0, 2, 2), 4) and every(0.3) then
+					S.equip("Melee")
+					S.hitPart(part)
+				end
+			end
 			return "wait"
 		end },
 		{ key = "Snowman", timed = true, open = function(words) return words.Setup and type(words.Setup[1]) == "table" and next(words.Setup[1]) ~= nil or words.number end, name = "冰封村：堆雪人", at = Vector3.new(1450, 60, -1406), run = function(words)
@@ -71854,27 +72206,38 @@ return function(window, S)
 				return "wait"
 			end
 			local bell = inWorld("Map", "SkyArea2", "Golden Bell")
-			local part = bell and (bell:FindFirstChild("Bell", true) or bell:FindFirstChildWhichIsA("BasePart", true))
+			if not bell then return "wait" end
+			if words.Glow and words.Glow[1] == true then setOpen(moment, true) end
+			if not opened[moment] then return "wait" end
+			worked = os.clock()
+			local part = hittable(bell) or bell:FindFirstChild("Bell", true) or bell:FindFirstChildWhichIsA("BasePart", true)
 			if not part then return "wait" end
-			if words.Glow and words.Glow[1] == true then worked = os.clock() end
-			local tune = words.Listen
-			if tune and type(tune[1]) == "table" and not tune.played then
-				-- 它會先敲一段，要照同樣的武器和間隔敲回去
-				tune.played = true
-				local gap, lead = tonumber(tune[2]) or 1, tonumber(tune[3]) or 1
-				local began = os.clock()
-				for i, note in ipairs(tune[1]) do
-					local kind = type(note) == "table" and (note.Kind or note[1]) or note
+			if arm("Sword") == nil or arm("Gun") == nil then return "wait" end -- 劍和槍要先從倉庫拿出來
+			local spot = part.Position + Vector3.new(0, part.Size.Y / 2 + 4, 0)
+			if not go(spot, 5) then return "wait" end
+			-- 節奏遊戲：伺服器給每個音要用的武器、第一個音的時間（伺服器時鐘）和拍長，要準時敲
+			local round = words.Listen
+			local notes, start, beat = round and round[1], round and tonumber(round[2]), round and tonumber(round[3])
+			if type(notes) == "table" and start and beat and not round.played then
+				round.played = true
+				local early = math.clamp(LP:GetNetworkPing(), 0, 0.15)
+				for i, kind in ipairs(notes) do
+					kind = type(kind) == "table" and (kind.Kind or kind[1]) or kind
 					kind = kind == "Fruit" and "Blox Fruit" or kind
 					S.equip(kind)
-					while os.clock() - began < lead + (i - 1) * gap do task.wait() end
-					if kind == "Gun" then shoot(part.Position)
-					elseif kind == "Blox Fruit" then S.skills(function() return part.Position end, true)
-					else S.hitPart(part) end
+					local at = start + (i - 1) * beat - early
+					while workspace:GetServerTimeNow() < at and cfg.Moment do
+						go(spot, 5)
+						task.wait()
+					end
+					if workspace:GetServerTimeNow() > at + 0.5 then break end
+					if kind == "Gun" then shoot(part.Position) else S.equip(kind) S.hitPart(part) end
+					task.wait(0.1)
 				end
+				actAt = os.clock()
 				return "wait"
 			end
-			if not tune or os.clock() - worked > 6 then strike(part) end
+			if every(3) then S.equip("Melee") S.hitPart(part) end -- 敲一下，它就會開始下一輪
 			return "wait"
 		end },
 		{ key = "Sewer Gangs", timed = true, open = function(words) return words.TreasureReady or words.lifted end, name = "噴泉城：下水道的幫派", at = Vector3.new(5259, 60, 4050), limit = 400, run = function(words)
@@ -71984,16 +72347,23 @@ return function(window, S)
 			end
 			return "wait"
 		end },
-		{ key = "Tavern Brawl", timed = true, open = function(words) local now = words.SetAvailable return now and now[1] == true or not now and words.Setup and words.Setup[5] == true or words.BreachStart or words.BrawlersDefeated end, name = "海賊村：酒館打架", at = Vector3.new(-1240, 30, 3900), run = function(words)
+		{ key = "Tavern Brawl", timed = true, open = function(words) local now, setup, brawl = words.SetAvailable, words.Setup, words.BrawlActive return now and now[1] == true or not now and setup and setup[6] == true or brawl and brawl[1] == true or not brawl and setup and setup[5] == true or setup and setup[7] == true or words.BreachStart or words.BrawlersDefeated end, name = "海賊村：酒館打架", at = Vector3.new(-1240, 30, 3900), run = function(words)
 			local moment, setup = "Tavern Brawl", words.Setup
 			local door = setup and setup[1]
 			if typeof(door) ~= "CFrame" then return "wait" end
-			if words.BrawlersDefeated or setup[6] == true then
+			-- Setup：1 門、2 打手站的位置、3 酒保、5 正在打架、6 可以開始、7 打手都倒了
+			if words.BrawlersDefeated or setup[7] == true then
 				local bar = setup[3]
 				if typeof(bar) == "CFrame" and go(bar.Position + Vector3.new(0, 3, 4), 6) and every(2) then send(moment, "ClaimReward") end
 				return "wait"
 			end
 			if around() then return "wait" end
+			local brawl = words.BrawlActive
+			if brawl and brawl[1] ~= true then words.BreachStart, words.FightStart = nil, nil end -- 這一場結束了，下次要從踹門重來
+			if S.clear(door.Position, 200, function(model) return model:GetAttribute("TavernBrawler") ~= nil end) then
+				worked, fought = os.clock(), os.clock()
+				return "wait"
+			end
 			local start = words.BreachStart
 			if start then
 				worked = os.clock()
@@ -72010,9 +72380,13 @@ return function(window, S)
 				return "wait"
 			end
 			local open = words.SetAvailable
-			if open and open[1] == true or not open and setup[5] == true then
+			if open and open[1] == true or not open and setup[6] == true then
 				worked = os.clock()
 				if go(door.Position + Vector3.new(0, 3, 0), 5) and every(4) then send(moment, "Breach") end
+			elseif brawl and brawl[1] == true or not brawl and setup[5] == true then
+				return "wait" -- 別人已經踹門進去打了，等這一場結束
+			elseif (open and open[1] == false or not open and setup[6] == false) and not opened[moment] then
+				return "later" -- 伺服器直接說現在沒人鬧事
 			end
 			return "wait"
 		end },
@@ -72066,16 +72440,35 @@ return function(window, S)
 		end },
 		{ key = "Fortress Under Fire", timed = true, raid = "Marine", name = "海軍堡壘：警報響了", at = Vector3.new(-4935, 60, 4318), run = function()
 			if around() then return "wait" end
-			local fort = inWorld("Map", "MarineBase")
-			local part = fort and hittable(fort)
-			if part then strike(part) else strikeNew("Fortress Under Fire", 1500) end
+			-- 中間的高塔分三層，只有堡壘自己的大砲打得壞；整座打垮，中將才會出來
+			local place = spots("MarineBase")
+			local tower = place and place:FindFirstChild("Destructible", true)
+			if not tower or not (opened["Fortress Under Fire"] or tower:GetAttribute("KeepSiegeArmed") == true) then return "wait" end
+			setOpen("Fortress Under Fire", true)
+			local now = tonumber(tower:GetAttribute("KeepSiegeActive")) or 0
+			local layer = tower:FindFirstChild(tostring(now))
+			for i = 1, 3 do
+				local part = tower:FindFirstChild(tostring(i))
+				if not layer and part and not part:GetAttribute("KeepSiegeFellAt") then layer = part end
+			end
+			if layer then cannon(layer:GetPivot().Position) end
 			return "wait"
 		end },
 		{ key = "Battle Plans", timed = true, open = function(words) return words.RaidStart or words.Cinematic end, name = "海軍堡壘：守住堡壘", at = Vector3.new(-4935, 60, 4318), run = function(words)
-			if around() then return "wait" end
-			if words.RaidStart or words.Cinematic then
-				worked = os.clock()
-				S.clear(Vector3.new(-4935, 60, 4318), 900)
+			if not (words.RaidStart or words.Cinematic) then
+				if opened["Battle Plans"] then worked = os.clock() end -- 廣播說五分鐘後到，要在島上等
+				return "wait"
+			end
+			worked = os.clock()
+			local ship = pirateShip()
+			if ship then -- 用堡壘的大砲打沉，船會動所以要打前面一點
+				local root = ship.PrimaryPart or ship:FindFirstChildWhichIsA("BasePart", true)
+				local _, me = S.body()
+				local spot = ship:GetPivot().Position
+				local lead = root and me and root.AssemblyLinearVelocity * ((spot - me.Position).Magnitude / 190) or Vector3.zero
+				cannon(Vector3.new(spot.X + lead.X, 8, spot.Z + lead.Z))
+			elseif not around() then
+				S.clear(Vector3.new(-4550, 20, 4100), 900)
 			end
 			return "wait"
 		end },
@@ -72134,8 +72527,11 @@ return function(window, S)
 	end
 	local stageEvent = netFolder and netFolder:FindFirstChild("RE/MomentEventStage")
 	if stageEvent then S.connect(stageEvent.OnClientEvent, function(island, on, _, root) stage(island, on, root) end) end
+	local staged, stagedAt = false, -100 -- 伺服器有沒有給過清單；有的話，沒在上面的王就不用跑去看
 	local function stagesNow() -- 開腳本之前就準備好的
+		stagedAt = os.clock()
 		local result = S.net("RF/RequestMomentEventStages")
+		staged = type(result) == "table" and type(result.Islands) == "table"
 		for island, on in pairs(type(result) == "table" and type(result.Islands) == "table" and result.Islands or {}) do
 			if on == true then stage(island, true, type(result.Roots) == "table" and result.Roots[island] or nil) end
 		end
@@ -72155,6 +72551,83 @@ return function(window, S)
 			end
 		end
 		return hint
+	end
+	-- 這台沒有能解的了就換一台：王每小時整點醒一隻，每台醒的不一樣
+	local HOPFILE = "MyUI/bf_moment_hop.txt"
+	local arrived, hopAt = os.clock(), -100
+	-- 每台下一隻是什麼王、幾點醒：看過的都記下來，整點之後直接跳去有需要的那台
+	local SEENFILE = "MyUI/bf_moment_seen.txt"
+	local HttpService = game:GetService("HttpService")
+	local function seenServers()
+		local ok, data = pcall(function() return HttpService:JSONDecode(readfile(SEENFILE)) end)
+		local fresh = {}
+		for id, entry in pairs(ok and type(data) == "table" and data or {}) do
+			if type(entry) == "table" and tonumber(entry.at) and entry.at > os.time() - 480 then fresh[id] = entry end
+		end
+		return fresh
+	end
+	local function remember(entry) -- entry＝nil：這台看過了，八分鐘內不要再回來
+		entry = entry or { at = os.time(), key = "" }
+		local all = seenServers()
+		all[game.JobId] = entry
+		pcall(function()
+			if not isfolder("MyUI") then makefolder("MyUI") end
+			writefile(SEENFILE, HttpService:JSONEncode(all))
+		end)
+	end
+	local noted = nil
+	local function note() -- 每台每隻王記一次
+		if not hint or not cfg.MomentHop or noted == tostring(hint.Boss) then return end
+		for _, quest in ipairs(QUESTS) do
+			if not done[quest.key] and bossReady(quest) and hint.at > os.clock() then
+				noted = tostring(hint.Boss)
+				remember({ at = os.time() + math.floor(hint.at - os.clock()), key = quest.key, count = #game:GetService("Players"):GetPlayers() })
+				return
+			end
+		end
+	end
+	local home -- 換伺服器後會出現在哪裡：上次存的重生點，每台都一樣
+	local function known() -- 王已經醒了、而且我還沒解的那些伺服器，近的、人少的排前面
+		local list = {}
+		local function far(key)
+			for _, quest in ipairs(QUESTS) do
+				if quest.key == key then return home and quest.at.X < 50000 and (quest.at - home).Magnitude / 200 or 60 end
+			end
+			return 60
+		end
+		for id, entry in pairs(seenServers()) do
+			if id ~= game.JobId and entry.key ~= "" and not done[entry.key] and os.time() >= entry.at - 170 then list[#list + 1] = { id = id, count = (tonumber(entry.count) or 12) * 5 + far(entry.key) } end
+		end
+		table.sort(list, function(a, b) return a.count < b.count end) -- 王只等五分鐘左右，飛太久會錯過；人少比較不會被搶
+		for i, entry in ipairs(list) do list[i] = entry.id end
+		return list
+	end
+	local function rushing() -- 整點前後：王只等大約五分鐘，不要花時間一座一座島看
+		local minute = tonumber(os.date("!%M"))
+		if not staged or minute >= 6 and minute < 57 then return false end
+		for _, quest in ipairs(QUESTS) do if quest.raid and not done[quest.key] then return true end end
+		return false
+	end
+	local function scouting() -- 過半點後每台都會公布下一隻王：問到就記下來換下一台，整點前看越多台越好
+		local minute = tonumber(os.date("!%M"))
+		if not hint or not staged or minute < 30 or minute >= 57 then return false end
+		for _, quest in ipairs(QUESTS) do if quest.raid and not done[quest.key] then return true end end
+		return false
+	end
+	local function hopOn()
+		if not cfg.MomentHop or not S.hop or os.clock() - arrived < (scouting() and 6 or 25) or os.clock() - hopAt < 40 then return end
+		for _, quest in ipairs(QUESTS) do -- 這台下一隻就是要的王，而且快到了：留下來等
+			if not done[quest.key] and bossReady(quest) and hint.at - os.clock() < 150 then return end
+		end
+		hopAt = os.clock()
+		pcall(function()
+			if not isfolder("MyUI") then makefolder("MyUI") end
+			writefile(HOPFILE, LP.UserId .. " " .. os.time())
+		end)
+		S.notify("這台沒有能解的了，換一台找")
+		local entry = seenServers()[game.JobId]
+		if not entry or os.time() > entry.at then remember(nil) end
+		task.spawn(S.hop, tonumber(os.date("!%M")) >= 29, known(), seenServers()) -- 過半點後會公布下一隻王，這時專看人少的
 	end
 	local LIMIT = 240 -- 一個任務最多花四分鐘，免得卡死在同一個
 	local LONGEST, IDLE = 900, 90 -- 限時任務最多待多久；開放了但這麼久沒進度就先走
@@ -72189,6 +72662,16 @@ return function(window, S)
 			task.wait(1)
 		end
 		local raid = nextRaid()
+		note()
+		if not home then
+			local _, me = S.body()
+			home = me and me.Position
+		end
+		if os.clock() - stagedAt > 30 then stagesNow() end
+		for _, quest in ipairs(QUESTS) do -- 遠遠就看得出有沒有開放的
+			if quest.far and not done[quest.key] and not opened[quest.key] and quest.far() then setOpen(quest.key, true) end
+		end
+		local rush = cfg.MomentHop and (rushing() or scouting())
 		for key, at in pairs(opened) do if os.clock() - at > STALE and not (current and current.quest.key == key) then opened[key] = nil end end
 		if switch then -- 有任務剛開放，很快就會關：手上的如果沒開放就先放下
 			switch = false
@@ -72214,6 +72697,7 @@ return function(window, S)
 					elseif soon then distance = distance - 100000 -- 王快出現了，先去那邊
 					elseif quest.timed then distance = distance + 200000 end -- 不用等開放的先做完
 					if (later[quest.key] or 0) > os.clock() then waiting = true
+					elseif quest.timed and not opened[quest.key] and not soon and (rush or quest.far or quest.raid and staged) then waiting = true
 					elseif not best or distance < bestDistance then best, bestDistance, patience = quest, distance, soon and raid.at - os.clock() + 40 or nil if soon then quest.waited = mark end end
 				end
 			end
@@ -72221,6 +72705,7 @@ return function(window, S)
 			if not best and waiting then -- 剩下的都還沒開放：讓角色先去做別的事
 				if not S.momentIdle then S.notify("剩下的任務還沒開放，時間到會自己去；這段時間會先做別的") end
 				S.momentIdle = true
+				hopOn()
 				return false
 			end
 			S.momentIdle = false
@@ -72231,7 +72716,7 @@ return function(window, S)
 				start()
 				return false
 			end
-			current = { quest = best, patience = patience or best.patience or 12 }
+			current = { quest = best, patience = patience or best.patience or cfg.MomentHop and 6 or 12 }
 			S.notify("去解：" .. best.name)
 		end
 		-- 別的玩家或王把血打低了：先飛高等回血，死了要重跑
@@ -72243,7 +72728,8 @@ return function(window, S)
 			if rate < 0.3 and not current.hide then current.hide = below and below.CFrame + Vector3.new(0, 12, 0) or CFrame.new(body.Position + Vector3.new(0, 600, 0)) end
 			if current.hide then
 				-- 離開王太久牠會把血補滿，所以限時任務回到六成就回去打
-				if rate > (current.quest.timed and 0.6 or 0.8) then current.hide = nil else S.travel(current.hide, 10) return true end
+				local king = os.clock() - (S.kingAt or -100) < 60
+				if rate > (king and 0.5 or current.quest.timed and 0.6 or 0.8) then current.hide = nil else S.travel(current.hide, 10) return true end
 			end
 		end
 		local quest, words = current.quest, said[current.quest.key]
@@ -72263,6 +72749,12 @@ return function(window, S)
 			if not words then return true end
 		end
 		if not current.at then current.at, worked = os.clock(), 0 end
+		-- 王快醒或已經醒了：人還離得很遠就先飛過去，不要在原地等
+		if quest.raid and body and os.clock() - fought > 10 and (opened[quest.key] or current.patience > 12) and (body.Position - quest.at).Magnitude > 1500 and not current.near then
+			go(quest.at, 200)
+			return true
+		end
+		current.near = true
 		if os.clock() - talkAt > 2 then talkAt = os.clock() talk() end
 		local result, why = quest.run(words)
 		if result == "talk" then -- 剩下回去找人領獎
@@ -72300,9 +72792,19 @@ return function(window, S)
 	end)
 
 	---- 選單 ----
-	local section = S.pages.quest:CreateSection({ Name = "隱藏任務：解一個升很多等", Key = "BF moment", Size = 90, Side = "Left" })
+	local section = S.pages.quest:CreateSection({ Name = "隱藏任務：解一個升很多等", Key = "BF moment", Size = 150, Side = "Left" })
 	S.runner(section, "幫我把隱藏任務都解掉", "Moment", nil, "自動解特殊任務（每個帳號一次，給大量經驗）")
+	S.handles.MomentHop = section:CreateToggle({ Name = "沒有能解的就自動換伺服器找", State = cfg.MomentHop or false, Callback = function(v) cfg.MomentHop = v end })
 	S.hint(section, "只有第一海有，每個只能解一次。滿等了也能繼續升。")
+	S.hint(section, "剩下的要等它開放；王每小時整點才醒，每台伺服器不一樣。")
+	task.delay(3, function() -- 剛剛是自己換過來的：接著解
+		local ok, text = pcall(function() return isfile(HOPFILE) and readfile(HOPFILE) or "" end)
+		local id, at = (ok and text or ""):match("^(%d+) (%d+)")
+		if id ~= tostring(LP.UserId) or os.time() - tonumber(at) > 240 then return end
+		pcall(writefile, HOPFILE, "")
+		S.handles.MomentHop:Set(true)
+		S.handles.Moment:Set(true)
+	end)
 	-- 右邊的清單：40 個都列出來，解了打勾
 	local board = S.pages.quest:CreateSection({ Name = "40 個隱藏任務", Key = "BF moment list", Size = 720, Side = "Right" })
 	local names = {}
@@ -72853,8 +73355,11 @@ return function(window, S)
 		gear.summit = best and Vector3.new(best.Position.X, height + 4, best.Position.Z)
 		return gear.summit
 	end
-	local function blueGear(island) -- 先認模型編號；月亮看夠久還沒有，才認發藍光的小零件
-		local spare
+	local function blueGear(island) -- 齒輪直接放在島的最外層，叫 Part；平常透明，出現才看得見
+		for _, part in ipairs(island:GetChildren()) do
+			if part.Name == "Part" and part:IsA("MeshPart") and part.Transparency == 0 and not gear.tried[part] then return part end
+		end
+		local spare -- 找不到再用舊的認法：模型編號；月亮看夠久還沒有，才認發藍光的小零件
 		for _, part in ipairs(island:GetDescendants()) do
 			if part:IsA("MeshPart") and part.Transparency < 1 and not gear.tried[part] then
 				if tostring(part.MeshId):find(GEAR_MESH, 1, true) then return part end
@@ -73124,6 +73629,365 @@ return function(window, S)
 end
 		end)(), window, S)
 		if ok then parts[#parts + 1] = result else warn("[PW] bf_race 沒有載入：" .. tostring(result)) end
+	end
+	do
+		local ok, result = pcall((function()
+-- 種族 V4：試煉、齒輪點數、升級；龍族 Draco 的升級和試煉
+return function(window, S)
+	local cfg, call, LP = S.cfg, S.call, S.LP
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local Lighting = game:GetService("Lighting")
+	cfg.GearPick = 1
+	local function race() local data = LP:FindFirstChild("Data") local value = data and data:FindFirstChild("Race") return value and value.Value or "" end
+	local function money(name) local data = LP:FindFirstChild("Data") local value = data and data:FindFirstChild(name) return value and value.Value or 0 end
+	local function location(name)
+		local origin = workspace:FindFirstChild("_WorldOrigin")
+		local places = origin and origin:FindFirstChild("Locations")
+		local place = places and places:FindFirstChild(name)
+		return place and place.Position
+	end
+	local function ask(...) -- 有些指令一次回好幾個值，S.call 只給第一個
+		local commF = S.remotes:FindFirstChild("CommF_")
+		if not commF then return end
+		local reply = table.pack(pcall(commF.InvokeServer, commF, ...))
+		if reply[1] then return table.unpack(reply, 2, reply.n) end
+	end
+	local function toggleOff(key) if S.handles[key] then S.handles[key]:Set(false) end end
+
+	---- 種族試煉：滿月晚上大家各站自己種族的門口，一起開種族能力就會被送進去 ----
+	local TRIALS = { -- 門的位置、試煉場在哪、在裡面要做什麼
+		Mink = { door = Vector3.new(29020.66, 14889.43, -379.27), place = "Trial of Speed", map = "MinkTrial", run = function(map)
+			local goal = map:FindFirstChild("Ceiling")
+			if goal then S.travel(goal.CFrame + Vector3.new(0, -5, 0), 5) end
+		end },
+		Skypiea = { door = Vector3.new(28967.41, 14918.08, 234.31), place = "Trial of the King", map = "SkyTrial", run = function(map)
+			local goal = map:FindFirstChild("FinishPart", true)
+			if goal then S.travel(goal.CFrame, 3) end
+		end },
+		Cyborg = { door = Vector3.new(28492, 14901, -426), place = "Trial of the Machine", map = "CyborgTrial", run = function(map) -- 飛高躲炸彈就好
+			local floor = map:FindFirstChild("Floor")
+			if floor then S.travel(floor.CFrame + Vector3.new(0, 180, 0), 5) end
+		end },
+		Human = { door = Vector3.new(29237.3, 14889.43, -206.95), place = "Trial of Strength", map = "HumanTrial", kill = true },
+		Ghoul = { door = Vector3.new(28672.72, 14889.13, 454.6), place = "Trial of Carnage", map = "GhoulTrial", kill = true },
+		Fishman = { door = Vector3.new(28224.06, 14889.43, -210.59), place = "Trial of Water", run = function(_, center)
+			local folder = workspace:FindFirstChild("SeaBeasts")
+			for _, beast in ipairs(folder and folder:GetChildren() or {}) do
+				local root, health = beast:FindFirstChild("HumanoidRootPart"), beast:FindFirstChild("Health")
+				if root and not (health and health:IsA("ValueBase") and health.Value <= 0) and (root.Position - center).Magnitude < 1500 then
+					S.bombard(root, 150)
+					return
+				end
+			end
+			S.travel(CFrame.new(center + Vector3.new(0, 150, 0)), 20) -- 海獸還沒浮上來
+		end },
+	}
+	local function fullMoon() -- 天快黑就先過去等
+		return Lighting:GetAttribute("MoonPhase") == 5 and (Lighting.ClockTime >= 17 or Lighting.ClockTime < 5)
+	end
+	local function partners(mine) -- 別的種族門口站了幾個人
+		local count = 0
+		for _, player in ipairs(game:GetService("Players"):GetPlayers()) do
+			local root = player ~= LP and player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+			for kind, trial in pairs(root and TRIALS or {}) do
+				if kind ~= mine and (root.Position - trial.door).Magnitude < 40 then count += 1 break end
+			end
+		end
+		return count
+	end
+	local doorOpen, doorAt, abilityAt, wasIn = nil, -100, -100, false
+	S.job(12, "RaceTrial", function()
+		if S.SEA ~= 3 then return false end
+		local kind = race()
+		local trial = TRIALS[kind]
+		if not trial then S.once("trial" .. kind, kind == "Draco" and "龍族的試煉在史前島，要開下面「龍族」那個" or "你的種族沒有試煉") return false end
+		local _, root = S.body()
+		if not root then return wasIn end
+		local center = location(trial.place)
+		if center and (root.Position - center).Magnitude < 3000 then
+			if not wasIn then wasIn = true S.notify("進到試煉了，幫你過") end
+			local map = trial.map and S.mapPart(trial.map)
+			if trial.kill then
+				local spawn = map and map:FindFirstChild("BossSpawn", true)
+				if not S.clear(spawn and spawn.Position or center, 400) and spawn then S.travel(CFrame.new(spawn.Position + Vector3.new(0, 40, 0)), 20) end
+			elseif map or not trial.map then
+				trial.run(map, center)
+			end
+			return true
+		end
+		if wasIn then wasIn = false S.release() S.notify("離開試煉了") end
+		if not fullMoon() then S.once("trialmoon", "種族試煉：要滿月的晚上，時間到會自己過去等") return false end
+		if not doorOpen and os.clock() - doorAt > 60 then doorAt, doorOpen = os.clock(), call("CheckTempleDoor") end
+		if not doorOpen then S.once("triallever", "種族試煉：要先把時間神殿的拉桿拉下來（「種族 V4：拿藍色齒輪、拉拉桿」）") return false end
+		S.openTemple()
+		if not S.travel(CFrame.new(trial.door), 12) then return true end
+		if partners(kind) == 0 then S.once("trialwait", "種族試煉：到門口了，等別的種族的人也站好") return true end
+		if os.clock() - abilityAt > 20 then -- 大家要差不多同時開
+			abilityAt = os.clock()
+			local remote = S.remotes:FindFirstChild("CommE")
+			if remote then remote:FireServer("ActivateAbility") end
+		end
+		return true
+	end)
+
+	---- 齒輪點數：第 2、3 顆自己選，第 4 顆前兩顆一樣時只能選另一種（遊戲的規則）----
+	local stuck = 0
+	local function spendPoint(info)
+		if (tonumber(info.RaceLevel) or 0) < 2 then return ask("TempleClock", "SpendPoint") end
+		local a, b = tonumber(info.RaceDetails.A) or 0, tonumber(info.RaceDetails.B) or 0
+		local pick = cfg.GearPick == 2 and "Omega" or "Alpha"
+		if a + b >= 3 then return nil, true end -- 三顆都點過了，剩下的是改點，不幫你決定
+		if a >= 2 then pick = "Omega" elseif b >= 2 then pick = "Alpha" end
+		return ask("TempleClock", "SpendPoint", "Gear" .. (a + b + 2), pick)
+	end
+	S.loop(20, function()
+		if not cfg.GearPoint or S.SEA ~= 3 then stuck = 0 return end
+		local info = ask("TempleClock", "Check")
+		if type(info) ~= "table" or type(info.RaceDetails) ~= "table" then S.once("gearnone", "齒輪點數：要先過一次種族試煉，現在還沒有時鐘可以點") return end
+		if not (info.HadPoint == true or (tonumber(info.RaceLevel) or 0) < 2) then stuck = 0 return end
+		if stuck >= 3 then S.once("gearstuck", "齒輪點數點不下去，要自己去時間神殿的時鐘點") return end
+		local _, full = spendPoint(info)
+		if full then S.once("gearfull", "齒輪三顆都點過了，想改點要自己去時鐘換") return end
+		task.wait(1)
+		local after = ask("TempleClock", "Check")
+		if type(after) == "table" and after.HadPoint ~= true and (tonumber(after.RaceLevel) or 0) >= 2 then stuck = 0 S.notify("齒輪點數點好了") else stuck += 1 end
+	end)
+
+	---- 種族 V4 升級：練夠了遊戲才肯賣 ----
+	local refused = 0
+	S.loop(30, function()
+		if not cfg.RaceUpgrade or S.SEA ~= 3 then refused = 0 return end
+		local extra = race() == "Draco" and 2 or nil
+		local state, _, price
+		if extra then state, _, price = ask("UpgradeRace", "Check", extra) else state, _, price = ask("UpgradeRace", "Check") end
+		if state ~= 2 and state ~= 4 and state ~= 7 then return end -- 這三個才是「可以買」
+		price = tonumber(price) or tonumber((tostring(price):gsub("%D", "")))
+		if not price then return end
+		if money("Fragments") < price then S.once("upgrade" .. price, ("種族升級要 %d 碎片，你有 %d。夠了會自己買"):format(price, money("Fragments"))) return end
+		if refused >= 3 then S.once("upgradeno", "種族升級買不成：變身後自己去找神殿裡賣的人買") return end
+		local bought
+		if extra then bought = ask("UpgradeRace", "Buy", extra) else bought = ask("UpgradeRace", "Buy") end
+		if bought then refused = 0 S.notify(("種族升級買好了，花了 %d 碎片"):format(price)) else refused += 1 end
+	end)
+
+	---- 龍族：巫師說現在到哪一步，照著做 ----
+	local WIZARD = Vector3.new(5771.85, 1205.75, 804.25)
+	local known, knownAt = nil, -1000
+	local function wizard(command, action) return S.net("RF/InteractDragonQuest", { NPC = "Dragon Wizard", Command = command, Action = action }) end
+	local function atWizard()
+		local position = S.npcPosition("Dragon Wizard", true) or WIZARD
+		return S.travel(CFrame.new(position + Vector3.new(0, 3, 5)), 7)
+	end
+	local function flower() -- 地上的火焰花
+		local folder = workspace:FindFirstChild("FireFlowers")
+		for _, item in ipairs(folder and folder:GetChildren() or {}) do
+			local action = item:FindFirstChildWhichIsA("ProximityPrompt", true)
+			if action and action.Enabled then return item end
+		end
+	end
+	local function tell(command, action, done) -- 飛到巫師旁邊說一句話
+		if not atWizard() then return true end
+		task.wait(0.5)
+		if wizard(command, action) then S.notify(done) else S.once("wizard" .. command .. tostring(action), "龍族巫師沒有答應，等一下再問一次") end
+		known, knownAt = nil, os.clock() - 25
+		return true
+	end
+	S.job(566, "DragonRace", function()
+		if S.SEA ~= 3 then return false end
+		if os.clock() - knownAt > (known and 15 or 30) then
+			local answer, ok = wizard("Speak")
+			knownAt = os.clock()
+			known = ok and type(answer) == "table" and answer or nil
+		end
+		if not known then S.once("wizardno", "龍族巫師還不肯教：要先把道場的任務全部做完") return false end
+		local quest = known.AvailableVQuest
+		if known.CanLearnTether then return tell("LearnTether", nil, "學會龍之繫絆了，史前島的龍蛋可以撿了") end
+		if known.CanTransform then
+			if not cfg.DragonChange then S.once("dragonask", "可以變成龍族了。要換的話打開「同意換成龍族」，現在的種族會不見") return false end
+			S.hold("Dragon Egg")
+			return tell("DragonRace", nil, "你現在是龍族了")
+		end
+		if quest == "V2" or quest == "V3" then return tell("Ascension", "Begin", "接到龍族 " .. quest .. " 的任務了") end
+		if quest == "V2InProgress" then
+			local item = flower()
+			if item then S.prompt(item) return true end
+			return S.hunt("Forest Pirate") or false -- 打森林海賊會掉火焰花
+		end
+		if quest == "V3InProgress" then
+			local shark = S.find({ "Terrorshark" })
+			if shark then return S.fight(shark) end
+			S.once("terror", "龍族 V3：開船出海找恐怖鯊")
+			S.patrol()
+			return true
+		end
+		if quest == "V2TurnInReady" or quest == "V3TurnInReady" then
+			local level, price = quest:sub(1, 2), quest == "V2TurnInReady" and 1000000 or 3000000
+			if not cfg.DragonPay then S.once("dragonpay" .. level, "龍族 " .. level .. " 的材料齊了，只差付錢。要付的話打開「同意付龍族升級的錢」") return false end
+			if money("Beli") < price then S.once("dragonpoor" .. level, ("龍族 %s 要 %d 萬貝里，錢還不夠"):format(level, price / 10000)) return false end
+			return tell("Ascension", "Complete", "龍族升到 " .. level .. " 了")
+		end
+		if quest == "V3CantStart" then S.once("dragonwait", "龍族 V3：巫師說你還不夠強，晚點再來") return false end
+		if race() ~= "Draco" then S.once("dragonegg", known.TetherLearned and "要變龍族還缺一顆龍蛋，去史前島撿（海上那頁有）" or "要先把道場的任務做完") return false end
+		S.notify("龍族的 V2、V3 都好了，接下來是史前島的試煉")
+		toggleOff("DragonRace")
+		return false
+	end)
+
+	---- 龍族試煉：史前島的傳送點進去，三個聖物各拿一次、放一次，最後碰門 ----
+	local ORDER = { "Relic1", "EndRelic1", "Relic2", "EndRelic2", "Relic3", "EndRelic3" }
+	local used, enteredAt = setmetatable({}, { __mode = "k" }), -100
+	S.job(13, "DragonTrial", function()
+		if S.SEA ~= 3 then return false end
+		if race() ~= "Draco" then S.once("dragontrial", "這個試煉只有龍族能進") return false end
+		local _, root = S.body()
+		if not root then return false end
+		local map = S.mapPart("DracoTrial")
+		local center = map and map:FindFirstChild("Center", true)
+		center = center and center:IsA("BasePart") and center.Position or location("Trial of Flames")
+		if map and center and (root.Position - center).Magnitude < 1500 then
+			for _, name in ipairs(ORDER) do
+				local item = map:FindFirstChild(name, true)
+				local action = item and item:FindFirstChildWhichIsA("ProximityPrompt", true)
+				if action and action.Enabled and not used[action] then
+					local part = action:FindFirstAncestorWhichIsA("BasePart") or item:FindFirstChildWhichIsA("BasePart", true)
+					if part and S.travel(part.CFrame + Vector3.new(0, 3, 0), 8) and fireproximityprompt then
+						fireproximityprompt(action)
+						task.wait(1)
+						if not action.Enabled then used[action] = true end
+					end
+					return true
+				end
+			end
+			local door = map:FindFirstChild("TrialDoor", true)
+			local touch = door and (door:FindFirstChild("DoorTouch", true) or door:IsA("BasePart") and door or door:FindFirstChildWhichIsA("BasePart", true))
+			if touch then S.touch(touch) end
+			return true
+		end
+		local gate = S.mapPart("PrehistoricIsland", "TrialTeleport")
+		if not gate or not gate:IsA("BasePart") then S.once("dragongate", "龍族試煉：要等史前島出現、把火山弄好，門才會開") return false end
+		if S.travel(gate.CFrame + Vector3.new(0, 3, 0), 10) and os.clock() - enteredAt > 5 then
+			enteredAt = os.clock()
+			local remote = S.remotes:FindFirstChild("DracoTrial")
+			if remote then pcall(remote.InvokeServer, remote) end
+			task.wait(2)
+		end
+		return true
+	end)
+
+	---- 介面 ----
+	local page = S.pages.quest
+	local trial = S.section(page, { 3 }, { Name = "種族 V4 試煉", Key = "BF v4trial", Size = 185, Side = "Left" })
+	S.hint(trial, "要滿月晚上，還要有別的種族的人一起。")
+	S.runner(trial, "自動去門口等、進去就幫我過", "RaceTrial")
+	S.toggle(trial, "拿到齒輪點數就幫我點", "GearPoint")
+	trial:CreateDropdown({ Name = "齒輪先點哪一種", State = 1, Options = { "紅色 Alpha", "藍色 Omega" }, Callback = function(i) cfg.GearPick = i end })
+	S.toggle(trial, "練夠了就買種族升級（花碎片）", "RaceUpgrade")
+	local dragon = S.section(page, { 3 }, { Name = "龍族 Draco", Key = "BF draco", Size = 160, Side = "Left" })
+	S.runner(dragon, "幫我做龍族 V2、V3 的任務", "DragonRace")
+	S.toggle(dragon, "同意換成龍族（現在的種族會不見）", "DragonChange")
+	S.toggle(dragon, "同意付龍族升級的錢（V2 100 萬、V3 300 萬）", "DragonPay")
+	S.runner(dragon, "史前島的龍族試煉幫我過", "DragonTrial")
+	return function() known = nil end
+end
+		end)(), window, S)
+		if ok then parts[#parts + 1] = result else warn("[PW] bf_v4 沒有載入：" .. tostring(result)) end
+	end
+	do
+		local ok, result = pcall((function()
+-- 飾品（戒指）：三個一樣的合成一個高一級的；買、拆、抽屬性另外開
+return function(window, S)
+	local cfg = S.cfg
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local BUY, REFORGE = 400, 2000 -- 要多少模擬資料
+	local remote = S.remotes:FindFirstChild("AccessoryInteract")
+	local function data() return tonumber(S.LP:GetAttribute("SimulationData")) or 0 end
+	-- 直接用遊戲自己的清單：{ 編號 → { Name, Grade, Type, Equipped, Modifiers } }
+	local function spare() -- 沒戴著、也沒抽過屬性的飾品；聖物不能合成，不算
+		local list
+		pcall(S.isolated, function()
+			local items = require(ReplicatedStorage.Util.PlayerAccessories).getItems()
+			local shared = require(ReplicatedStorage.AccessoriesShared)
+			list = {}
+			for id, item in pairs(type(items) == "table" and items or {}) do
+				if item.Type == "Trinket" and not item.Equipped and not (type(item.Modifiers) == "table" and next(item.Modifiers)) and not shared.IsRelic(item.Name) then
+					list[#list + 1] = { id = id, name = item.Name, grade = tonumber(item.Grade) or 0 }
+				end
+			end
+		end)
+		if list then table.sort(list, function(a, b) return a.grade ~= b.grade and a.grade < b.grade or a.grade == b.grade and a.id < b.id end) end
+		return list
+	end
+	local function send(...)
+		local reply = table.pack(pcall(remote.InvokeServer, remote, ...))
+		return reply[1] and reply[2], reply[3]
+	end
+	local function threes(list) -- 找三個同名同級的；最高 4 級，到頂就不合了
+		local groups = {}
+		for _, item in ipairs(list) do
+			if item.grade < 4 then
+				local key = item.name .. "/" .. item.grade
+				local group = groups[key] or {}
+				groups[key] = group
+				group[#group + 1] = item
+				if #group == 3 then return group end
+			end
+		end
+	end
+	local failed, fullAt = 0, -100
+	S.loop(4, function()
+		if not (cfg.TrinketFuse or cfg.TrinketBuy or cfg.TrinketScrap or cfg.TrinketForge) then failed = 0 return end
+		if not remote then S.once("notrinket", "這裡沒有飾品合成，換到第三海試試") return end
+		if failed >= 3 then S.once("trinketfail", "飾品連續三次沒成功，先停。關掉再打開會重試") return end
+		local list = spare()
+		if not list then return end
+		local group = cfg.TrinketFuse and threes(list)
+		if group then
+			local ok, result = send("a", group[1].id, group[2].id, group[3].id)
+			failed = ok and 0 or failed + 1
+			if ok then
+				local item = type(result) == "table" and result.Item or {}
+				S.notify("合成成功：" .. tostring(item.Name or group[1].name) .. "，" .. tostring(item.Grade or group[1].grade + 1) .. " 級")
+			end
+			return
+		end
+		if cfg.TrinketForge and data() >= REFORGE then
+			for _, item in ipairs(list) do
+				if item.grade >= 3 then
+					local ok = send("c", item.id)
+					failed = ok and 0 or failed + 1
+					if ok then S.notify("幫「" .. item.name .. "」抽好屬性了") end
+					return
+				end
+			end
+		end
+		local full = os.clock() - fullAt < 60
+		if cfg.TrinketScrap and (full or not cfg.TrinketBuy) then -- 一邊買一邊合的時候，放滿了才拆，不然永遠湊不到三個
+			local pile = {}
+			for _, item in ipairs(list) do if item.grade <= 1 then pile[#pile + 1] = item.id end end
+			if #pile > 0 then
+				local ok = send("b", pile)
+				failed = ok and 0 or failed + 1
+				if ok then fullAt = -100 S.notify("拆掉 " .. #pile .. " 個 1 級飾品") end
+				return
+			end
+		end
+		if cfg.TrinketBuy and data() >= BUY and not full then
+			local ok, why = send("d")
+			if ok then failed = 0 return end
+			if why == "MaxTrinkets" then fullAt = os.clock() S.once("trinketfull", "飾品放滿了，先合成或拆掉一些") elseif why ~= "CantAfford" then failed += 1 end
+		end
+	end)
+
+	local section = S.section(S.pages.store, { 3 }, { Name = "飾品（戒指）", Key = "BF trinket", Size = 155, Side = "Right" })
+	S.hint(section, "戴著的和抽過屬性的都不會動。")
+	S.toggle(section, "三個一樣的就幫我合成", "TrinketFuse")
+	S.toggle(section, "一直買新飾品（一次 400 模擬資料）", "TrinketBuy")
+	S.toggle(section, "3 級以上幫我抽屬性（一次 2,000 模擬資料）", "TrinketForge")
+	S.toggle(section, "拆掉剩下的 1 級飾品（拿不回來）", "TrinketScrap")
+	return function() end
+end
+		end)(), window, S)
+		if ok then parts[#parts + 1] = result else warn("[PW] bf_trinket 沒有載入：" .. tostring(result)) end
 	end
 
 	if not SEA then once("sea", "不認得這個地圖，自動練等不能用") end
@@ -75321,6 +76185,24 @@ local EN = {
 	["播放器大小 (%)"] = "Player Size (%)",
 	["播放器位置 X (%)"] = "Player Position X (%)",
 	["播放器位置 Y (%)"] = "Player Position Y (%)",
+	["這個海找不到船商"] = "No boat dealer found in this sea",
+	["船太遠了，先飛到離目的地最近的船商再叫一艘"] = "Boat is too far. Flying to the dealer nearest the goal to get a new one",
+	["先選一座島"] = "Pick an island first",
+	["那座島附近沒有賣船的，叫不了船"] = "No boat dealer near that island",
+	["到了，但小艇叫不出來，等一下再按一次"] = "Arrived, but the Dinghy did not spawn. Try again shortly",
+	["到了，小艇也叫過來了"] = "Arrived, and your Dinghy is here",
+	["飛過去，把小艇也叫過去（免費）"] = "Fly there and bring a free Dinghy",
+	["超過 225 會一直被拉回來，反而更慢。"] = "Above 225 you keep getting pulled back, so it is slower.",
+	["自己開船時自動直直開（12 秒後快 20%）"] = "Hold full throttle while I sail (20% faster after 12s)",
+	["聖誕島"] = "Christmas Island",
+	["去聖誕島（大樹旁）"] = "Go to Christmas Island (big tree)",
+	["去找聖誕老人（拿送禮任務）"] = "Go to Santa (gift deliveries)",
+	["去找聖誕樹精靈（召喚坎卜斯）"] = "Go to the Tree Elf (summon Krampus)",
+	["去糖果商店"] = "Go to the candy shop",
+	["自動領聖誕禮物（開出隨機果實）"] = "Auto-claim Christmas gifts (random fruit)",
+	["自動領聖誕禮物"] = "Auto-claim Christmas gifts",
+	["時間快到會自己飛過去撿，撿完繼續做原本的事。"] = "Flies over when a drop is due, picks one up, then goes back to what it was doing.",
+	["找不到，活動可能結束了"] = "Not found. The event may be over.",
 	["(這個遊戲還沒抓)"] = "(this game is not supported yet)",
 	["1,250 等的王。要花 1,000 碎片才叫得出來。"] = "Level 1,250 boss. Costs 1,000 fragments to summon.",
 	["1. 想買哪一類"] = "1. Category",
@@ -76823,6 +77705,29 @@ local EN = {
 	["第 3 招"] = "Skill 3",
 	["第 4 招"] = "Skill 4",
 	["連招 (3 下接 Q 或技能)"] = "Combo (3 Punches Then Q or Skill)",
+	["沒有能解的就自動換伺服器找"] = "Switch servers when nothing is open",
+	["剩下的要等它開放；王每小時整點才醒，每台伺服器不一樣。"] = "The rest only open at times. Bosses wake on the hour, a different one per server.",
+	["這台沒有能解的了，換一台找"] = "Nothing left to solve here, trying another server",
+	["種族 V4 試煉"] = "Race V4 trial",
+	["要滿月晚上，還要有別的種族的人一起。"] = "Needs a full moon night and players of other races.",
+	["自動去門口等、進去就幫我過"] = "Wait at my door & clear the trial",
+	["拿到齒輪點數就幫我點"] = "Spend gear points for me",
+	["齒輪先點哪一種"] = "Which gear first",
+	["紅色 Alpha"] = "Red Alpha",
+	["藍色 Omega"] = "Blue Omega",
+	["練夠了就買種族升級（花碎片）"] = "Buy race upgrades when ready (fragments)",
+	["龍族 Draco"] = "Draco race",
+	["幫我做龍族 V2、V3 的任務"] = "Do Draco V2 & V3 quests",
+	["同意換成龍族（現在的種族會不見）"] = "OK to become Draco (lose current race)",
+	["同意付龍族升級的錢（V2 100 萬、V3 300 萬）"] = "OK to pay for Draco (V2 $1M, V3 $3M)",
+	["史前島的龍族試煉幫我過"] = "Clear the Draco trial (Prehistoric Island)",
+	["幫我打利維坦"] = "Fight Leviathan for me",
+	["飾品（戒指）"] = "Trinkets (rings)",
+	["戴著的和抽過屬性的都不會動。"] = "Equipped or reforged ones are never touched.",
+	["三個一樣的就幫我合成"] = "Fuse three of a kind",
+	["一直買新飾品（一次 400 模擬資料）"] = "Keep buying trinkets (400 Simulation Data)",
+	["3 級以上幫我抽屬性（一次 2,000 模擬資料）"] = "Reforge grade 3+ (2,000 Simulation Data)",
+	["拆掉剩下的 1 級飾品（拿不回來）"] = "Scrap leftover grade 1 (permanent)",
 	["競技場 Colosseum"] = "Colosseum",
 	["沙漠 Desert"] = "Desert",
 	["噴泉城 Fountain City"] = "Fountain City",
@@ -76874,6 +77779,7 @@ local EN = {
 	["冰淇淋島 Ice Cream Island"] = "Ice Cream Island",
 	["蛋糕島 Cake Land"] = "Cake Land",
 	["蛋糕島 Loaf Island"] = "Loaf Island",
+	["聖誕島 North Pole"] = "North Pole",
 	["巧克力島 Chocolate Land"] = "Chocolate Land",
 	["巧克力島 Chocolate Island"] = "Chocolate Island",
 	["拐杖糖島 Candy Cane Land"] = "Candy Cane Land",
